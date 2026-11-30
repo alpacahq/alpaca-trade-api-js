@@ -1,5 +1,11 @@
 # @alpacahq/alpaca-trade-api
 
+## 6.0.0
+
+### Major Changes
+
+- [#375](https://github.com/alpacahq/alpaca-trade-api-js/pull/375) [`5528e62`](https://github.com/alpacahq/alpaca-trade-api-js/commit/5528e62ea4a2c209d4fe91173d58323f7ffd7ebe) Thanks [@Azein](https://github.com/Azein)! - Adopt the latest Trading and Market Data specifications. This major release removes Forex from the public generated SDK surface and removes the sunset crypto-transfer creation operation, moves generated clock operations into `CalendarApi`, adds international-stock v3 endpoints with facade pagination helpers, and updates generated request, response, enum, nullability, and activity contracts. See the [5.x to 6.0 migration guide](./MIGRATION_V6.md) for required application changes.
+
 ## 5.0.1
 
 ### Patch Changes
