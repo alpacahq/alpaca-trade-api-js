@@ -54,10 +54,10 @@ export interface StockV3Bar {
     o: string;
     /**
      * Timestamp in RFC-3339 format with nanosecond precision.
-     * @type {Date}
+     * @type {string}
      * @memberof StockV3Bar
      */
-    t: Date;
+    t: string;
     /**
      * Number of shares traded in the bar.
      * @type {string}
@@ -102,7 +102,7 @@ export function StockV3BarFromJSONTyped(json: any, ignoreDiscriminator: boolean)
         'l': json['l'],
         'n': json['n'],
         'o': json['o'],
-        't': (new Date(json['t'])),
+        't': json['t'],
         'v': json['v'],
         'vw': json['vw'],
     };
@@ -124,7 +124,7 @@ export function StockV3BarToJSONTyped(value?: StockV3Bar | null, ignoreDiscrimin
         'l': value['l'],
         'n': value['n'],
         'o': value['o'],
-        't': ((value['t']).toISOString()),
+        't': value['t'],
         'v': value['v'],
         'vw': value['vw'],
     };

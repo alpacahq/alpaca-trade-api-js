@@ -89,7 +89,7 @@ found: `brew install openjdk`.
 
 ## Durability mechanisms (the regeneration-safe patches)
 
-The generated trees are frozen output; we never hand-edit them. The twelve classes of deviation we need are encoded as follows:
+The generated trees are frozen output; we never hand-edit them. The thirteen classes of deviation we need are encoded as follows:
 
 OpenAPI Generator 7.14 emits trailing spaces where optional Mustache values are
 empty. `.gitattributes` excludes only generated API/model files from Git's
@@ -235,11 +235,15 @@ deadline again.
 
 The upstream v3 `start` and `end` parameters use `anyOf` with two string formats (`date-time` and `date`). OpenAPI Generator emits that scalar union as an empty object model, causing valid strings to be typed as `{}`. The market-data overlay tests the exact two-branch upstream shape and normalizes each generator input to `type: string`, preserving both accepted wire formats and nanosecond timestamps.
 
-### 11. International-stock v3 historical map conversion: vendor extension + forked template
+### 11. International-stock v3 response timestamp precision: spec overlay
 
-The upstream historical v3 bar, quote, and trade responses are maps whose values are arrays of models. OpenAPI Generator identifies these properties as primitive maps, so stock output passes nested timestamp strings through even though the generated item types declare `Date`. The market-data overlay tests each exact map-of-array schema before adding `x-ts-map-array-model`, and the generic model template applies the named item converter during deserialization and serialization. Latest-data maps remain on the generator's ordinary object-map path.
+The upstream v3 bar, quote, and trade schemas reference the shared `date-time` timestamp schema, which OpenAPI Generator maps to JavaScript `Date`. These endpoints promise nanosecond precision, but `Date` retains only milliseconds. The market-data overlay tests the exact shared schema and each timestamp reference before replacing the v3 fields with plain string schemas, keeping generated declarations and runtime values lossless across historical, latest, and snapshot responses. A discovery-based tooling test fails if any new `stock_v3_*` schema references the shared timestamp without receiving the lossless override.
 
-### 12. Explicit nullable account number: vendor extension + forked template
+### 12. International-stock v3 historical map conversion: vendor extension + forked template
+
+The upstream historical v3 bar, quote, and trade responses are maps whose values are arrays of models. OpenAPI Generator identifies these properties as primitive maps and otherwise passes nested values through without applying item converters. The market-data overlay tests each exact map-of-array schema before adding `x-ts-map-array-model`, and the generic model template applies the named item converter during deserialization and serialization. This keeps historical responses aligned with latest and snapshot responses if an item model gains converted fields later.
+
+### 13. Explicit nullable account number: vendor extension + forked template
 
 The optional `Account.account_number` property explicitly allows `null`, but stock `typescript-fetch` maps both a missing value and `null` to `undefined`. The trading overlay tests the exact `["string", "null"]` type before adding `x-ts-preserve-explicit-null`; the generic model template then checks for `undefined` rather than using a nullish guard. This keeps the generated `accountNumber?: string | null` declaration truthful without changing unrelated optional nullable properties.
 

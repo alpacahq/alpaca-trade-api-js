@@ -401,6 +401,9 @@ console.log(trading.PostOrderRequestTakeProfit);`,
             "Use the Alpaca web application to initiate withdrawals",
         );
         expect(source).toContain(
+            "`CreateCryptoTransferForAccountRequest` method-wrapper type",
+        );
+        expect(source).toContain(
             "The facade preserves source compatibility: `alpaca.trading.clock`",
         );
         expect(source).toContain(
@@ -425,6 +428,9 @@ console.log(trading.PostOrderRequestTakeProfit);`,
             "trading.ActivityTypeFilter.Trans",
         );
         expect(source).toContain(
+            "replace each `ActivityType.*` member available in 5.x with its same-named `ActivityTypeFilter.*` member",
+        );
+        expect(source).toContain(
             "trading.instanceOfClosePositionError(result.body)",
         );
         expect(source).toContain(
@@ -438,6 +444,9 @@ console.log(trading.PostOrderRequestTakeProfit);`,
         );
         expect(source).toContain(
             "`TradingActivities.side` and `GetAccountActivities200ResponseInner.side`",
+        );
+        expect(source).toContain(
+            "`t` timestamps remain RFC-3339 strings",
         );
         expect(codemods).toContain(
             "[5.x to 6.0 migration guide](../MIGRATION_V6.md)",

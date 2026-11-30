@@ -27,7 +27,7 @@ The backing endpoints may remain available to specifically entitled integrations
 
 ### Crypto transfer creation
 
-The deprecated `trading.cryptoFunding.createCryptoTransferForAccount()` and `CreateCryptoTransferRequest` model were removed after the upstream `POST /v2/wallets/transfers` sunset. The operation was mistakenly exposed in the Trading API and carried a security risk when trading API keys were shared. Transfer lookup, listing, estimates, and whitelisted-address operations remain available.
+The deprecated `trading.cryptoFunding.createCryptoTransferForAccount()` operation, its `CreateCryptoTransferForAccountRequest` method-wrapper type, and the `CreateCryptoTransferRequest` body model were removed after the upstream `POST /v2/wallets/transfers` sunset. The operation was mistakenly exposed in the Trading API and carried a security risk when trading API keys were shared. Transfer lookup, listing, estimates, and whitelisted-address operations remain available.
 
 Use the Alpaca web application to initiate withdrawals. Do not replace creation with a read operation.
 
@@ -121,7 +121,7 @@ The request and response `timeframe` fields now use the generated `PortfolioHist
 
 ## Account activity filters
 
-`getAccountActivities({ activityTypes })` and `getAccountActivitiesByActivityType({ activityType })` now use `ActivityTypeFilter`. This separates accepted filter aliases such as `TRANS` and `MISC` from `ActivityType`, which represents concrete values returned on activities.
+`getAccountActivities({ activityTypes })` and `getAccountActivitiesByActivityType({ activityType })` now use `ActivityTypeFilter`. This separates accepted filter aliases such as `TRANS` and `MISC` from `ActivityType`, which represents concrete values returned on activities. `ActivityType.Trans` and `ActivityType.Misc` were removed. In filter arguments, replace each `ActivityType.*` member available in 5.x with its same-named `ActivityTypeFilter.*` member. Keep `ActivityType` when reading activities from responses.
 
 ```ts
 await alpaca.trading.accountActivities.getAccountActivities({
@@ -171,7 +171,7 @@ Generated enums are closed TypeScript unions, but Alpaca can add wire values bef
 
 ## International-stock v3 coverage
 
-Version 6 adds `alpaca.marketData.stocksV3`, backed by `marketData.StockV3Api`, for international-stock bars, trades, quotes, snapshots, and latest data. Historical bar, trade, and quote responses expose symbol-keyed arrays whose nested timestamps deserialize to real `Date` values.
+Version 6 adds `alpaca.marketData.stocksV3`, backed by `marketData.StockV3Api`, for international-stock bars, trades, quotes, snapshots, and latest data. Their `t` timestamps remain RFC-3339 strings so the API's nanosecond precision is preserved. Convert them explicitly when a millisecond `Date` is sufficient, or use a nanosecond-capable temporal library when exact ordering matters.
 
 The facade adds pagination helpers:
 

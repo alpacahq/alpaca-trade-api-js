@@ -6,6 +6,10 @@ import {
 
 declare const client: MarketDataClient;
 declare const legacyAdjustment: string;
+declare const stockV3Bar: marketData.StockV3Bar;
+
+const stockV3Timestamp: string = stockV3Bar.t;
+void stockV3Timestamp;
 
 client.getStockBars({
     symbols: "AAPL",

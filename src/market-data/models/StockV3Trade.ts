@@ -47,10 +47,10 @@ export interface StockV3Trade {
     s: string;
     /**
      * Timestamp in RFC-3339 format with nanosecond precision.
-     * @type {Date}
+     * @type {string}
      * @memberof StockV3Trade
      */
-    t: Date;
+    t: string;
 }
 
 /**
@@ -78,7 +78,7 @@ export function StockV3TradeFromJSONTyped(json: any, ignoreDiscriminator: boolea
         'm': json['m'],
         'p': json['p'],
         's': json['s'],
-        't': (new Date(json['t'])),
+        't': json['t'],
     };
 }
 
@@ -97,7 +97,7 @@ export function StockV3TradeToJSONTyped(value?: StockV3Trade | null, ignoreDiscr
         'm': value['m'],
         'p': value['p'],
         's': value['s'],
-        't': ((value['t']).toISOString()),
+        't': value['t'],
     };
 }
 

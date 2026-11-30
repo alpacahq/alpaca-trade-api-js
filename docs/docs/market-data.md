@@ -52,7 +52,7 @@ the requested symbol is absent.
 
 The normalized layer includes stock, crypto, and option bars; stock and crypto trades and quotes; and stock auctions. Corresponding chart-ready candle and single-symbol variants are available where applicable. Browse the complete helper inventory in the [Ergonomic Helpers Reference](./api/ergonomic-helpers.md).
 
-International equities are available through the generated `marketData.stocksV3` client. Historical bars, trades, and quotes also have `iterateStockV3*` and `collectStockV3*BySymbol` pagination helpers.
+International equities are available through the generated `marketData.stocksV3` client. Historical bars, trades, and quotes also have `iterateStockV3*` and `collectStockV3*BySymbol` pagination helpers. Stock v3 `t` timestamps remain RFC-3339 strings to preserve the API's full nanosecond precision.
 
 ### Normalize generated endpoint results manually
 

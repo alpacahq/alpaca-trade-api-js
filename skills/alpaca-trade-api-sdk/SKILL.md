@@ -135,7 +135,7 @@ const alpaca = new Alpaca({
   `getStockBars`, `getCryptoTrades`, single-symbol `*For(symbol)` variants, and
   chart-ready `get*Candles` return the same `Bar`, `Trade`, or `Quote` type that
   streams emit. Raw generated map responses keep Alpaca's compact wire keys and
-  may carry ISO-string timestamps. Required raw map fields normalize an
+  may carry ISO-string timestamps. International-stock v3 models intentionally keep `t` as a string so nanosecond precision is not truncated by JavaScript `Date`. Required raw map fields normalize an
   unexpected `null` or missing wire value to `{}`, matching their non-nullable
   generated types; individual symbol keys can still be absent. Prefer normalized
   accessors or `marketDataShapes.toBar` and related helpers. A single-symbol

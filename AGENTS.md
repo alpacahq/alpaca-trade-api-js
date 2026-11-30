@@ -47,7 +47,7 @@ when editing:
   behavior, ergonomics, and fixes live in hand-written modules outside those trees
   (`src/client.ts`, `src/orders.ts`, `src/marketDataShapes.ts`,
   `src/core/runtime.ts`, `src/streaming/`, ...).
-- **Regeneration-safe customizations live in `tooling/`.** Twelve deviations from
+- **Regeneration-safe customizations live in `tooling/`.** Thirteen deviations from
   stock `typescript-fetch` are encoded declaratively so they survive every
   regeneration: (1) null-safe required-array deserialization — forked
   `templates/typescript-fetch/modelGeneric.mustache`; (2) null-safe required-map
@@ -64,10 +64,12 @@ when editing:
  forked API templates defer asynchronous credential resolution into the shared
  transport attempt; (10) usable international-stock v3 date parameters: the
  market-data overlay normalizes the generator input's equivalent date and
- date-time string union to `type: string`; (11) nested model conversion for
- international-stock v3 historical map-of-array responses:
+ date-time string union to `type: string`; (11) lossless international-stock v3
+ response timestamps: the market-data overlay keeps nanosecond RFC-3339 values
+ as strings instead of lossy JavaScript `Date` objects; (12) nested model
+ conversion for international-stock v3 historical map-of-array responses:
  `x-ts-map-array-model` (market-data overlay) + forked generic model template;
- (12) preservation of explicit nullable `Account.account_number` values:
+ (13) preservation of explicit nullable `Account.account_number` values:
  `x-ts-preserve-explicit-null` (trading overlay) + forked generic model template.
  Add new fixes the same way (template or overlay), never as a hand-edit.
 - **The transport is shared.** The HTTP transport (retry/backoff, timeouts,

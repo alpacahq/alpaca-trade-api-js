@@ -73,7 +73,7 @@ describe("applyOverlay", () => {
     );
   });
 
-  it("marks only the historical Stock v3 map-of-array fields for nested conversion", () => {
+  it("preserves Stock v3 response timestamps as full-precision strings", () => {
     const root = resolve(import.meta.dirname, "..");
     const spec = JSON.parse(
       readFileSync(resolve(root, "specs/market-data-api.json"), "utf8"),
@@ -83,21 +83,99 @@ describe("applyOverlay", () => {
     );
     const output = applyOverlay(spec, overlay) as typeof spec;
     const schemas = output.components.schemas;
+    const timestampSchemaNames = Object.entries(spec.components.schemas)
+      .filter(
+        ([name, schema]: [string, any]) =>
+          name.startsWith("stock_v3_") &&
+          schema.properties?.t?.$ref === "#/components/schemas/timestamp",
+      )
+      .map(([name]) => name);
 
-    expect(
-      schemas.stock_v3_bars_resp.properties.bars["x-ts-map-array-model"],
-    ).toBe("StockV3Bar");
-    expect(
-      schemas.stock_v3_quotes_resp.properties.quotes["x-ts-map-array-model"],
-    ).toBe("StockV3Quote");
-    expect(
-      schemas.stock_v3_trades_resp.properties.trades["x-ts-map-array-model"],
-    ).toBe("StockV3Trade");
-    expect(
-      schemas.stock_v3_latest_bars_resp.properties.bars[
-        "x-ts-map-array-model"
-      ],
-    ).toBeUndefined();
+    expect(timestampSchemaNames).not.toHaveLength(0);
+    for (const schemaName of timestampSchemaNames) {
+      expect(schemas[schemaName].properties.t).toEqual({
+        description: "Timestamp in RFC-3339 format with nanosecond precision.",
+        type: "string",
+      });
+    }
+  });
+
+  it("rejects drift in the shared timestamp schema", () => {
+    const root = resolve(import.meta.dirname, "..");
+    const spec = JSON.parse(
+      readFileSync(resolve(root, "specs/market-data-api.json"), "utf8"),
+    );
+    const overlay = JSON.parse(
+      readFileSync(resolve(root, "overlays/market-data.patch.json"), "utf8"),
+    );
+    spec.components.schemas.timestamp.format = "date";
+
+    expect(() => applyOverlay(spec, overlay)).toThrowError(
+      expect.objectContaining({
+        name: "OverlayDriftError",
+        message: expect.stringContaining("/components/schemas/timestamp"),
+      }),
+    );
+  });
+
+  it("marks every Stock v3 map-of-array field for nested conversion", () => {
+    const root = resolve(import.meta.dirname, "..");
+    const spec = JSON.parse(
+      readFileSync(resolve(root, "specs/market-data-api.json"), "utf8"),
+    );
+    const overlay = JSON.parse(
+      readFileSync(resolve(root, "overlays/market-data.patch.json"), "utf8"),
+    );
+    const output = applyOverlay(spec, overlay) as typeof spec;
+    const schemas = output.components.schemas;
+    const mapArrayFields = Object.entries(spec.components.schemas).flatMap(
+      ([schemaName, schema]: [string, any]) => {
+        if (!schemaName.startsWith("stock_v3_")) return [];
+        return Object.entries(schema.properties ?? {}).flatMap(
+          ([propertyName, property]: [string, any]) => {
+            const itemRef = property.additionalProperties?.items?.$ref;
+            if (
+              typeof itemRef !== "string" ||
+              !itemRef.startsWith("#/components/schemas/stock_v3_")
+            ) {
+              return [];
+            }
+            const itemSchemaName = itemRef.split("/").at(-1) as string;
+            const modelName = itemSchemaName
+              .split("_")
+              .map((part) => `${part[0].toUpperCase()}${part.slice(1)}`)
+              .join("");
+            return [{ schemaName, propertyName, modelName }];
+          },
+        );
+      },
+    );
+
+    expect(mapArrayFields).not.toHaveLength(0);
+    for (const { schemaName, propertyName, modelName } of mapArrayFields) {
+      expect(
+        schemas[schemaName].properties[propertyName]["x-ts-map-array-model"],
+      ).toBe(modelName);
+    }
+
+    const objectMapFields = Object.entries(spec.components.schemas).flatMap(
+      ([schemaName, schema]: [string, any]) => {
+        if (!schemaName.startsWith("stock_v3_")) return [];
+        return Object.entries(schema.properties ?? {}).flatMap(
+          ([propertyName, property]: [string, any]) =>
+            typeof property.additionalProperties?.$ref === "string"
+              ? [{ schemaName, propertyName }]
+              : [],
+        );
+      },
+    );
+
+    expect(objectMapFields).not.toHaveLength(0);
+    for (const { schemaName, propertyName } of objectMapFields) {
+      expect(
+        schemas[schemaName].properties[propertyName]["x-ts-map-array-model"],
+      ).toBeUndefined();
+    }
   });
 
   it("marks Account.account_number as preserving explicit null", () => {

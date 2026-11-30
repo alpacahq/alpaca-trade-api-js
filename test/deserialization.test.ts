@@ -20,10 +20,20 @@ import {
     StockTradesRespSingleFromJSON,
     StockTradeFromJSON,
     StockQuoteFromJSON,
+    StockV3BarFromJSON,
+    StockV3BarToJSON,
     StockV3BarsRespFromJSON,
     StockV3BarsRespToJSON,
+    StockV3LatestBarsRespFromJSON,
+    StockV3LatestBarsRespToJSON,
+    StockV3QuoteFromJSON,
+    StockV3QuoteToJSON,
     StockV3QuotesRespFromJSON,
     StockV3QuotesRespToJSON,
+    StockV3SnapshotsRespFromJSON,
+    StockV3SnapshotsRespToJSON,
+    StockV3TradeFromJSON,
+    StockV3TradeToJSON,
     StockV3TradesRespFromJSON,
     StockV3TradesRespToJSON,
 } from '../src/market-data';
@@ -48,6 +58,8 @@ import {
     DIVSPDActivityV2FromJSON,
     OpcaCDIVActivityV2FromJSON,
     PortfolioHistoryFromJSON,
+    type Order,
+    instanceOfClosePositionError,
     PositionClosedResponseBodyFromJSON,
     PositionClosedResponseBodyToJSON,
 } from '../src/trading';
@@ -193,7 +205,19 @@ describe('G08 null-safe map deserialization', () => {
     });
 });
 
-describe('Stock v3 historical map conversion', () => {
+describe('Stock v3 timestamp precision and map conversion', () => {
+    it.each([
+        ['bar', StockV3BarFromJSON, StockV3BarToJSON],
+        ['quote', StockV3QuoteFromJSON, StockV3QuoteToJSON],
+        ['trade', StockV3TradeFromJSON, StockV3TradeToJSON],
+    ])('preserves a %s model timestamp with nanosecond precision', (_name, fromJSON, toJSON) => {
+        const timestamp = '2026-01-02T15:00:00.123456789Z';
+        const model = fromJSON({ t: timestamp } as any);
+
+        expect(model.t).toBe(timestamp);
+        expect(toJSON(model).t).toBe(timestamp);
+    });
+
     it.each([
         {
             name: 'bars',
@@ -206,7 +230,7 @@ describe('Stock v3 historical map conversion', () => {
                 l: '99',
                 n: '10',
                 o: '100',
-                t: '2026-01-02T15:00:00.000Z',
+                t: '2026-01-02T15:00:00.123456789Z',
                 v: '1000',
                 vw: '100.5',
             },
@@ -221,7 +245,7 @@ describe('Stock v3 historical map conversion', () => {
                 as: '20',
                 bp: '100',
                 bs: '10',
-                t: '2026-01-02T15:00:00.000Z',
+                t: '2026-01-02T15:00:00.123456789Z',
             },
         },
         {
@@ -234,17 +258,96 @@ describe('Stock v3 historical map conversion', () => {
                 m: 'XETR',
                 p: '100.5',
                 s: '5',
-                t: '2026-01-02T15:00:00.000Z',
+                t: '2026-01-02T15:00:00.123456789Z',
             },
         },
-    ])('converts nested $name timestamps in both directions', ({ fromJSON, toJSON, field, item }) => {
+    ])('preserves nested $name timestamps losslessly in both directions', ({ fromJSON, toJSON, field, item }) => {
         const model = fromJSON({
             [field]: { 'SAP:XETR': [item] },
             next_page_token: null,
         }) as any;
 
-        expect(model[field]['SAP:XETR'][0].t).toEqual(new Date(item.t));
+        expect(model[field]['SAP:XETR'][0].t).toBe(item.t);
         expect(toJSON(model)[field]['SAP:XETR'][0].t).toBe(item.t);
+    });
+
+    it('preserves timestamps through a latest response wrapper', () => {
+        const timestamp = '2026-01-02T15:00:00.123456789Z';
+        const wire = {
+            bars: {
+                'SAP:XETR': {
+                    c: '101',
+                    h: '102',
+                    l: '99',
+                    n: '10',
+                    o: '100',
+                    t: timestamp,
+                    v: '1000',
+                    vw: '100.5',
+                },
+            },
+        };
+
+        const model = StockV3LatestBarsRespFromJSON(wire);
+
+        expect(model.bars['SAP:XETR'].t).toBe(timestamp);
+        expect(StockV3LatestBarsRespToJSON(model).bars['SAP:XETR'].t).toBe(timestamp);
+    });
+
+    it('preserves every timestamp through a snapshot response wrapper', () => {
+        const timestamp = '2026-01-02T15:00:00.123456789Z';
+        const bar = {
+            c: '101',
+            h: '102',
+            l: '99',
+            n: '10',
+            o: '100',
+            t: timestamp,
+            v: '1000',
+            vw: '100.5',
+        };
+        const quote = {
+            ap: '101',
+            as: '20',
+            bp: '100',
+            bs: '10',
+            t: timestamp,
+        };
+        const trade = {
+            i: 'trade-1',
+            m: 'XETR',
+            p: '100.5',
+            s: '5',
+            t: timestamp,
+        };
+        const model = StockV3SnapshotsRespFromJSON({
+            snapshots: {
+                'SAP:XETR': {
+                    daily_bar: bar,
+                    latest_quote: quote,
+                    latest_trade: trade,
+                    minute_bar: bar,
+                    prev_daily_bar: bar,
+                },
+            },
+        });
+        const snapshot = model.snapshots['SAP:XETR'];
+
+        expect([
+            snapshot.dailyBar?.t,
+            snapshot.latestQuote?.t,
+            snapshot.latestTrade?.t,
+            snapshot.minuteBar?.t,
+            snapshot.prevDailyBar?.t,
+        ]).toEqual(Array(5).fill(timestamp));
+        const serialized = StockV3SnapshotsRespToJSON(model).snapshots['SAP:XETR'];
+        expect([
+            serialized.daily_bar.t,
+            serialized.latest_quote.t,
+            serialized.latest_trade.t,
+            serialized.minute_bar.t,
+            serialized.prev_daily_bar.t,
+        ]).toEqual(Array(5).fill(timestamp));
     });
 
     it.each([
@@ -257,6 +360,23 @@ describe('Stock v3 historical map conversion', () => {
 });
 
 describe('oneOf conversion fidelity', () => {
+    it('converts a closing order body to Order', () => {
+        const model = PositionClosedResponseBodyFromJSON({
+            id: 'order-1',
+            symbol: 'AAPL',
+            notional: null,
+            qty: '1',
+            side: 'sell',
+            type: 'market',
+            time_in_force: 'day',
+            status: 'accepted',
+            created_at: '2026-01-02T15:00:00Z',
+        });
+
+        expect(instanceOfClosePositionError(model)).toBe(false);
+        expect((model as Order).createdAt).toEqual(new Date('2026-01-02T15:00:00Z'));
+    });
+
     it('converts close-position errors and preserves rejection-specific fields', () => {
         const wire = {
             code: 40310000,

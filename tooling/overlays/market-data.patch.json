@@ -32,6 +32,54 @@
   },
   {
     "op": "test",
+    "path": "/components/schemas/timestamp",
+    "value": {
+      "description": "Timestamp in RFC-3339 format with nanosecond precision.",
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  {
+    "op": "test",
+    "path": "/components/schemas/stock_v3_bar/properties/t",
+    "value": { "$ref": "#/components/schemas/timestamp" }
+  },
+  {
+    "op": "replace",
+    "path": "/components/schemas/stock_v3_bar/properties/t",
+    "value": {
+      "description": "Timestamp in RFC-3339 format with nanosecond precision.",
+      "type": "string"
+    }
+  },
+  {
+    "op": "test",
+    "path": "/components/schemas/stock_v3_quote/properties/t",
+    "value": { "$ref": "#/components/schemas/timestamp" }
+  },
+  {
+    "op": "replace",
+    "path": "/components/schemas/stock_v3_quote/properties/t",
+    "value": {
+      "description": "Timestamp in RFC-3339 format with nanosecond precision.",
+      "type": "string"
+    }
+  },
+  {
+    "op": "test",
+    "path": "/components/schemas/stock_v3_trade/properties/t",
+    "value": { "$ref": "#/components/schemas/timestamp" }
+  },
+  {
+    "op": "replace",
+    "path": "/components/schemas/stock_v3_trade/properties/t",
+    "value": {
+      "description": "Timestamp in RFC-3339 format with nanosecond precision.",
+      "type": "string"
+    }
+  },
+  {
+    "op": "test",
     "path": "/components/schemas/stock_v3_bars_resp/properties/bars/additionalProperties",
     "value": {
       "items": { "$ref": "#/components/schemas/stock_v3_bar" },

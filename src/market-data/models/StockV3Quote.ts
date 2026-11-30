@@ -46,10 +46,10 @@ export interface StockV3Quote {
     bs: string;
     /**
      * Timestamp in RFC-3339 format with nanosecond precision.
-     * @type {Date}
+     * @type {string}
      * @memberof StockV3Quote
      */
-    t: Date;
+    t: string;
 }
 
 /**
@@ -78,7 +78,7 @@ export function StockV3QuoteFromJSONTyped(json: any, ignoreDiscriminator: boolea
         'as': json['as'],
         'bp': json['bp'],
         'bs': json['bs'],
-        't': (new Date(json['t'])),
+        't': json['t'],
     };
 }
 
@@ -97,7 +97,7 @@ export function StockV3QuoteToJSONTyped(value?: StockV3Quote | null, ignoreDiscr
         'as': value['as'],
         'bp': value['bp'],
         'bs': value['bs'],
-        't': ((value['t']).toISOString()),
+        't': value['t'],
     };
 }
 

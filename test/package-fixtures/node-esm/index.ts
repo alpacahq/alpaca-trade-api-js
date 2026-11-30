@@ -4,8 +4,10 @@ import {
     type AlpacaClientOptions,
     type Auction,
     type DailyAuctions,
+    marketData,
     type SseSubscription,
-    type trading,
+    TimeFrame,
+    trading,
 } from "@alpacahq/alpaca-trade-api";
 
 const options: AlpacaClientOptions = {
@@ -34,12 +36,28 @@ const activities: Promise<SseSubscription<trading.ActivityEventV2>> =
 const closeAllPositions: () => Promise<
     trading.PositionClosedResponse[]
 > = () => client.trading.closeAllPositions();
+const stocksV3: marketData.StockV3Api = client.marketData.stocksV3;
+const stockV3Bars: Promise<Record<string, marketData.StockV3Bar[]>> =
+    client.marketData.collectStockV3BarsBySymbol({
+        feed: marketData.StockV3HistoricalFeed.Xetr,
+        symbols: ["SAP:XETR"],
+        timeframe: TimeFrame.Day,
+        start: "2026-01-01",
+    });
+declare const stockV3Bar: marketData.StockV3Bar;
+const stockV3Timestamp: string = stockV3Bar.t;
+const activityFilter: trading.ActivityTypeFilter =
+    trading.ActivityTypeFilter.Trans;
 
 void client;
 void oauthOptions;
 void activities;
+void activityFilter;
 void closeAllPositions;
 void invalidTravelRuleInfo;
+void stockV3Bars;
+void stockV3Timestamp;
+void stocksV3;
 void transport;
 void travelRuleInfo;
 void values;
