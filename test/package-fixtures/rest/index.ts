@@ -4,8 +4,10 @@ import {
     type AlpacaClientOptions,
     type Auction,
     type DailyAuctions,
+    marketData,
     type SseOptions,
     type SseSubscription,
+    TimeFrame,
     type trading,
 } from "@alpacahq/alpaca-trade-api/rest";
 
@@ -24,9 +26,17 @@ const events: Promise<SseSubscription<trading.ActivityEventV2>> =
     client.trading.events.subscribeToActivitiesSSE({}, sseOptions);
 const ergonomicEvents: Promise<SseSubscription<trading.ActivityEventV2>> =
     client.trading.subscribeActivities({}, sseOptions);
+const stockV3Bars: Promise<Record<string, marketData.StockV3Bar[]>> =
+    client.marketData.collectStockV3BarsBySymbol({
+        feed: marketData.StockV3HistoricalFeed.Xetr,
+        symbols: ["SAP:XETR"],
+        timeframe: TimeFrame.Day,
+        start: "2026-01-01",
+    });
 
 void client;
 void oauthOptions;
 void events;
 void ergonomicEvents;
+void stockV3Bars;
 void values;

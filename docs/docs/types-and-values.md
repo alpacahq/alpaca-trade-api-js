@@ -54,11 +54,7 @@ assignable to raw generated request fields that accept `string`.
 
 ## Dates and raw generated maps
 
-Trading models deserialize timestamps to `Date`, and market-data models also
-declare timestamp fields as `Date`. One low-level exception matters:
-multi-symbol/list market-data responses leave their nested symbol-keyed maps
-verbatim, so a timestamp in a **raw generated map** can be an ISO string at
-runtime even when the generated model says `Date`.
+Trading models and most market-data models deserialize timestamps to `Date`. International-stock v3 models deliberately keep `t` as an RFC-3339 string because JavaScript `Date` would truncate the API's nanosecond precision. Another low-level exception matters: multi-symbol/list market-data responses leave their nested symbol-keyed maps verbatim, so a timestamp in a **raw generated map** can be an ISO string at runtime even when the generated model says `Date`.
 
 Prefer normalized accessors such as `getStockBars` and `getStockBarsFor`; they
 return actual `Date` values. When using a raw map such as
