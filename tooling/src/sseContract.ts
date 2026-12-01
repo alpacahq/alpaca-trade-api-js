@@ -76,6 +76,16 @@ function fail(label: string, message: string): never {
   throw new Error(`Invalid SSE generation contract for ${label}: ${message}`);
 }
 
+function isCompositeSseModel(schema: JsonObject): boolean {
+  if (Array.isArray(schema.enum)) return false;
+  return (
+    schema.type === "object" ||
+    object(schema.properties) !== undefined ||
+    Array.isArray(schema.allOf) ||
+    Array.isArray(schema.oneOf)
+  );
+}
+
 function assertStrictSseSchema(
   root: JsonObject,
   label: string,
@@ -118,46 +128,56 @@ function assertStrictSseSchema(
   if (Array.isArray(schema.oneOf)) {
     for (const [index, rawVariant] of schema.oneOf.entries()) {
       const variant = resolveLocalRef(root, rawVariant);
-      if (variant && Array.isArray(variant.oneOf)) {
-        assertStrictSseSchema(
-          root,
-          label,
-          variant,
-          `${schemaLabel}.oneOf[${index}]`,
-          visited,
-        );
+      if (variant && isCompositeSseModel(variant)) {
+        const refName =
+          object(rawVariant)?.$ref && typeof object(rawVariant)?.$ref === "string"
+            ? String(object(rawVariant)?.$ref)
+            : `${schemaLabel}.oneOf[${index}]`;
+        assertStrictSseSchema(root, label, variant, refName, visited);
       }
     }
   }
 
-  const checkProperties = (
+  const seenAncestors = new Set<JsonObject>();
+  const walkProperties = (
     container: JsonObject,
     containerLabel: string,
   ): void => {
+    if (seenAncestors.has(container)) return;
+    seenAncestors.add(container);
     const properties = object(container.properties);
     for (const [propName, rawProp] of Object.entries(properties ?? {})) {
       const prop = resolveLocalRef(root, rawProp);
-      if (prop && Array.isArray(prop.oneOf)) {
-        assertStrictSseSchema(
-          root,
-          label,
-          prop,
-          `${containerLabel}.properties.${propName}`,
-          visited,
-        );
+      if (!prop) continue;
+      const propRef = object(rawProp)?.$ref;
+      const propLabel =
+        typeof propRef === "string"
+          ? propRef
+          : `${containerLabel}.properties.${propName}`;
+      if (isCompositeSseModel(prop)) {
+        assertStrictSseSchema(root, label, prop, propLabel, visited);
+      } else if (prop.type === "array") {
+        const rawItems = prop.items;
+        const item = resolveLocalRef(root, rawItems);
+        if (item && isCompositeSseModel(item)) {
+          const itemRef = object(rawItems)?.$ref;
+          const itemLabel =
+            typeof itemRef === "string" ? itemRef : `${propLabel}.items`;
+          assertStrictSseSchema(root, label, item, itemLabel, visited);
+        }
+      }
+    }
+    if (Array.isArray(container.allOf)) {
+      for (const [index, rawBranch] of container.allOf.entries()) {
+        const branch = resolveLocalRef(root, rawBranch);
+        if (branch) {
+          walkProperties(branch, `${containerLabel}.allOf[${index}]`);
+        }
       }
     }
   };
 
-  checkProperties(schema, schemaLabel);
-  if (Array.isArray(schema.allOf)) {
-    for (const [index, rawBranch] of schema.allOf.entries()) {
-      const branch = resolveLocalRef(root, rawBranch);
-      if (branch) {
-        checkProperties(branch, `${schemaLabel}.allOf[${index}]`);
-      }
-    }
-  }
+  walkProperties(schema, schemaLabel);
 }
 
 /**

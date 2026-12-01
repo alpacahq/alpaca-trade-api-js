@@ -162,6 +162,7 @@ function containsInvalidDate(value: unknown): boolean {
  */
 export function instanceOfActivityEventV2(value: object): value is ActivityEventV2 {
     if (!isPlainObject(value)) return false;
+    if (value['activitySubtype'] !== undefined && typeof value['activitySubtype'] !== 'string') return false;
     if (!('activityType' in value) || value['activityType'] === undefined) return false;
     if (typeof value['activityType'] !== 'string') return false;
     if (value['asset'] !== undefined && (!isPlainObject(value['asset']) || !instanceOfActivityEventV2Asset(value['asset']))) return false;
@@ -173,12 +174,18 @@ export function instanceOfActivityEventV2(value: object): value is ActivityEvent
     if (typeof value['eventId'] !== 'string') return false;
     if (!('executedAt' in value) || value['executedAt'] === undefined) return false;
     if (!(value['executedAt'] instanceof Date) || Number.isNaN(value['executedAt'].getTime())) return false;
+    if (value['netAmount'] !== undefined && typeof value['netAmount'] !== 'string') return false;
+    if (value['previousId'] !== undefined && typeof value['previousId'] !== 'string') return false;
+    if (value['price'] !== undefined && typeof value['price'] !== 'string') return false;
+    if (value['qty'] !== undefined && typeof value['qty'] !== 'string') return false;
     if (!('refId' in value) || value['refId'] === undefined) return false;
     if (typeof value['refId'] !== 'string') return false;
     if (!('settleDate' in value) || value['settleDate'] === undefined) return false;
     if (!(value['settleDate'] instanceof Date) || Number.isNaN(value['settleDate'].getTime())) return false;
     if (!('status' in value) || value['status'] === undefined) return false;
     if (typeof value['status'] !== 'string') return false;
+    if (value['swapFeeBps'] !== undefined && typeof value['swapFeeBps'] !== 'string') return false;
+    if (value['swapRate'] !== undefined && typeof value['swapRate'] !== 'string') return false;
     if (!('details' in value) || value['details'] === undefined) return false;
     if (!isPlainObject(value['details']) || !instanceOfActivityEventV2AllOfDetails(value['details'])) return false;
     if (containsInvalidDate(value)) return false;

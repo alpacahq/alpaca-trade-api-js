@@ -106,7 +106,18 @@ export function instanceOf{{classname}}(value: object): value is {{classname}} {
     if (typeof value['{{name}}'] !== 'string') return false;
     {{/isEnumRef}}
     {{/isString}}
+    {{#isBoolean}}
+    if (typeof value['{{name}}'] !== 'boolean') return false;
+    {{/isBoolean}}
+    {{#isNumeric}}
+    if (typeof value['{{name}}'] !== 'number' || Number.isNaN(value['{{name}}'])) return false;
+    {{/isNumeric}}
     {{^isPrimitiveType}}
+    {{#isArray}}
+    {{^uniqueItems}}
+    if (!Array.isArray(value['{{name}}']) || !value['{{name}}'].every((item) => isPlainObject(item) && instanceOf{{#items}}{{datatype}}{{/items}}(item))) return false;
+    {{/uniqueItems}}
+    {{/isArray}}
     {{^isArray}}
     {{^isMap}}
     {{^isFreeFormObject}}
@@ -124,7 +135,33 @@ export function instanceOf{{classname}}(value: object): value is {{classname}} {
     {{/isDateType}}
     {{/required}}
     {{^required}}
+    {{#isDateType}}
+    if (value['{{name}}'] !== undefined && (!(value['{{name}}'] instanceof Date) || Number.isNaN(value['{{name}}'].getTime()))) return false;
+    {{/isDateType}}
+    {{#isDateTimeType}}
+    if (value['{{name}}'] !== undefined && (!(value['{{name}}'] instanceof Date) || Number.isNaN(value['{{name}}'].getTime()))) return false;
+    {{/isDateTimeType}}
+    {{^isDateType}}
+    {{^isDateTimeType}}
+    {{#isString}}
+    {{^isEnumRef}}
+    {{^vendorExtensions.x-ts-preserve-explicit-null}}
+    if (value['{{name}}'] !== undefined && typeof value['{{name}}'] !== 'string') return false;
+    {{/vendorExtensions.x-ts-preserve-explicit-null}}
+    {{/isEnumRef}}
+    {{/isString}}
+    {{#isBoolean}}
+    if (value['{{name}}'] !== undefined && typeof value['{{name}}'] !== 'boolean') return false;
+    {{/isBoolean}}
+    {{#isNumeric}}
+    if (value['{{name}}'] !== undefined && (typeof value['{{name}}'] !== 'number' || Number.isNaN(value['{{name}}']))) return false;
+    {{/isNumeric}}
     {{^isPrimitiveType}}
+    {{#isArray}}
+    {{^uniqueItems}}
+    if (value['{{name}}'] !== undefined && (!Array.isArray(value['{{name}}']) || !value['{{name}}'].every((item) => isPlainObject(item) && instanceOf{{#items}}{{datatype}}{{/items}}(item)))) return false;
+    {{/uniqueItems}}
+    {{/isArray}}
     {{^isArray}}
     {{^isMap}}
     {{^isFreeFormObject}}
@@ -138,6 +175,8 @@ export function instanceOf{{classname}}(value: object): value is {{classname}} {
     {{/isMap}}
     {{/isArray}}
     {{/isPrimitiveType}}
+    {{/isDateTimeType}}
+    {{/isDateType}}
     {{/required}}
     {{/vars}}
     if (containsInvalidDate(value)) return false;
@@ -224,7 +263,7 @@ export function {{classname}}FromJSONTyped(json: any, ignoreDiscriminator: boole
         '{{name}}': {{^required}}json['{{baseName}}'] == null ? undefined : {{/required}}({{#required}}{{#isNullable}}json['{{baseName}}'] == null ? null : {{/isNullable}}{{/required}}new Set({{#required}}{{^isNullable}}json['{{baseName}}'] == null ? [] : {{/isNullable}}{{/required}}(json['{{baseName}}'] as Array<any>).map({{#items}}{{datatype}}{{/items}}FromJSON))),
         {{/uniqueItems}}
         {{^uniqueItems}}
-        '{{name}}': {{^required}}json['{{baseName}}'] == null ? undefined : {{/required}}({{#required}}{{#isNullable}}json['{{baseName}}'] == null ? null : {{/isNullable}}{{^isNullable}}json['{{baseName}}'] == null ? [] : {{/isNullable}}{{/required}}(json['{{baseName}}'] as Array<any>).map({{#items}}{{datatype}}{{/items}}FromJSON)),
+        '{{name}}': {{^required}}json['{{baseName}}'] == null ? undefined : {{/required}}({{#required}}{{#isNullable}}json['{{baseName}}'] == null ? null : {{/isNullable}}{{/required}}(Array.isArray(json['{{baseName}}']) ? (json['{{baseName}}'] as Array<any>).map({{#items}}{{datatype}}{{/items}}FromJSON) : (json['{{baseName}}'] as any))),
         {{/uniqueItems}}
         {{/isArray}}
         {{#isMap}}

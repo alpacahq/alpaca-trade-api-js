@@ -57,11 +57,36 @@ export interface FEEActivityV2 {
     swapRate?: string;
 }
 
+function isPlainObject(value: unknown): value is Record<string, any> {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function containsInvalidDate(value: unknown): boolean {
+    if (value instanceof Date) {
+        return Number.isNaN(value.getTime());
+    }
+    if (Array.isArray(value)) {
+        return value.some(containsInvalidDate);
+    }
+    if (value !== null && typeof value === 'object') {
+        return Object.values(value).some(containsInvalidDate);
+    }
+    return false;
+}
+
 /**
  * Check if a given object implements the FEEActivityV2 interface.
  */
 export function instanceOfFEEActivityV2(value: object): value is FEEActivityV2 {
+    if (!isPlainObject(value)) return false;
+    if (value['groupId'] !== undefined && typeof value['groupId'] !== 'string') return false;
     if (!('systemDate' in value) || value['systemDate'] === undefined) return false;
+    if (!(value['systemDate'] instanceof Date) || Number.isNaN(value['systemDate'].getTime())) return false;
+    if (value['executionId'] !== undefined && typeof value['executionId'] !== 'string') return false;
+    if (value['orderId'] !== undefined && typeof value['orderId'] !== 'string') return false;
+    if (value['parentId'] !== undefined && typeof value['parentId'] !== 'string') return false;
+    if (value['swapRate'] !== undefined && typeof value['swapRate'] !== 'string') return false;
+    if (containsInvalidDate(value)) return false;
     return true;
 }
 
@@ -73,15 +98,22 @@ export function FEEActivityV2FromJSONTyped(json: any, ignoreDiscriminator: boole
     if (json == null) {
         return json;
     }
-    return {
+    if (!isPlainObject(json)) {
+        throw new TypeError('Invalid FEEActivityV2 payload');
+    }
+    const result = {
         
         'groupId': json['group_id'] == null ? undefined : json['group_id'],
-        'systemDate': (new Date(json['system_date'])),
+        'systemDate': (typeof json['system_date'] === 'string' ? new Date(json['system_date']) : new Date(NaN)),
         'executionId': json['execution_id'] == null ? undefined : json['execution_id'],
         'orderId': json['order_id'] == null ? undefined : json['order_id'],
         'parentId': json['parent_id'] == null ? undefined : json['parent_id'],
         'swapRate': json['swap_rate'] == null ? undefined : json['swap_rate'],
     };
+    if (!ignoreDiscriminator && !instanceOfFEEActivityV2(result)) {
+        throw new TypeError('Invalid FEEActivityV2 payload');
+    }
+    return result;
 }
 
 export function FEEActivityV2ToJSON(json: any): FEEActivityV2 {

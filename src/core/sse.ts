@@ -177,22 +177,31 @@ export function requireSseJsonObject(parsed: unknown): Record<string, unknown> {
     return parsed as Record<string, unknown>;
 }
 
+function isValidExtractedEventId(value: unknown): value is string {
+    if (typeof value !== "string" || value.trim().length === 0) {
+        return false;
+    }
+    for (let index = 0; index < value.length; index++) {
+        const code = value.charCodeAt(index);
+        if (code < 0x20 || code === 0x7f || code > 0xff) {
+            return false;
+        }
+    }
+    return true;
+}
+
 /**
- * Capture a non-empty, NUL-free `event_id` string from a parsed SSE JSON
- * payload into {@link SseTransformContext} before generated model conversion
- * runs, enabling single-parse cursor tracking for servers that omit SSE `id:`
- * lines.
+ * Capture a header-safe, non-whitespace `event_id` string from a parsed SSE
+ * JSON payload into {@link SseTransformContext} before generated model
+ * conversion runs, enabling single-parse cursor tracking for servers that omit
+ * SSE `id:` lines without letting corrupt payloads poison `Last-Event-ID`.
  */
 export function captureSseJsonEventId(
     record: Record<string, unknown>,
     context?: SseTransformContext,
 ): Record<string, unknown> {
     const eventId = record.event_id;
-    if (
-        typeof eventId === "string" &&
-        eventId.length > 0 &&
-        !eventId.includes("\0")
-    ) {
+    if (isValidExtractedEventId(eventId)) {
         context?.setEventId(eventId);
     }
     return record;
@@ -270,6 +279,11 @@ interface ParsedSseMessage {
     id?: string;
     hasExplicitId: boolean;
     retry?: number;
+}
+
+interface DeliveredSseMessage<T> {
+    message: SseMessage<T>;
+    hasOwnId: boolean;
 }
 
 type ParserOutput =
@@ -785,9 +799,13 @@ export class SseSubscription<T> implements AsyncIterable<T> {
                 let receivedProgress = false;
                 let failure: unknown;
                 try {
-                    for await (const message of this.readConnection(connection)) {
+                    for await (const {
+                        message,
+                        hasOwnId,
+                    } of this.readConnection(connection)) {
                         const madeProgress =
                             resumeCursorId === undefined ||
+                            !hasOwnId ||
                             message.id === undefined ||
                             message.id !== resumeCursorId;
                         if (madeProgress) {
@@ -804,10 +822,11 @@ export class SseSubscription<T> implements AsyncIterable<T> {
                     if (this.controller.signal.aborted) return;
                     failure = error;
                     if (
+                        this.metadata.bounded ||
                         error instanceof SseProtocolError ||
                         error instanceof SseDeserializationError
                     ) {
-                        throw error;
+                        throw toTerminalSseError(error);
                     }
                 }
 
@@ -943,7 +962,7 @@ export class SseSubscription<T> implements AsyncIterable<T> {
 
     private async *readConnection(
         connection: SseConnection,
-    ): AsyncGenerator<SseMessage<T>> {
+    ): AsyncGenerator<DeliveredSseMessage<T>> {
         const body = connection.response.body;
         if (!body) {
             throw new SseProtocolError("SSE response did not include a body");
@@ -1000,7 +1019,7 @@ export class SseSubscription<T> implements AsyncIterable<T> {
     private *processParserOutputs(
         outputs: ParserOutput[],
         parser: EventStreamParser,
-    ): Generator<SseMessage<T>> {
+    ): Generator<DeliveredSseMessage<T>> {
         const terminate = this.options.deserializationFailure === "terminate";
         const maxConsecutiveEventFailures =
             this.options.maxConsecutiveEventFailures;
@@ -1033,11 +1052,7 @@ export class SseSubscription<T> implements AsyncIterable<T> {
             let extractedEventId: string | undefined;
             const context: SseTransformContext = {
                 setEventId(id: string) {
-                    if (
-                        typeof id === "string" &&
-                        id.length > 0 &&
-                        !id.includes("\0")
-                    ) {
+                    if (isValidExtractedEventId(id)) {
                         extractedEventId = id;
                     }
                 },
@@ -1075,6 +1090,8 @@ export class SseSubscription<T> implements AsyncIterable<T> {
                 this._serverRetryMs = output.message.retry;
                 continue;
             }
+            const hasOwnId =
+                output.message.hasExplicitId || extractedEventId !== undefined;
             const effectiveId = output.message.hasExplicitId
                 ? output.message.id
                 : extractedEventId ?? this._lastEventId;
@@ -1082,10 +1099,13 @@ export class SseSubscription<T> implements AsyncIterable<T> {
             this._lastEventId = effectiveId;
             this._serverRetryMs = output.message.retry;
             yield {
-                data,
-                event: output.message.event,
-                id: effectiveId,
-                retry: output.message.retry,
+                message: {
+                    data,
+                    event: output.message.event,
+                    id: effectiveId,
+                    retry: output.message.retry,
+                },
+                hasOwnId,
             };
         }
         if (this.controller.signal.aborted) return;

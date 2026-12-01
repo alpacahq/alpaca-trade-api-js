@@ -120,18 +120,51 @@ export interface CaEventReverseSplit {
     symbol: string;
 }
 
+function isPlainObject(value: unknown): value is Record<string, any> {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function containsInvalidDate(value: unknown): boolean {
+    if (value instanceof Date) {
+        return Number.isNaN(value.getTime());
+    }
+    if (Array.isArray(value)) {
+        return value.some(containsInvalidDate);
+    }
+    if (value !== null && typeof value === 'object') {
+        return Object.values(value).some(containsInvalidDate);
+    }
+    return false;
+}
+
 /**
  * Check if a given object implements the CaEventReverseSplit interface.
  */
 export function instanceOfCaEventReverseSplit(value: object): value is CaEventReverseSplit {
+    if (!isPlainObject(value)) return false;
     if (!('id' in value) || value['id'] === undefined) return false;
+    if (typeof value['id'] !== 'string') return false;
     if (!('processDate' in value) || value['processDate'] === undefined) return false;
+    if (!(value['processDate'] instanceof Date) || Number.isNaN(value['processDate'].getTime())) return false;
+    if (value['currency'] !== undefined && typeof value['currency'] !== 'string') return false;
     if (!('exDate' in value) || value['exDate'] === undefined) return false;
+    if (!(value['exDate'] instanceof Date) || Number.isNaN(value['exDate'].getTime())) return false;
     if (!('newCusip' in value) || value['newCusip'] === undefined) return false;
+    if (typeof value['newCusip'] !== 'string') return false;
+    if (value['newIsin'] !== undefined && typeof value['newIsin'] !== 'string') return false;
     if (!('newRate' in value) || value['newRate'] === undefined) return false;
+    if (typeof value['newRate'] !== 'string') return false;
+    if (value['newSymbol'] !== undefined && typeof value['newSymbol'] !== 'string') return false;
     if (!('oldCusip' in value) || value['oldCusip'] === undefined) return false;
+    if (typeof value['oldCusip'] !== 'string') return false;
+    if (value['oldIsin'] !== undefined && typeof value['oldIsin'] !== 'string') return false;
     if (!('oldRate' in value) || value['oldRate'] === undefined) return false;
+    if (typeof value['oldRate'] !== 'string') return false;
+    if (value['payableDate'] !== undefined && (!(value['payableDate'] instanceof Date) || Number.isNaN(value['payableDate'].getTime()))) return false;
+    if (value['recordDate'] !== undefined && (!(value['recordDate'] instanceof Date) || Number.isNaN(value['recordDate'].getTime()))) return false;
     if (!('symbol' in value) || value['symbol'] === undefined) return false;
+    if (typeof value['symbol'] !== 'string') return false;
+    if (containsInvalidDate(value)) return false;
     return true;
 }
 
@@ -143,12 +176,15 @@ export function CaEventReverseSplitFromJSONTyped(json: any, ignoreDiscriminator:
     if (json == null) {
         return json;
     }
-    return {
+    if (!isPlainObject(json)) {
+        throw new TypeError('Invalid CaEventReverseSplit payload');
+    }
+    const result = {
         
         'id': json['id'],
-        'processDate': (new Date(json['process_date'])),
+        'processDate': (typeof json['process_date'] === 'string' ? new Date(json['process_date']) : new Date(NaN)),
         'currency': json['currency'] == null ? undefined : json['currency'],
-        'exDate': (new Date(json['ex_date'])),
+        'exDate': (typeof json['ex_date'] === 'string' ? new Date(json['ex_date']) : new Date(NaN)),
         'newCusip': json['new_cusip'],
         'newIsin': json['new_isin'] == null ? undefined : json['new_isin'],
         'newRate': json['new_rate'],
@@ -156,10 +192,14 @@ export function CaEventReverseSplitFromJSONTyped(json: any, ignoreDiscriminator:
         'oldCusip': json['old_cusip'],
         'oldIsin': json['old_isin'] == null ? undefined : json['old_isin'],
         'oldRate': json['old_rate'],
-        'payableDate': json['payable_date'] == null ? undefined : (new Date(json['payable_date'])),
-        'recordDate': json['record_date'] == null ? undefined : (new Date(json['record_date'])),
+        'payableDate': json['payable_date'] == null ? undefined : (typeof json['payable_date'] === 'string' ? new Date(json['payable_date']) : new Date(NaN)),
+        'recordDate': json['record_date'] == null ? undefined : (typeof json['record_date'] === 'string' ? new Date(json['record_date']) : new Date(NaN)),
         'symbol': json['symbol'],
     };
+    if (!ignoreDiscriminator && !instanceOfCaEventReverseSplit(result)) {
+        throw new TypeError('Invalid CaEventReverseSplit payload');
+    }
+    return result;
 }
 
 export function CaEventReverseSplitToJSON(json: any): CaEventReverseSplit {

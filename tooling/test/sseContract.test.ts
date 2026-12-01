@@ -556,6 +556,10 @@ describe("SSE generation contract", () => {
                 "x-ts-strict-sse-model": true,
                 oneOf: [{ $ref: "#/components/schemas/NestedUnion" }],
               },
+              items: {
+                type: "array",
+                items: { $ref: "#/components/schemas/ArrayLeaf" },
+              },
             },
           },
         ],
@@ -564,11 +568,20 @@ describe("SSE generation contract", () => {
         oneOf: [{ $ref: "#/components/schemas/Leaf" }],
       },
       Leaf: { type: "object" },
+      ArrayLeaf: { type: "object" },
     };
     expect(() => assertSseContracts(nestedOneOf)).toThrowError(
-      /missing x-ts-strict-sse-model: true/,
+      /NestedUnion.*missing x-ts-strict-sse-model: true/,
     );
     nestedOneOf.components.schemas.NestedUnion["x-ts-strict-sse-model"] = true;
+    expect(() => assertSseContracts(nestedOneOf)).toThrowError(
+      /Leaf.*missing x-ts-strict-sse-model: true/,
+    );
+    nestedOneOf.components.schemas.Leaf["x-ts-strict-sse-model"] = true;
+    expect(() => assertSseContracts(nestedOneOf)).toThrowError(
+      /ArrayLeaf.*missing x-ts-strict-sse-model: true/,
+    );
+    nestedOneOf.components.schemas.ArrayLeaf["x-ts-strict-sse-model"] = true;
     expect(() => assertSseContracts(nestedOneOf)).not.toThrow();
   });
 

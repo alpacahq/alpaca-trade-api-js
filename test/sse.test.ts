@@ -2881,6 +2881,39 @@ describe('generated SSE operation metadata', () => {
             event_id: '01J00000000000000000000054',
             settle_date: null,
         };
+        const nullLeafSystemDate = {
+            ...forwardCompatibleNta,
+            event_id: '01J00000000000000000000055',
+            details: { system_date: null },
+        };
+        const badLeafAssetScalar = {
+            ...forwardCompatibleNta,
+            event_id: '01J00000000000000000000056',
+            asset: { symbol: 123 },
+        };
+        const badLeafGroupIdScalar = {
+            ...forwardCompatibleNta,
+            event_id: '01J00000000000000000000057',
+            details: {
+                system_date: '2026-01-02',
+                group_id: 123,
+            },
+        };
+        const badTrdLeafScalar = {
+            ...forwardCompatibleNta,
+            activity_type: 'FILL',
+            event_id: '01J00000000000000000000058',
+            details: {
+                asset_id: 'asset-1',
+                cum_qty: 1,
+                execution_type: 'fill',
+                leaves_qty: '0',
+                order_id: 'order-1',
+                order_status: 'filled',
+                side: 'buy',
+                symbol: 'AAPL',
+            },
+        };
         const tradingApi = new trading.EventsApi(
             new trading.Configuration({
                 fetchApi: async () =>
@@ -2890,6 +2923,10 @@ describe('generated SSE operation metadata', () => {
                             `data: ${JSON.stringify(badAsset)}\n\n` +
                             `data: ${JSON.stringify(badDate)}\n\n` +
                             `data: ${JSON.stringify(nullDate)}\n\n` +
+                            `data: ${JSON.stringify(nullLeafSystemDate)}\n\n` +
+                            `data: ${JSON.stringify(badLeafAssetScalar)}\n\n` +
+                            `data: ${JSON.stringify(badLeafGroupIdScalar)}\n\n` +
+                            `data: ${JSON.stringify(badTrdLeafScalar)}\n\n` +
                             `data: ${JSON.stringify(forwardCompatibleNta)}\n\n`,
                     ]),
             }),
@@ -2907,6 +2944,10 @@ describe('generated SSE operation metadata', () => {
             '01J00000000000000000000052',
             '01J00000000000000000000053',
             '01J00000000000000000000054',
+            '01J00000000000000000000055',
+            '01J00000000000000000000056',
+            '01J00000000000000000000057',
+            '01J00000000000000000000058',
         ]);
 
         const caFailures: SseDeserializationError[] = [];
@@ -2947,6 +2988,39 @@ describe('generated SSE operation metadata', () => {
             event_id: '01K00000000000000000000064',
             ca: 'not-an-object',
         };
+        const caNullNestedDate = {
+            ...baseCa,
+            event_id: '01K00000000000000000000065',
+            ca: { ...baseCa.ca, ex_date: null },
+        };
+        const caStringInsteadOfBoolean = {
+            ...baseCa,
+            event_id: '01K00000000000000000000066',
+            ca: { ...baseCa.ca, foreign: 'false' },
+        };
+        const caBadReorgMovementsItem = {
+            action: 'insert',
+            at: '2026-09-25T12:00:00Z',
+            event_id: '01K00000000000000000000067',
+            event_type: 'reorganization_corporateaction_event',
+            region: 'us',
+            ca: {
+                id: 'reorg-1',
+                process_date: '2026-09-25',
+                cusip: '037833100',
+                effective_date: '2026-09-25',
+                symbol: 'AAPL',
+                stock_movements: [{}],
+            },
+        };
+        const caBadReorgMovementsType = {
+            ...caBadReorgMovementsItem,
+            event_id: '01K00000000000000000000068',
+            ca: {
+                ...caBadReorgMovementsItem.ca,
+                stock_movements: 'not-an-array',
+            },
+        };
         const caApi = new marketData.CorporateActionsApi(
             new marketData.Configuration({
                 fetchApi: async () =>
@@ -2955,6 +3029,10 @@ describe('generated SSE operation metadata', () => {
                             `data: ${JSON.stringify(caInvalidAction)}\n\n` +
                             `data: ${JSON.stringify(caInvalidNestedDate)}\n\n` +
                             `data: ${JSON.stringify(caNonObjectPayload)}\n\n` +
+                            `data: ${JSON.stringify(caNullNestedDate)}\n\n` +
+                            `data: ${JSON.stringify(caStringInsteadOfBoolean)}\n\n` +
+                            `data: ${JSON.stringify(caBadReorgMovementsItem)}\n\n` +
+                            `data: ${JSON.stringify(caBadReorgMovementsType)}\n\n` +
                             `data: ${JSON.stringify(baseCa)}\n\n`,
                     ]),
             }),
@@ -2971,7 +3049,259 @@ describe('generated SSE operation metadata', () => {
             '01K00000000000000000000062',
             '01K00000000000000000000063',
             '01K00000000000000000000064',
+            '01K00000000000000000000065',
+            '01K00000000000000000000066',
+            '01K00000000000000000000067',
+            '01K00000000000000000000068',
         ]);
+    });
+
+    it('rejects HTTP-header-unsafe or whitespace-only extracted JSON event_id values without poisoning reconnects', async () => {
+        const seenRequests: Array<{
+            since: string | null;
+            lastEventId: string | null;
+        }> = [];
+        const failures: SseDeserializationError[] = [];
+        let call = 0;
+
+        const api = new trading.EventsApi(
+            new trading.Configuration({
+                fetchApi: async (url, init) => {
+                    call += 1;
+                    const parsed = new URL(String(url));
+                    const headers = new Headers(init?.headers);
+                    seenRequests.push({
+                        since: parsed.searchParams.get('since'),
+                        lastEventId: headers.get('Last-Event-ID'),
+                    });
+                    if (call === 1) {
+                        return chunkedResponse([
+                            `data: ${JSON.stringify({ event_id: 'bad\nid' })}\n\n` +
+                                `data: ${JSON.stringify({ event_id: 'bad\rid' })}\n\n` +
+                                `data: ${JSON.stringify({ event_id: 'bad\u0000id' })}\n\n` +
+                                `data: ${JSON.stringify({ event_id: 'emoji🚀id' })}\n\n` +
+                                `data: ${JSON.stringify({ event_id: '   ' })}\n\n`,
+                        ]);
+                    }
+                    if (call === 2) {
+                        return chunkedResponse([
+                            `data: ${validActivityPayload('01J00000000000000000000077')}\n\n`,
+                        ]);
+                    }
+                    return new Response(null, { status: 204 });
+                },
+            }),
+        );
+
+        const since = new Date('2026-01-02T00:00:00.000Z');
+        const stream = await api.subscribeToActivitiesSSE(
+            { since },
+            {
+                reconnect: { initialDelayMs: 0, maxDelayMs: 0 },
+                onEventFailure: (error) => failures.push(error),
+            },
+        );
+
+        const events = await collect(stream);
+        expect(events.map((event) => event.eventId)).toEqual([
+            '01J00000000000000000000077',
+        ]);
+        expect(failures).toHaveLength(5);
+        expect(failures.map((error) => error.eventId)).toEqual([
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+        ]);
+        // Call 2 had no valid Last-Event-ID yet, so `since` remained intact and Headers.set did not throw.
+        // Call 3 resumed from valid cursor 01J...77, stripping `since` cleanly.
+        expect(seenRequests).toEqual([
+            { since: since.toISOString(), lastEventId: null },
+            { since: since.toISOString(), lastEventId: null },
+            { since: null, lastEventId: '01J00000000000000000000077' },
+        ]);
+
+        // Direct SseTransformContext.setEventId also ignores unsafe values.
+        const raw = await SSEApiResponse.open(
+            async () => ({
+                response: chunkedResponse(['data: ok\n\n']),
+                url: 'https://stream.example.test/events',
+            }),
+            (data, context) => {
+                context?.setEventId('bad\nid');
+                context?.setEventId('   ');
+                return data;
+            },
+            { reconnect: false },
+        );
+        const directStream = await raw.value();
+        await expect(collect(directStream)).resolves.toEqual(['ok']);
+        expect(directStream.lastEventId).toBeUndefined();
+    });
+
+    it('counts ID-less post-reconnect messages as progress while preserving WHATWG sticky message.id', async () => {
+        let call = 0;
+        const raw = await SSEApiResponse.open(
+            async (lastEventId, _signal, isReconnect) => {
+                call += 1;
+                if (call === 1) {
+                    expect(lastEventId).toBeUndefined();
+                    expect(isReconnect).toBe(false);
+                    return {
+                        response: chunkedResponse([
+                            'id: evt-1\ndata: first\n\n',
+                        ]),
+                        url: 'https://stream.example.test/events',
+                    };
+                }
+                if (call === 2) {
+                    expect(lastEventId).toBe('evt-1');
+                    expect(isReconnect).toBe(true);
+                    // ID-less frame inherits sticky evt-1, then connection drops again.
+                    return {
+                        response: chunkedResponse(['data: second\n\n']),
+                        url: 'https://stream.example.test/events',
+                    };
+                }
+                if (call === 3) {
+                    expect(lastEventId).toBe('evt-1');
+                    expect(isReconnect).toBe(true);
+                    return {
+                        response: chunkedResponse([
+                            'id: evt-2\ndata: third\n\n',
+                        ]),
+                        url: 'https://stream.example.test/events',
+                    };
+                }
+                return {
+                    response: new Response(null, { status: 204 }),
+                    url: 'https://stream.example.test/events',
+                };
+            },
+            (data) => data,
+            {
+                reconnect: {
+                    initialDelayMs: 0,
+                    maxDelayMs: 0,
+                    maxAttempts: 1,
+                },
+            },
+        );
+
+        const stream = await raw.value();
+        const messages = await collect(stream.messages());
+        expect(messages).toEqual([
+            { data: 'first', id: 'evt-1', event: undefined, retry: undefined },
+            { data: 'second', id: 'evt-1', event: undefined, retry: undefined },
+            { data: 'third', id: 'evt-2', event: undefined, retry: undefined },
+        ]);
+        expect(call).toBe(4);
+    });
+
+    it('retries initial open on bounded { since, until } queries, stops at EOF, and fails closed on mid-stream read errors without reconnecting', async () => {
+        const since = new Date('2026-01-01T00:00:00.000Z');
+        const until = new Date('2026-01-02T00:00:00.000Z');
+        const seenBoundedCalls: Array<{
+            since: string | null;
+            until: string | null;
+            lastEventId: string | null;
+        }> = [];
+        let openCall = 0;
+
+        const eofApi = new trading.EventsApi(
+            new trading.Configuration({
+                fetchApi: async (url, init) => {
+                    openCall += 1;
+                    const parsed = new URL(String(url));
+                    seenBoundedCalls.push({
+                        since: parsed.searchParams.get('since'),
+                        until: parsed.searchParams.get('until'),
+                        lastEventId: new Headers(init?.headers).get(
+                            'Last-Event-ID',
+                        ),
+                    });
+                    if (openCall === 1) {
+                        return new Response('unavailable', { status: 503 });
+                    }
+                    return chunkedResponse([
+                        `data: ${validActivityPayload('01J00000000000000000000081')}\n\n`,
+                    ]);
+                },
+            }),
+        );
+
+        const eofStream = await eofApi.subscribeToActivitiesSSE(
+            { since, until },
+            { reconnect: { initialDelayMs: 0, maxDelayMs: 0 } },
+        );
+        const eofEvents = await collect(eofStream);
+        expect(eofEvents.map((event) => event.eventId)).toEqual([
+            '01J00000000000000000000081',
+        ]);
+        await expect(eofStream.closed).resolves.toEqual({ reason: 'eof' });
+        expect(seenBoundedCalls).toEqual([
+            {
+                since: since.toISOString(),
+                until: until.toISOString(),
+                lastEventId: null,
+            },
+            {
+                since: since.toISOString(),
+                until: until.toISOString(),
+                lastEventId: null,
+            },
+        ]);
+
+        // Mid-body network failure on a bounded { since, until } query must fail closed
+        // without issuing a second request with Last-Event-ID + since + until.
+        let midBodyCalls = 0;
+        const encoder = new TextEncoder();
+        const midDropApi = new trading.EventsApi(
+            new trading.Configuration({
+                fetchApi: async () => {
+                    midBodyCalls += 1;
+                    let sentFirst = false;
+                    return new Response(
+                        new ReadableStream<Uint8Array>({
+                            pull(controller) {
+                                if (!sentFirst) {
+                                    sentFirst = true;
+                                    controller.enqueue(
+                                        encoder.encode(
+                                            `data: ${validActivityPayload('01J00000000000000000000082')}\n\n`,
+                                        ),
+                                    );
+                                    return;
+                                }
+                                controller.error(
+                                    new Error('socket reset mid-replay'),
+                                );
+                            },
+                        }),
+                        { headers: { 'Content-Type': 'text/event-stream' } },
+                    );
+                },
+            }),
+        );
+
+        const midDropStream = await midDropApi.subscribeToActivitiesSSE(
+            { since, until },
+            { reconnect: { initialDelayMs: 0, maxDelayMs: 0 } },
+        );
+        const receivedBeforeError: string[] = [];
+        await expect(
+            (async () => {
+                for await (const event of midDropStream) {
+                    if (event.eventId) receivedBeforeError.push(event.eventId);
+                }
+            })(),
+        ).rejects.toThrow('socket reset mid-replay');
+        expect(receivedBeforeError).toEqual(['01J00000000000000000000082']);
+        expect(midBodyCalls).toBe(1);
+        await expect(midDropStream.closed).resolves.toMatchObject({
+            reason: 'error',
+        });
     });
 });
 

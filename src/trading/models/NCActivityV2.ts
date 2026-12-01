@@ -81,17 +81,46 @@ export interface NCActivityV2 {
     positionQty: string;
 }
 
+function isPlainObject(value: unknown): value is Record<string, any> {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function containsInvalidDate(value: unknown): boolean {
+    if (value instanceof Date) {
+        return Number.isNaN(value.getTime());
+    }
+    if (Array.isArray(value)) {
+        return value.some(containsInvalidDate);
+    }
+    if (value !== null && typeof value === 'object') {
+        return Object.values(value).some(containsInvalidDate);
+    }
+    return false;
+}
+
 /**
  * Check if a given object implements the NCActivityV2 interface.
  */
 export function instanceOfNCActivityV2(value: object): value is NCActivityV2 {
+    if (!isPlainObject(value)) return false;
+    if (value['groupId'] !== undefined && typeof value['groupId'] !== 'string') return false;
     if (!('systemDate' in value) || value['systemDate'] === undefined) return false;
+    if (!(value['systemDate'] instanceof Date) || Number.isNaN(value['systemDate'].getTime())) return false;
+    if (value['caId'] !== undefined && typeof value['caId'] !== 'string') return false;
     if (!('positionDate' in value) || value['positionDate'] === undefined) return false;
+    if (!(value['positionDate'] instanceof Date) || Number.isNaN(value['positionDate'].getTime())) return false;
+    if (value['reorgId'] !== undefined && typeof value['reorgId'] !== 'string') return false;
     if (!('newCusip' in value) || value['newCusip'] === undefined) return false;
+    if (typeof value['newCusip'] !== 'string') return false;
     if (!('newSymbol' in value) || value['newSymbol'] === undefined) return false;
+    if (typeof value['newSymbol'] !== 'string') return false;
     if (!('oldCusip' in value) || value['oldCusip'] === undefined) return false;
+    if (typeof value['oldCusip'] !== 'string') return false;
     if (!('oldSymbol' in value) || value['oldSymbol'] === undefined) return false;
+    if (typeof value['oldSymbol'] !== 'string') return false;
     if (!('positionQty' in value) || value['positionQty'] === undefined) return false;
+    if (typeof value['positionQty'] !== 'string') return false;
+    if (containsInvalidDate(value)) return false;
     return true;
 }
 
@@ -103,12 +132,15 @@ export function NCActivityV2FromJSONTyped(json: any, ignoreDiscriminator: boolea
     if (json == null) {
         return json;
     }
-    return {
+    if (!isPlainObject(json)) {
+        throw new TypeError('Invalid NCActivityV2 payload');
+    }
+    const result = {
         
         'groupId': json['group_id'] == null ? undefined : json['group_id'],
-        'systemDate': (new Date(json['system_date'])),
+        'systemDate': (typeof json['system_date'] === 'string' ? new Date(json['system_date']) : new Date(NaN)),
         'caId': json['ca_id'] == null ? undefined : json['ca_id'],
-        'positionDate': (new Date(json['position_date'])),
+        'positionDate': (typeof json['position_date'] === 'string' ? new Date(json['position_date']) : new Date(NaN)),
         'reorgId': json['reorg_id'] == null ? undefined : json['reorg_id'],
         'newCusip': json['new_cusip'],
         'newSymbol': json['new_symbol'],
@@ -116,6 +148,10 @@ export function NCActivityV2FromJSONTyped(json: any, ignoreDiscriminator: boolea
         'oldSymbol': json['old_symbol'],
         'positionQty': json['position_qty'],
     };
+    if (!ignoreDiscriminator && !instanceOfNCActivityV2(result)) {
+        throw new TypeError('Invalid NCActivityV2 payload');
+    }
+    return result;
 }
 
 export function NCActivityV2ToJSON(json: any): NCActivityV2 {

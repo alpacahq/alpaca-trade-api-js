@@ -141,15 +141,54 @@ export interface REOActivityV2 {
     symbol?: string;
 }
 
+function isPlainObject(value: unknown): value is Record<string, any> {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function containsInvalidDate(value: unknown): boolean {
+    if (value instanceof Date) {
+        return Number.isNaN(value.getTime());
+    }
+    if (Array.isArray(value)) {
+        return value.some(containsInvalidDate);
+    }
+    if (value !== null && typeof value === 'object') {
+        return Object.values(value).some(containsInvalidDate);
+    }
+    return false;
+}
+
 /**
  * Check if a given object implements the REOActivityV2 interface.
  */
 export function instanceOfREOActivityV2(value: object): value is REOActivityV2 {
+    if (!isPlainObject(value)) return false;
+    if (value['groupId'] !== undefined && typeof value['groupId'] !== 'string') return false;
     if (!('systemDate' in value) || value['systemDate'] === undefined) return false;
+    if (!(value['systemDate'] instanceof Date) || Number.isNaN(value['systemDate'].getTime())) return false;
+    if (value['caId'] !== undefined && typeof value['caId'] !== 'string') return false;
     if (!('positionDate' in value) || value['positionDate'] === undefined) return false;
+    if (!(value['positionDate'] instanceof Date) || Number.isNaN(value['positionDate'].getTime())) return false;
+    if (value['reorgId'] !== undefined && typeof value['reorgId'] !== 'string') return false;
+    if (value['cashPayout'] !== undefined && typeof value['cashPayout'] !== 'string') return false;
+    if (value['cashRate'] !== undefined && typeof value['cashRate'] !== 'string') return false;
+    if (value['cusip'] !== undefined && typeof value['cusip'] !== 'string') return false;
+    if (value['effectiveDate'] !== undefined && (!(value['effectiveDate'] instanceof Date) || Number.isNaN(value['effectiveDate'].getTime()))) return false;
+    if (value['isin'] !== undefined && typeof value['isin'] !== 'string') return false;
+    if (value['newRate'] !== undefined && typeof value['newRate'] !== 'string') return false;
     if (!('payableDate' in value) || value['payableDate'] === undefined) return false;
+    if (!(value['payableDate'] instanceof Date) || Number.isNaN(value['payableDate'].getTime())) return false;
+    if (value['qty'] !== undefined && typeof value['qty'] !== 'string') return false;
+    if (value['removedQty'] !== undefined && typeof value['removedQty'] !== 'string') return false;
     if (!('sourceCusip' in value) || value['sourceCusip'] === undefined) return false;
+    if (typeof value['sourceCusip'] !== 'string') return false;
+    if (value['sourceIsin'] !== undefined && typeof value['sourceIsin'] !== 'string') return false;
+    if (value['sourceQty'] !== undefined && typeof value['sourceQty'] !== 'string') return false;
+    if (value['sourceRate'] !== undefined && typeof value['sourceRate'] !== 'string') return false;
     if (!('sourceSymbol' in value) || value['sourceSymbol'] === undefined) return false;
+    if (typeof value['sourceSymbol'] !== 'string') return false;
+    if (value['symbol'] !== undefined && typeof value['symbol'] !== 'string') return false;
+    if (containsInvalidDate(value)) return false;
     return true;
 }
 
@@ -161,20 +200,23 @@ export function REOActivityV2FromJSONTyped(json: any, ignoreDiscriminator: boole
     if (json == null) {
         return json;
     }
-    return {
+    if (!isPlainObject(json)) {
+        throw new TypeError('Invalid REOActivityV2 payload');
+    }
+    const result = {
         
         'groupId': json['group_id'] == null ? undefined : json['group_id'],
-        'systemDate': (new Date(json['system_date'])),
+        'systemDate': (typeof json['system_date'] === 'string' ? new Date(json['system_date']) : new Date(NaN)),
         'caId': json['ca_id'] == null ? undefined : json['ca_id'],
-        'positionDate': (new Date(json['position_date'])),
+        'positionDate': (typeof json['position_date'] === 'string' ? new Date(json['position_date']) : new Date(NaN)),
         'reorgId': json['reorg_id'] == null ? undefined : json['reorg_id'],
         'cashPayout': json['cash_payout'] == null ? undefined : json['cash_payout'],
         'cashRate': json['cash_rate'] == null ? undefined : json['cash_rate'],
         'cusip': json['cusip'] == null ? undefined : json['cusip'],
-        'effectiveDate': json['effective_date'] == null ? undefined : (new Date(json['effective_date'])),
+        'effectiveDate': json['effective_date'] == null ? undefined : (typeof json['effective_date'] === 'string' ? new Date(json['effective_date']) : new Date(NaN)),
         'isin': json['isin'] == null ? undefined : json['isin'],
         'newRate': json['new_rate'] == null ? undefined : json['new_rate'],
-        'payableDate': (new Date(json['payable_date'])),
+        'payableDate': (typeof json['payable_date'] === 'string' ? new Date(json['payable_date']) : new Date(NaN)),
         'qty': json['qty'] == null ? undefined : json['qty'],
         'removedQty': json['removed_qty'] == null ? undefined : json['removed_qty'],
         'sourceCusip': json['source_cusip'],
@@ -184,6 +226,10 @@ export function REOActivityV2FromJSONTyped(json: any, ignoreDiscriminator: boole
         'sourceSymbol': json['source_symbol'],
         'symbol': json['symbol'] == null ? undefined : json['symbol'],
     };
+    if (!ignoreDiscriminator && !instanceOfREOActivityV2(result)) {
+        throw new TypeError('Invalid REOActivityV2 payload');
+    }
+    return result;
 }
 
 export function REOActivityV2ToJSON(json: any): REOActivityV2 {
