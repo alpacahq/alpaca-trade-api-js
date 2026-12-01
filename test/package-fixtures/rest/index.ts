@@ -27,6 +27,7 @@ const policy: SseDeserializationFailurePolicy = "skip";
 const sseOptions: SseOptions = {
     reconnect: false,
     deserializationFailure: policy,
+    maxConsecutiveEventFailures: 5,
     onEventFailure: (error: SseDeserializationError) => {
         const cause: unknown = error.cause;
         void cause;

@@ -324,6 +324,7 @@ const SSE_ONLY_OPTION_KEYS = [
     "maxEventBytes",
     "maxErrorBodyBytes",
     "deserializationFailure",
+    "maxConsecutiveEventFailures",
     "onOpen",
     "onComment",
     "onReconnect",

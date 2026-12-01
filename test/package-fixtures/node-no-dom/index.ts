@@ -17,6 +17,7 @@ const configuration: trading.ConfigurationParameters = {
 const policy: SseDeserializationFailurePolicy = "terminate";
 const sseOptions: SseOptions = {
     deserializationFailure: policy,
+    maxConsecutiveEventFailures: 3,
     onEventFailure: (error: SseDeserializationError) => {
         const cause: unknown = error.cause;
         void cause;

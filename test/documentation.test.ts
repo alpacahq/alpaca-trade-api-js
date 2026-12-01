@@ -468,6 +468,7 @@ describe('canonical documentation', () => {
         expect(streaming).toContain('onEventFailure');
         expect(streaming).toContain('`onEventFailure` is synchronous and is not awaited');
         expect(streaming).toContain('deserializationFailure: "terminate"');
+        expect(streaming).toContain('maxConsecutiveEventFailures');
         expect(streaming).toContain('most recently delivered or skipped message');
         for (const file of [
             'README.md',

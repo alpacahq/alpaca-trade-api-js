@@ -28,7 +28,8 @@ export interface SseClosedInfo {
     reason: SseCloseReason;
     /**
      * Terminal parser, HTTP, or transport error, or a deserialization error
-     * when `deserializationFailure` is `"terminate"`.
+     * when `deserializationFailure` is `"terminate"` or
+     * `maxConsecutiveEventFailures` is reached.
      */
     error?: unknown;
 }
@@ -98,6 +99,19 @@ export interface SseOptions extends RequestInit {
      *   {@link SseDeserializationError} without advancing `lastEventId`.
      */
     deserializationFailure?: SseDeserializationFailurePolicy;
+    /**
+     * Optional circuit breaker for consecutive deserialization failures under
+     * `deserializationFailure: "skip"`. When set to a positive integer `N`,
+     * the subscription still invokes {@link onEventFailure} on the `N`th
+     * consecutive failure, then terminates with that
+     * {@link SseDeserializationError} without advancing `lastEventId` past the
+     * `N`th failing event (unless `onEventFailure` synchronously closes the
+     * subscription). The counter persists across reconnects and resets to `0`
+     * when any valid event deserializes cleanly. Ignored when
+     * `deserializationFailure` is `"terminate"`. Set to `Infinity` or leave
+     * `undefined` for no consecutive-failure limit.
+     */
+    maxConsecutiveEventFailures?: number;
     onOpen?: (connection: SseConnectionInfo) => void;
     onComment?: (comment: string) => void;
     onReconnect?: (event: SseReconnectEvent) => void;
@@ -202,6 +216,7 @@ interface ParsedSseMessage {
     data: string;
     event?: string;
     id?: string;
+    hasExplicitId: boolean;
     retry?: number;
 }
 
@@ -225,6 +240,7 @@ class EventStreamParser {
     private eventBytes = 0;
     private _lastEventId: string | undefined;
     private pendingLastEventId: string | undefined;
+    private hasExplicitId = false;
     private _retryMs: number | undefined;
     private readonly encoder = new TextEncoder();
 
@@ -283,6 +299,7 @@ class EventStreamParser {
         this.hasData = false;
         this.eventType = "";
         this.eventBytes = 0;
+        this.hasExplicitId = false;
         return output;
     }
 
@@ -314,6 +331,8 @@ class EventStreamParser {
             // data-less `id:` blocks to update resumption state without letting
             // an interrupted event skip data that was never dispatched.
             this._lastEventId = this.pendingLastEventId;
+            const hasExplicitId = this.hasExplicitId;
+            this.hasExplicitId = false;
             if (!this.hasData) {
                 this.eventType = "";
                 return [];
@@ -324,6 +343,7 @@ class EventStreamParser {
                     : this.data,
                 event: this.eventType || undefined,
                 id: this._lastEventId,
+                hasExplicitId,
                 retry: this._retryMs,
             };
             this.data = "";
@@ -359,7 +379,10 @@ class EventStreamParser {
                 this.eventType = value;
                 break;
             case "id":
-                if (!value.includes("\0")) this.pendingLastEventId = value;
+                if (!value.includes("\0")) {
+                    this.pendingLastEventId = value;
+                    this.hasExplicitId = true;
+                }
                 break;
             case "retry":
                 if (/^\d+$/.test(value)) this._retryMs = Number(value);
@@ -484,6 +507,7 @@ export class SseSubscription<T> implements AsyncIterable<T> {
     private _connection?: SseConnectionInfo;
     private _lastEventId?: string;
     private _serverRetryMs?: number;
+    private consecutiveEventFailures = 0;
 
     private readonly closedResolve: (value: SseClosedInfo) => void;
     readonly closed: Promise<SseClosedInfo>;
@@ -569,6 +593,18 @@ export class SseSubscription<T> implements AsyncIterable<T> {
         ) {
             throw new RangeError(
                 `Invalid SSE deserializationFailure policy: ${String(options.deserializationFailure)}`,
+            );
+        }
+        if (
+            options.maxConsecutiveEventFailures !== undefined &&
+            options.maxConsecutiveEventFailures !== Number.POSITIVE_INFINITY &&
+            (
+                !Number.isInteger(options.maxConsecutiveEventFailures) ||
+                options.maxConsecutiveEventFailures < 1
+            )
+        ) {
+            throw new RangeError(
+                `Invalid SSE maxConsecutiveEventFailures: ${String(options.maxConsecutiveEventFailures)}`,
             );
         }
         const subscription = new SseSubscription(
@@ -899,6 +935,8 @@ export class SseSubscription<T> implements AsyncIterable<T> {
         parser: EventStreamParser,
     ): Generator<SseMessage<T>> {
         const terminate = this.options.deserializationFailure === "terminate";
+        const maxConsecutiveEventFailures =
+            this.options.maxConsecutiveEventFailures;
         for (const output of outputs) {
             if (this.controller.signal.aborted) return;
             if (output.kind === "comment") {
@@ -912,19 +950,29 @@ export class SseSubscription<T> implements AsyncIterable<T> {
             } catch (error) {
                 const deserializationError = new SseDeserializationError(
                     "Failed to deserialize SSE event data",
-                    output.message.id,
+                    output.message.hasExplicitId
+                        ? output.message.id
+                        : undefined,
                     output.message.event,
                     error,
                 );
                 if (terminate) {
                     throw deserializationError;
                 }
+                this.consecutiveEventFailures += 1;
                 callback(this.options.onEventFailure, deserializationError);
                 if (this.controller.signal.aborted) return;
+                if (
+                    maxConsecutiveEventFailures !== undefined &&
+                    this.consecutiveEventFailures >= maxConsecutiveEventFailures
+                ) {
+                    throw deserializationError;
+                }
                 this._lastEventId = output.message.id;
                 this._serverRetryMs = output.message.retry;
                 continue;
             }
+            this.consecutiveEventFailures = 0;
             this._lastEventId = output.message.id;
             this._serverRetryMs = output.message.retry;
             yield {
