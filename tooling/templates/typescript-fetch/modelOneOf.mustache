@@ -148,6 +148,43 @@ export function instanceOf{{classname}}(value: object): value is {{classname}} {
 export function {{classname}}FromJSON(json: any): {{classname}} {
     return {{classname}}FromJSONTyped(json, false);
 }
+{{^discriminator}}
+{{#vendorExtensions.x-ts-strict-sse-model}}
+
+export function instanceOf{{classname}}ForVariant(value: object, variant: string): value is {{classname}} {
+    switch (variant) {
+{{#oneOfModels}}
+        case '{{{.}}}':
+            return instanceOf{{{.}}}(value);
+{{/oneOfModels}}
+        default:
+            return false;
+    }
+}
+
+export function {{classname}}FromJSONForVariant(json: any, variant: string): {{classname}} {
+    if (json == null) {
+        return json;
+    }
+    if (typeof json !== 'object'{{^oneOfArrays}} || Array.isArray(json){{/oneOfArrays}}) {
+        throw new TypeError('Invalid {{classname}} payload');
+    }
+    switch (variant) {
+{{#oneOfModels}}
+        case '{{{.}}}': {
+            const value = {{{.}}}FromJSONTyped(json, true);
+            if (value != null && typeof value === 'object' && instanceOf{{{.}}}(value) && !containsInvalidDate(value)) {
+                return value;
+            }
+            throw new TypeError('Invalid {{classname}} payload for variant "{{{.}}}"');
+        }
+{{/oneOfModels}}
+        default:
+            throw new TypeError(`Unknown {{classname}} variant: ${variant}`);
+    }
+}
+{{/vendorExtensions.x-ts-strict-sse-model}}
+{{/discriminator}}
 
 export function {{classname}}FromJSONTyped(json: any, ignoreDiscriminator: boolean): {{classname}} {
     if (json == null) {

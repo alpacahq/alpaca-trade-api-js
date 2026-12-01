@@ -11,7 +11,9 @@
   { "op": "add", "path": "/components/schemas/ClosePositionError/x-ts-passthrough", "value": true },
   { "op": "add", "path": "/components/schemas/TravelRuleInfo/x-ts-travel-rule-info", "value": true },
   { "op": "add", "path": "/components/schemas/ActivityEventV2/x-ts-strict-sse-model", "value": true },
+  { "op": "add", "path": "/components/schemas/ActivityEventV2/x-ts-activity-event-v2", "value": true },
   { "op": "add", "path": "/components/schemas/ActivityEventV2/allOf/1/properties/details/x-ts-strict-sse-model", "value": true },
+  { "op": "add", "path": "/components/schemas/ActivityEventV2/allOf/1/properties/details/x-ts-activity-event-v2-details", "value": true },
   { "op": "add", "path": "/components/schemas/ActivityEventV2Asset/x-ts-strict-sse-model", "value": true },
   { "op": "add", "path": "/components/schemas/ActivityV2DetailNTA/x-ts-strict-sse-model", "value": true },
   { "op": "add", "path": "/components/schemas/ActivityV2DetailTRD/x-ts-strict-sse-model", "value": true },
@@ -62,9 +64,10 @@
   { "op": "add", "path": "/components/schemas/WarrantExerciseElectionActivityV2/x-ts-strict-sse-model", "value": true },
   { "op": "add", "path": "/components/schemas/ActivityV2DetailNTA/x-ts-one-of-merge-models", "value": ["CDIVActivityV2", "CGDActivityV2", "DIVSPDActivityV2"] },
   { "op": "add", "path": "/paths/~1v2~1account~1activities/get/responses/200/content/application~1json/schema/items/x-ts-passthrough", "value": true },
-  { "op": "replace", "path": "/paths/~1v2beta1~1events~1activities/get/description", "value": "The Events API sends real-time account-activity events and provides historical queries over Server-Sent Events (SSE).\n\nHistorical events are streamed immediately when requested, followed by live updates.\n\nQuery parameter rules:\n- If `until` is specified, `since` is required.\n- If `until_id` is specified, `since_id` is required.\n- `since` and `since_id` cannot be combined.\n\nBehavior:\n- Without `since` or `since_id`, only live events are returned.\n- With `until` or `until_id`, the finite stream ends after the requested boundary.\n\nComment frames:\n- Slow client: `: you are reading too slowly, dropped <N> messages` (live reconnectable subscriptions automatically reconnect from the last pre-gap event id; bounded or non-reconnecting streams fail with `SseProtocolError`).\n- Internal server error: `: internal server error` before closing the stream (bounded or non-reconnecting streams fail with `SseProtocolError`; live reconnectable streams reconnect with backoff).\n\nThe generated TypeScript client exposes this response as a typed `SseSubscription<ActivityEventV2>` async iterable." },
+  { "op": "replace", "path": "/paths/~1v2beta1~1events~1activities/get/description", "value": "The Events API sends real-time account-activity events and provides historical queries over Server-Sent Events (SSE).\n\nHistorical events are streamed immediately when requested, followed by live updates.\n\nQuery parameter rules:\n- If `until` is specified, `since` is required.\n- If `until_id` is specified, `since_id` is required.\n- `since` and `since_id` cannot be combined.\n\nBehavior:\n- Without `since` or `since_id`, only live events are returned.\n- With `until` or `until_id`, the finite stream ends after the requested boundary.\n\nComment frames:\n- Slow client: `: you are reading too slowly, dropped <N> messages` (live reconnectable subscriptions with a replay cursor automatically reconnect from the last pre-gap event id; bounded, non-reconnecting, or cursorless streams fail with `SseProtocolError`).\n- Internal server error: `: internal server error` before closing the stream (bounded or non-reconnecting streams fail with `SseProtocolError`; live reconnectable streams reconnect with backoff).\n\nThe generated TypeScript client exposes this response as a typed `SseSubscription<ActivityEventV2>` async iterable." },
   { "op": "add", "path": "/paths/~1v2beta1~1events~1activities/get/x-typescript-fetch-sse", "value": true },
   { "op": "add", "path": "/paths/~1v2beta1~1events~1activities/get/x-typescript-fetch-sse-reconnect", "value": true },
+  { "op": "add", "path": "/paths/~1v2beta1~1events~1activities/get/x-typescript-fetch-sse-idle-timeout-ms", "value": 45000 },
   { "op": "test", "path": "/paths/~1v2beta1~1events~1activities/get/parameters/0/name", "value": "since" },
   { "op": "test", "path": "/paths/~1v2beta1~1events~1activities/get/parameters/0/in", "value": "query" },
   { "op": "add", "path": "/paths/~1v2beta1~1events~1activities/get/parameters/0/x-typescript-fetch-sse-initial-cursor", "value": true },
@@ -76,5 +79,19 @@
   { "op": "add", "path": "/paths/~1v2beta1~1events~1activities/get/parameters/2/x-typescript-fetch-sse-initial-cursor", "value": true },
   { "op": "test", "path": "/paths/~1v2beta1~1events~1activities/get/parameters/3/name", "value": "until_id" },
   { "op": "test", "path": "/paths/~1v2beta1~1events~1activities/get/parameters/3/in", "value": "query" },
-  { "op": "add", "path": "/paths/~1v2beta1~1events~1activities/get/parameters/3/x-typescript-fetch-sse-terminal", "value": true }
+  { "op": "add", "path": "/paths/~1v2beta1~1events~1activities/get/parameters/3/x-typescript-fetch-sse-terminal", "value": true },
+  {
+    "op": "add",
+    "path": "/paths/~1v2beta1~1events~1activities/get/parameters/-",
+    "value": {
+      "description": "Standard SSE reconnect header. ULID matching an `event_id`; replay events starting from this cursor. Overrides `since_id` when both are set.",
+      "in": "header",
+      "name": "Last-Event-Id",
+      "schema": {
+        "format": "ulid",
+        "type": "string"
+      },
+      "x-typescript-fetch-sse-last-event-id": true
+    }
+  }
 ]

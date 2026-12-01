@@ -26,18 +26,21 @@ import type {
 import {
     captureSseJsonEventId,
     requireSseJsonObject,
+    resolveActivityEventV2DetailVariant,
     SSEApiResponse,
     SseDeserializationError,
     SseProtocolError,
     SseSubscription,
 } from "./sse";
 export {
+    resolveActivityEventV2DetailVariant,
     SSEApiResponse,
     SseDeserializationError,
     SseProtocolError,
     SseSubscription,
 };
 export type {
+    ActivityEventV2DetailResolution,
     SseConnection,
     SseConnectionInfo,
     SseClosedInfo,
@@ -629,12 +632,18 @@ export class BaseAPI {
                     ),
                 );
             }
+            const effectiveLastEventId =
+                lastEventId === undefined
+                    ? undefined
+                    : lastEventId.trim().length === 0
+                      ? ""
+                      : lastEventId;
             let attemptQuery = context.query;
             if (
                 isReconnect &&
                 !metadata.bounded &&
-                lastEventId !== undefined &&
-                lastEventId !== "" &&
+                effectiveLastEventId !== undefined &&
+                effectiveLastEventId !== "" &&
                 attemptQuery !== undefined &&
                 metadata.initialCursorQueryParams?.length
             ) {
@@ -662,10 +671,10 @@ export class BaseAPI {
                             init.headers,
                             initOverrides.headers,
                         );
-                        if (lastEventId === "") {
+                        if (effectiveLastEventId === "") {
                             headers.delete("Last-Event-ID");
-                        } else if (lastEventId !== undefined) {
-                            headers.set("Last-Event-ID", lastEventId);
+                        } else if (effectiveLastEventId !== undefined) {
+                            headers.set("Last-Event-ID", effectiveLastEventId);
                         }
                         return {
                             ...initOverrides,

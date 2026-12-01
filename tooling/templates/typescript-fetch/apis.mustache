@@ -328,6 +328,10 @@ export class {{classname}} extends runtime.BaseAPI {
         const sseMetadata: runtime.SseOperationMetadata = {
             reconnect: {{#vendorExtensions.x-typescript-fetch-sse-reconnect}}true{{/vendorExtensions.x-typescript-fetch-sse-reconnect}}{{^vendorExtensions.x-typescript-fetch-sse-reconnect}}false{{/vendorExtensions.x-typescript-fetch-sse-reconnect}},
             bounded: false{{#allParams}}{{#vendorExtensions.x-typescript-fetch-sse-terminal}} || requestParameters['{{paramName}}'] != null{{/vendorExtensions.x-typescript-fetch-sse-terminal}}{{/allParams}},
+            hasInitialQueryCursor: false{{#allParams}}{{#vendorExtensions.x-typescript-fetch-sse-initial-cursor}} || requestParameters['{{paramName}}'] != null{{/vendorExtensions.x-typescript-fetch-sse-initial-cursor}}{{/allParams}},
+            {{#vendorExtensions.x-typescript-fetch-sse-idle-timeout-ms}}
+            defaultIdleTimeoutMs: {{.}},
+            {{/vendorExtensions.x-typescript-fetch-sse-idle-timeout-ms}}
             configuredLastEventId: new Headers(this.configuration?.headers).get('Last-Event-ID') ?? undefined,
             {{#allParams}}{{#vendorExtensions.x-typescript-fetch-sse-last-event-id}}
             initialLastEventId: requestParameters['{{paramName}}'],

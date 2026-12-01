@@ -16,12 +16,65 @@ const SSE_TERMINAL_PARAM = "x-typescript-fetch-sse-terminal";
 const SSE_LAST_EVENT_ID_PARAM = "x-typescript-fetch-sse-last-event-id";
 const SSE_SANDBOX_SERVER_INDEX =
   "x-typescript-fetch-sse-sandbox-server-index";
+const SSE_IDLE_TIMEOUT_MS = "x-typescript-fetch-sse-idle-timeout-ms";
 const STRICT_SSE_MODEL = "x-ts-strict-sse-model";
+const ACTIVITY_EVENT_V2 = "x-ts-activity-event-v2";
+const ACTIVITY_EVENT_V2_DETAILS = "x-ts-activity-event-v2-details";
+const MAX_TIMEOUT_MS = 0x7fffffff;
 const SSE_EXTENSIONS = [
   SSE_MARKER,
   SSE_RECONNECT,
   SSE_SANDBOX_SERVER_INDEX,
+  SSE_IDLE_TIMEOUT_MS,
 ] as const;
+
+const EXPECTED_ACTIVITY_V2_DETAIL_NTA_VARIANTS = new Set([
+  "AcatcActivityV2",
+  "AcatsActivityV2",
+  "CDIVActivityV2",
+  "CGDActivityV2",
+  "CSWActivityV2",
+  "DIVNRAActivityV2",
+  "DIVSPDActivityV2",
+  "DIVWHActivityV2",
+  "ExchangeOfferActivityV2",
+  "FEEActivityV2",
+  "FOPTActivityV2",
+  "FXTRDActivityV2",
+  "FixedIncomeInterestActivityV2",
+  "FixedIncomeRedemptionActivityV2",
+  "ForwardSplitActivityV2",
+  "JNLCActivityV2",
+  "JNLSActivityV2",
+  "MAActivityV2",
+  "MEMActivityV2",
+  "NCActivityV2",
+  "OCTActivityV2",
+  "OPASNActivityV2",
+  "OPCSHActivityV2",
+  "OPEXCActivityV2",
+  "OPEXPActivityV2",
+  "OPTRDActivityV2",
+  "OpcaCDIVActivityV2",
+  "OpcaCGDActivityV2",
+  "OpcaFSPLITActivityV2",
+  "OpcaMAActivityV2",
+  "OpcaNCActivityV2",
+  "OpcaRSPLITActivityV2",
+  "OpcaSDIVActivityV2",
+  "OpcaSPINActivityV2",
+  "OpcaUSPLITActivityV2",
+  "REOActivityV2",
+  "ReverseSplitActivityV2",
+  "RightsDistributionActivityV2",
+  "RightsSubscriptionElectionActivityV2",
+  "SDIVActivityV2",
+  "SpinoffActivityV2",
+  "TenderOfferActivityV2",
+  "UnitSplitActivityV2",
+  "WRMActivityV2",
+  "WarrantExerciseElectionActivityV2",
+]);
 
 type JsonObject = Record<string, unknown>;
 export type SseTarget = "trading" | "market-data";
@@ -180,6 +233,188 @@ function assertStrictSseSchema(
   walkProperties(schema, schemaLabel);
 }
 
+function collectObjectProperties(
+  root: JsonObject,
+  rawSchema: unknown,
+  out: Map<string, JsonObject> = new Map(),
+  required: Set<string> = new Set(),
+  visited: Set<JsonObject> = new Set(),
+): { properties: Map<string, JsonObject>; required: Set<string> } {
+  const schema = resolveLocalRef(root, rawSchema);
+  if (!schema || visited.has(schema)) return { properties: out, required };
+  visited.add(schema);
+  if (Array.isArray(schema.required)) {
+    for (const name of schema.required) {
+      if (typeof name === "string") required.add(name);
+    }
+  }
+  const properties = object(schema.properties);
+  for (const [name, rawProp] of Object.entries(properties ?? {})) {
+    const prop = resolveLocalRef(root, rawProp);
+    if (prop) out.set(name, prop);
+  }
+  if (Array.isArray(schema.allOf)) {
+    for (const branch of schema.allOf) {
+      collectObjectProperties(root, branch, out, required, visited);
+    }
+  }
+  return { properties: out, required };
+}
+
+function assertActivityEventV2Contract(
+  root: JsonObject,
+  target: SseTarget,
+  seenActivityEventV2SseItem: boolean,
+): void {
+  const schemas = object(object(root.components)?.schemas) ?? {};
+  const markedEnvelope = Object.entries(schemas).filter(
+    ([, value]) => object(value)?.[ACTIVITY_EVENT_V2] !== undefined,
+  );
+
+  // Reject misplaced details markers anywhere outside ActivityEventV2.details.
+  const scanForDetailsMarker = (
+    node: unknown,
+    pathLabel: string,
+    seen: Set<unknown> = new Set(),
+  ): void => {
+    const rec = object(node);
+    if (!rec || seen.has(rec)) return;
+    seen.add(rec);
+    if (
+      rec[ACTIVITY_EVENT_V2_DETAILS] !== undefined &&
+      pathLabel !== "ActivityEventV2.allOf[1].properties.details" &&
+      pathLabel !== "ActivityEventV2.properties.details"
+    ) {
+      fail(
+        "ActivityEventV2 contract",
+        `${ACTIVITY_EVENT_V2_DETAILS} is not allowed at ${pathLabel}`,
+      );
+    }
+    for (const [key, value] of Object.entries(rec)) {
+      if (Array.isArray(value)) {
+        value.forEach((item, index) =>
+          scanForDetailsMarker(item, `${pathLabel}.${key}[${index}]`, seen),
+        );
+      } else if (object(value)) {
+        scanForDetailsMarker(value, `${pathLabel}.${key}`, seen);
+      }
+    }
+  };
+  for (const [schemaName, schemaValue] of Object.entries(schemas)) {
+    scanForDetailsMarker(schemaValue, schemaName);
+  }
+
+  if (target !== "trading") {
+    if (markedEnvelope.length > 0) {
+      fail(
+        "ActivityEventV2 contract",
+        `${ACTIVITY_EVENT_V2} is only supported on the trading target`,
+      );
+    }
+    return;
+  }
+
+  if (markedEnvelope.length === 0 && !seenActivityEventV2SseItem) {
+    return;
+  }
+  if (markedEnvelope.length !== 1 || markedEnvelope[0]?.[0] !== "ActivityEventV2") {
+    fail(
+      "ActivityEventV2 contract",
+      `expected ${ACTIVITY_EVENT_V2}: true on ActivityEventV2`,
+    );
+  }
+
+  const envelope = object(markedEnvelope[0][1])!;
+  if (
+    envelope[ACTIVITY_EVENT_V2] !== true ||
+    envelope[STRICT_SSE_MODEL] !== true
+  ) {
+    fail(
+      "ActivityEventV2 contract",
+      `ActivityEventV2 must set both ${ACTIVITY_EVENT_V2}: true and ${STRICT_SSE_MODEL}: true`,
+    );
+  }
+
+  const { properties, required } = collectObjectProperties(root, envelope);
+  const activityType = properties.get("activity_type");
+  if (activityType?.type !== "string" || !required.has("activity_type")) {
+    fail(
+      "ActivityEventV2 contract",
+      "ActivityEventV2.activity_type must remain a required string",
+    );
+  }
+  const activitySubtype = properties.get("activity_subtype");
+  if (activitySubtype?.type !== "string") {
+    fail(
+      "ActivityEventV2 contract",
+      "ActivityEventV2.activity_subtype must remain a string",
+    );
+  }
+
+  const details = properties.get("details");
+  if (
+    !details ||
+    !required.has("details") ||
+    details[ACTIVITY_EVENT_V2_DETAILS] !== true ||
+    details[STRICT_SSE_MODEL] !== true ||
+    !Array.isArray(details.oneOf)
+  ) {
+    fail(
+      "ActivityEventV2 contract",
+      `ActivityEventV2.details must be a required oneOf marked with ${ACTIVITY_EVENT_V2_DETAILS}: true and ${STRICT_SSE_MODEL}: true`,
+    );
+  }
+  const detailRefs = new Set(
+    details.oneOf
+      .map((item) => object(item)?.$ref)
+      .filter((ref): ref is string => typeof ref === "string"),
+  );
+  if (
+    detailRefs.size !== 2 ||
+    !detailRefs.has("#/components/schemas/ActivityV2DetailTRD") ||
+    !detailRefs.has("#/components/schemas/ActivityV2DetailNTA")
+  ) {
+    fail(
+      "ActivityEventV2 contract",
+      `ActivityEventV2.details.oneOf must reference ActivityV2DetailTRD and ActivityV2DetailNTA`,
+    );
+  }
+
+  const nta = object(schemas.ActivityV2DetailNTA);
+  if (!nta || !Array.isArray(nta.oneOf)) {
+    fail(
+      "ActivityEventV2 contract",
+      "ActivityV2DetailNTA must remain a oneOf schema",
+    );
+  }
+  const actualNtaVariants = new Set<string>();
+  for (const item of nta.oneOf) {
+    const ref = object(item)?.$ref;
+    if (
+      typeof ref !== "string" ||
+      !ref.startsWith("#/components/schemas/")
+    ) {
+      fail(
+        "ActivityEventV2 contract",
+        "ActivityV2DetailNTA.oneOf must contain only local schema $refs",
+      );
+    }
+    actualNtaVariants.add(ref.slice("#/components/schemas/".length));
+  }
+  const added = [...actualNtaVariants].filter(
+    (name) => !EXPECTED_ACTIVITY_V2_DETAIL_NTA_VARIANTS.has(name),
+  );
+  const removed = [...EXPECTED_ACTIVITY_V2_DETAIL_NTA_VARIANTS].filter(
+    (name) => !actualNtaVariants.has(name),
+  );
+  if (added.length > 0 || removed.length > 0) {
+    fail(
+      "ActivityEventV2 contract",
+      `ActivityV2DetailNTA.oneOf variants drifted (added: ${JSON.stringify(added)}, removed: ${JSON.stringify(removed)}); update resolveActivityEventV2DetailVariant and EXPECTED_ACTIVITY_V2_DETAIL_NTA_VARIANTS together`,
+    );
+  }
+}
+
 /**
  * Fail closed around OpenAPI Generator's lack of native SSE support.
  *
@@ -201,6 +436,8 @@ export function assertSseContracts(
   if (!paths) {
     throw new Error("Cannot validate SSE contracts: OpenAPI document has no paths object");
   }
+
+  let seenActivityEventV2SseItem = false;
 
   for (const [path, rawPathItem] of Object.entries(paths)) {
     const pathItem = resolveLocalRef(root, rawPathItem);
@@ -322,6 +559,9 @@ export function assertSseContracts(
           label,
           "response schema must be an array whose items use one model $ref",
         );
+      }
+      if (itemRef === "#/components/schemas/ActivityEventV2") {
+        seenActivityEventV2SseItem = true;
       }
       assertStrictSseSchema(root, label, itemSchema, itemRef);
 
@@ -508,6 +748,23 @@ export function assertSseContracts(
           );
         }
       }
+
+      const idleTimeoutMs = operation[SSE_IDLE_TIMEOUT_MS];
+      if (idleTimeoutMs !== undefined) {
+        if (
+          typeof idleTimeoutMs !== "number" ||
+          !Number.isInteger(idleTimeoutMs) ||
+          idleTimeoutMs < 1 ||
+          idleTimeoutMs > MAX_TIMEOUT_MS
+        ) {
+          fail(
+            label,
+            `${SSE_IDLE_TIMEOUT_MS} must be a positive 32-bit integer`,
+          );
+        }
+      }
     }
   }
+
+  assertActivityEventV2Contract(root, target, seenActivityEventV2SseItem);
 }

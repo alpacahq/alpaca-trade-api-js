@@ -1,6 +1,10 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+    FetchError,
+    resolveActivityEventV2DetailVariant,
     SSEApiResponse,
     SseDeserializationError,
     SseProtocolError,
@@ -720,9 +724,14 @@ describe('typed SSE subscription', () => {
             { reconnect: true },
         );
 
-        await expect(collect(await boundedByAttempts.value())).resolves.toEqual(
-            [],
+        const boundedByAttemptsStream = await boundedByAttempts.value();
+        await expect(collect(boundedByAttemptsStream)).rejects.toBeInstanceOf(
+            SseProtocolError,
         );
+        await expect(boundedByAttemptsStream.closed).resolves.toMatchObject({
+            reason: 'error',
+            error: expect.any(SseProtocolError),
+        });
         expect(connector).toHaveBeenCalledTimes(3);
         expect(onEventFailure).toHaveBeenCalledTimes(3);
 
@@ -745,9 +754,17 @@ describe('typed SSE subscription', () => {
                 { reconnect: true },
             );
 
-            const collected = collect(await boundedByElapsed.value());
+            const elapsedStream = await boundedByElapsed.value();
+            const collected = collect(elapsedStream);
+            const rejected = expect(collected).rejects.toBeInstanceOf(
+                SseProtocolError,
+            );
             await vi.advanceTimersByTimeAsync(20);
-            await expect(collected).resolves.toEqual([]);
+            await rejected;
+            await expect(elapsedStream.closed).resolves.toMatchObject({
+                reason: 'error',
+                error: expect.any(SseProtocolError),
+            });
             expect(elapsedConnector).toHaveBeenCalledTimes(2);
             expect(elapsedFailures).toHaveLength(2);
         } finally {
@@ -950,7 +967,14 @@ describe('typed SSE subscription', () => {
             { reconnect: true },
         );
 
-        await expect(collect(await raw.value())).resolves.toEqual([]);
+        const attemptsStream = await raw.value();
+        await expect(collect(attemptsStream)).rejects.toBeInstanceOf(
+            SseProtocolError,
+        );
+        await expect(attemptsStream.closed).resolves.toMatchObject({
+            reason: 'error',
+            error: expect.any(SseProtocolError),
+        });
         expect(connector).toHaveBeenCalledTimes(2);
     });
 
@@ -971,7 +995,14 @@ describe('typed SSE subscription', () => {
             { reconnect: true },
         );
 
-        await expect(collect(await raw.value())).resolves.toEqual([]);
+        const elapsedStream = await raw.value();
+        await expect(collect(elapsedStream)).rejects.toBeInstanceOf(
+            SseProtocolError,
+        );
+        await expect(elapsedStream.closed).resolves.toMatchObject({
+            reason: 'error',
+            error: expect.any(SseProtocolError),
+        });
         expect(connector).toHaveBeenCalledOnce();
     });
 
@@ -3302,6 +3333,705 @@ describe('generated SSE operation metadata', () => {
         await expect(midDropStream.closed).resolves.toMatchObject({
             reason: 'error',
         });
+    });
+
+    it('resets reconnect budgets across sustained quiet-stream heartbeat recycles without bypassing rapid welcome-EOF or poison-event loops', async () => {
+        vi.useFakeTimers();
+        const encoder = new TextEncoder();
+        try {
+            let quietCalls = 0;
+            const quietConnector = vi.fn(async () => {
+                quietCalls += 1;
+                if (quietCalls <= 4) {
+                    return {
+                        response: new Response(
+                            new ReadableStream<Uint8Array>({
+                                start(controller) {
+                                    controller.enqueue(
+                                        encoder.encode(': welcome\n\n'),
+                                    );
+                                    setTimeout(() => {
+                                        controller.enqueue(
+                                            encoder.encode(': heartbeat\n\n'),
+                                        );
+                                        controller.close();
+                                    }, 5_000);
+                                },
+                            }),
+                            { headers: { 'Content-Type': 'text/event-stream' } },
+                        ),
+                        url: 'https://stream.example.test/events',
+                    };
+                }
+                return {
+                    response: new Response(null, { status: 204 }),
+                    url: 'https://stream.example.test/events',
+                };
+            });
+
+            const quietRaw = await SSEApiResponse.open(
+                quietConnector,
+                (data) => data,
+                {
+                    reconnect: {
+                        initialDelayMs: 100,
+                        maxDelayMs: 100,
+                        maxAttempts: 2,
+                        maxElapsedMs: 500,
+                    },
+                },
+                { reconnect: true },
+            );
+            const quietStream = await quietRaw.value();
+            const quietDone = collect(quietStream);
+            await vi.advanceTimersByTimeAsync(25_000);
+            await expect(quietDone).resolves.toEqual([]);
+            await expect(quietStream.closed).resolves.toEqual({ reason: 'eof' });
+            expect(quietConnector).toHaveBeenCalledTimes(5);
+
+            // Rapid < 5s welcome + EOF loop must NOT reset maxAttempts.
+            const rapidConnector = vi.fn(async () => ({
+                response: new Response(
+                    new ReadableStream<Uint8Array>({
+                        start(controller) {
+                            controller.enqueue(encoder.encode(': welcome\n\n'));
+                            setTimeout(() => {
+                                controller.enqueue(
+                                    encoder.encode(': heartbeat\n\n'),
+                                );
+                                controller.close();
+                            }, 500);
+                        },
+                    }),
+                    { headers: { 'Content-Type': 'text/event-stream' } },
+                ),
+                url: 'https://stream.example.test/events',
+            }));
+            const rapidRaw = await SSEApiResponse.open(
+                rapidConnector,
+                (data) => data,
+                {
+                    reconnect: {
+                        initialDelayMs: 10,
+                        maxDelayMs: 10,
+                        maxAttempts: 2,
+                    },
+                },
+                { reconnect: true },
+            );
+            const rapidStream = await rapidRaw.value();
+            const rapidRejected = expect(
+                collect(rapidStream),
+            ).rejects.toBeInstanceOf(SseProtocolError);
+            await vi.advanceTimersByTimeAsync(5_000);
+            await rapidRejected;
+            expect(rapidConnector).toHaveBeenCalledTimes(3);
+
+            // Mid-chunk `: heartbeat` after >= 5s followed by a poison event must NOT reset retries.
+            const poisonConnector = vi.fn(async () => ({
+                response: new Response(
+                    new ReadableStream<Uint8Array>({
+                        start(controller) {
+                            setTimeout(() => {
+                                controller.enqueue(
+                                    encoder.encode(
+                                        ': heartbeat\n\nid: poison\ndata: not-json\n\n',
+                                    ),
+                                );
+                                controller.close();
+                            }, 5_000);
+                        },
+                    }),
+                    { headers: { 'Content-Type': 'text/event-stream' } },
+                ),
+                url: 'https://stream.example.test/events',
+            }));
+            const poisonRaw = await SSEApiResponse.open(
+                poisonConnector,
+                (data) => JSON.parse(data),
+                {
+                    reconnect: {
+                        initialDelayMs: 10,
+                        maxDelayMs: 10,
+                        maxAttempts: 2,
+                    },
+                    onEventFailure: () => {},
+                },
+                { reconnect: true },
+            );
+            const poisonStream = await poisonRaw.value();
+            const poisonRejected = expect(
+                collect(poisonStream),
+            ).rejects.toBeInstanceOf(SseProtocolError);
+            await vi.advanceTimersByTimeAsync(20_000);
+            await poisonRejected;
+            expect(poisonConnector).toHaveBeenCalledTimes(3);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('fails closed on cursorless slow-consumer drops and recovers when a replay cursor exists', async () => {
+        // 1. Live stream with no since/sinceId/lastEventId and no prior events -> fail closed.
+        const cursorlessFetch = vi.fn(async () =>
+            chunkedResponse([
+                ': you are reading too slowly, dropped 10 messages\n\n',
+            ]),
+        );
+        const cursorlessApi = new trading.EventsApi(
+            new trading.Configuration({ fetchApi: cursorlessFetch }),
+        );
+        const cursorlessStream = await cursorlessApi.subscribeToActivitiesSSE(
+            {},
+            { reconnect: { initialDelayMs: 0, maxDelayMs: 0 } },
+        );
+        await expect(collect(cursorlessStream)).rejects.toSatisfy(
+            (err: unknown) =>
+                err instanceof SseProtocolError &&
+                /dropped 10 messages/.test(err.message),
+        );
+        await expect(cursorlessStream.closed).resolves.toMatchObject({
+            reason: 'error',
+            error: expect.any(SseProtocolError),
+        });
+        expect(cursorlessFetch).toHaveBeenCalledOnce();
+
+        // 2. Empty `id:` reset clears the cursor -> subsequent slow-consumer drop must fail closed.
+        const resetFetch = vi.fn(async () =>
+            chunkedResponse([
+                `id: 01J00000000000000000000001\ndata: ${validActivityPayload('01J00000000000000000000001')}\n\n` +
+                    'id:\n\n' +
+                    ': you are reading too slowly, dropped 3 messages\n\n',
+            ]),
+        );
+        const resetApi = new trading.EventsApi(
+            new trading.Configuration({ fetchApi: resetFetch }),
+        );
+        const resetStream = await resetApi.subscribeToActivitiesSSE(
+            { sinceId: '01J00000000000000000000000' },
+            { reconnect: { initialDelayMs: 0, maxDelayMs: 0 } },
+        );
+        await expect(collect(resetStream)).rejects.toSatisfy(
+            (err: unknown) =>
+                err instanceof SseProtocolError &&
+                /dropped 3 messages/.test(err.message),
+        );
+        expect(resetFetch).toHaveBeenCalledOnce();
+
+        // 3. Initial `since` query cursor allows recovery even before the first event arrives.
+        let sinceCalls = 0;
+        const sinceFetch = vi.fn(async () => {
+            sinceCalls += 1;
+            if (sinceCalls === 1) {
+                return chunkedResponse([
+                    ': you are reading too slowly, dropped 4 messages\n\n',
+                ]);
+            }
+            if (sinceCalls === 2) {
+                return chunkedResponse([
+                    `data: ${validActivityPayload('01J00000000000000000000011')}\n\n`,
+                ]);
+            }
+            return new Response(null, { status: 204 });
+        });
+        const sinceApi = new trading.EventsApi(
+            new trading.Configuration({ fetchApi: sinceFetch }),
+        );
+        const sinceStream = await sinceApi.subscribeToActivitiesSSE(
+            { since: new Date('2026-01-01T00:00:00.000Z') },
+            { reconnect: { initialDelayMs: 0, maxDelayMs: 0 } },
+        );
+        const recovered = await collect(sinceStream);
+        expect(recovered.map((e) => e.eventId)).toEqual([
+            '01J00000000000000000000011',
+        ]);
+        expect(sinceFetch).toHaveBeenCalledTimes(3);
+    });
+
+    it('defaults idleTimeoutMs to 45000ms on generated Alpaca SSE operations and validates overrides', async () => {
+        vi.useFakeTimers();
+        try {
+            let calls = 0;
+            const stalledFetch = vi.fn(async () => {
+                calls += 1;
+                if (calls === 1) {
+                    return new Response(
+                        new ReadableStream<Uint8Array>({
+                            start() {
+                                // Never enqueues or closes (half-open TCP socket).
+                            },
+                        }),
+                        { headers: { 'Content-Type': 'text/event-stream' } },
+                    );
+                }
+                return new Response(null, { status: 204 });
+            });
+
+            const tradingApi = new trading.EventsApi(
+                new trading.Configuration({ fetchApi: stalledFetch }),
+            );
+            const stream = await tradingApi.subscribeToActivitiesSSE(
+                {},
+                { reconnect: { initialDelayMs: 0, maxDelayMs: 0 } },
+            );
+            const done = collect(stream);
+            await vi.advanceTimersByTimeAsync(44_999);
+            expect(stalledFetch).toHaveBeenCalledTimes(1);
+            await vi.advanceTimersByTimeAsync(1);
+            await vi.advanceTimersByTimeAsync(1);
+            await expect(done).resolves.toEqual([]);
+            expect(stalledFetch).toHaveBeenCalledTimes(2);
+
+            // idleTimeoutMs: 0 and Infinity both disable idle timeout cleanly without setTimeout overflow.
+            for (const disabled of [0, Number.POSITIVE_INFINITY]) {
+                let release!: () => void;
+                const caApi = new marketData.CorporateActionsApi(
+                    new marketData.Configuration({
+                        fetchApi: async () =>
+                            new Response(
+                                new ReadableStream<Uint8Array>({
+                                    start(controller) {
+                                        release = () => controller.close();
+                                    },
+                                }),
+                                {
+                                    headers: {
+                                        'Content-Type': 'text/event-stream',
+                                    },
+                                },
+                            ),
+                    }),
+                );
+                const disabledStream =
+                    await caApi.subscribeToCorporateActionsEventsSSE(
+                        {},
+                        { reconnect: false, idleTimeoutMs: disabled },
+                    );
+                const disabledDone = collect(disabledStream);
+                await vi.advanceTimersByTimeAsync(120_000);
+                release();
+                await expect(disabledDone).resolves.toEqual([]);
+            }
+
+            // Invalid idleTimeoutMs values throw RangeError synchronously on open.
+            for (const invalid of [-1, Number.NaN, 0x80000000]) {
+                await expect(
+                    tradingApi.subscribeToActivitiesSSE(
+                        {},
+                        { idleTimeoutMs: invalid },
+                    ),
+                ).rejects.toBeInstanceOf(RangeError);
+            }
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('validates ActivityEventV2.details against (activity_type, activity_subtype) and maps all 45 NTA schemas', async () => {
+        const baseEnvelope = {
+            at: '2026-01-02T14:43:59Z',
+            currency: 'USD',
+            executed_at: '2026-01-02T14:43:59Z',
+            ref_id: 'ref-1',
+            settle_date: '2026-01-05',
+            status: 'executed',
+        };
+
+        // Corrupted DIV/CDIV (boolean foreign, missing rate) must fail instead of falling back to FEEActivityV2.
+        const corruptedCdiv = {
+            ...baseEnvelope,
+            activity_type: 'DIV',
+            activity_subtype: 'CDIV',
+            event_id: '01J00000000000000000000101',
+            details: {
+                system_date: '2026-01-02',
+                foreign: false,
+            },
+        };
+        // Corrupted FILL with stray system_date and missing TRD fields must fail instead of matching NTA.
+        const corruptedFillWithSystemDate = {
+            ...baseEnvelope,
+            activity_type: 'FILL',
+            event_id: '01J00000000000000000000102',
+            details: {
+                system_date: '2026-01-02',
+                symbol: 'AAPL',
+            },
+        };
+        // Valid DIV/SPD dispatches deterministically to DIVSPDActivityV2.
+        const validSpd = {
+            ...baseEnvelope,
+            activity_type: 'DIV',
+            activity_subtype: 'SPD',
+            event_id: '01J00000000000000000000103',
+            details: {
+                system_date: '2026-01-02',
+                position_date: '2026-01-02',
+                cusip: '037833100',
+                rate: '0.50',
+                foreign: 'false',
+                special: 'true',
+                symbol: 'AAPL',
+                cash_payout: '50',
+                entitled_qty: '100',
+            },
+        };
+        // Valid unmapped NTA type (CSD) remains forward-compatible with system_date.
+        const validCsd = {
+            ...baseEnvelope,
+            activity_type: 'CSD',
+            event_id: '01J00000000000000000000104',
+            details: {
+                system_date: '2026-01-02',
+            },
+        };
+
+        const failures: SseDeserializationError[] = [];
+        const api = new trading.EventsApi(
+            new trading.Configuration({
+                fetchApi: async () =>
+                    chunkedResponse([
+                        `data: ${JSON.stringify(corruptedCdiv)}\n\n` +
+                            `data: ${JSON.stringify(corruptedFillWithSystemDate)}\n\n` +
+                            `data: ${JSON.stringify(validSpd)}\n\n` +
+                            `data: ${JSON.stringify(validCsd)}\n\n`,
+                    ]),
+            }),
+        );
+        const stream = await api.subscribeToActivitiesSSE(
+            { untilId: '01J00000000000000000000104' },
+            { onEventFailure: (err) => failures.push(err) },
+        );
+        const events = await collect(stream);
+        expect(events.map((e) => e.eventId)).toEqual([
+            '01J00000000000000000000103',
+            '01J00000000000000000000104',
+        ]);
+        expect(failures.map((f) => f.eventId)).toEqual([
+            '01J00000000000000000000101',
+            '01J00000000000000000000102',
+        ]);
+
+        // instanceOfActivityEventV2 rejects mismatched envelope + details pairs.
+        expect(
+            trading.instanceOfActivityEventV2({
+                activityType: 'FILL',
+                at: new Date('2026-01-02T14:43:59Z'),
+                currency: 'USD',
+                eventId: 'evt-bad',
+                executedAt: new Date('2026-01-02T14:43:59Z'),
+                refId: 'ref-bad',
+                settleDate: new Date('2026-01-05'),
+                status: 'executed',
+                details: { systemDate: new Date('2026-01-02') },
+            }),
+        ).toBe(false);
+
+        // Verify every schema in pinned trading-api.json ActivityV2DetailNTA.oneOf is reachable.
+        const spec = JSON.parse(
+            readFileSync(
+                resolve(process.cwd(), 'tooling/specs/trading-api.json'),
+                'utf8',
+            ),
+        );
+        const specVariants = new Set<string>(
+            spec.components.schemas.ActivityV2DetailNTA.oneOf.map(
+                (entry: { $ref: string }) =>
+                    entry.$ref.replace('#/components/schemas/', ''),
+            ),
+        );
+        const samplePairs: Array<[string, string | undefined]> = [
+            ['ACATC', undefined],
+            ['ACATS', undefined],
+            ['CGD', 'LTCG'],
+            ['CSW', undefined],
+            ['DIV', 'CDIV'],
+            ['DIV', 'SDIV'],
+            ['DIV', 'SPD'],
+            ['DIVNRA', undefined],
+            ['DIVWH', undefined],
+            ['FEE', undefined],
+            ['FIMAT', undefined],
+            ['FOPT', undefined],
+            ['FXTRD', undefined],
+            ['INT', 'FI'],
+            ['JNLC', undefined],
+            ['JNLS', undefined],
+            ['MA', undefined],
+            ['MEM', undefined],
+            ['NC', undefined],
+            ['OCT', undefined],
+            ['OPASN', undefined],
+            ['OPCA', 'DIV.CDIV'],
+            ['OPCA', 'DIV.SDIV'],
+            ['OPCA', 'CGD.LTCG'],
+            ['OPCA', 'MA.CMA'],
+            ['OPCA', 'NC.CNC'],
+            ['OPCA', 'SPIN'],
+            ['OPCA', 'SPLIT.FSPLIT'],
+            ['OPCA', 'SPLIT.RSPLIT'],
+            ['OPCA', 'SPLIT.USPLIT'],
+            ['OPCSH', undefined],
+            ['OPEXC', undefined],
+            ['OPEXP', undefined],
+            ['OPTRD', undefined],
+            ['REO', undefined],
+            ['REORG', 'WRM'],
+            ['SPIN', undefined],
+            ['SPLIT', 'FSPLIT'],
+            ['SPLIT', 'RSPLIT'],
+            ['SPLIT', 'USPLIT'],
+            ['VOF', 'VDST'],
+            ['VOF', 'VRGT'],
+            ['VOF', 'VTND'],
+            ['VOF', 'VEXH'],
+            ['VOF', 'VWRT'],
+        ];
+        const resolvedVariants = new Set<string>();
+        for (const [type, subtype] of samplePairs) {
+            const res = resolveActivityEventV2DetailVariant(type, subtype);
+            expect(res.kind).toBe('nta-variant');
+            if (res.kind === 'nta-variant') {
+                resolvedVariants.add(res.variant);
+            }
+        }
+        expect(resolvedVariants).toEqual(specVariants);
+    });
+
+    it('enforces Last-Event-ID precedence, ByteString validation, whitespace normalization, and Trading lastEventId parity', async () => {
+        const seenHeaders: Array<string | null> = [];
+        const seenSince: Array<string | null> = [];
+        const api = new trading.EventsApi(
+            new trading.Configuration({
+                headers: { 'Last-Event-ID': 'from-config' },
+                fetchApi: async (url, init) => {
+                    seenHeaders.push(
+                        new Headers(init?.headers).get('Last-Event-ID'),
+                    );
+                    seenSince.push(new URL(String(url)).searchParams.get('since'));
+                    return new Response(null, { status: 204 });
+                },
+            }),
+        );
+
+        // requestInit.headers > options.headers > request.lastEventId > configuration.headers
+        const s1 = await api.subscribeToActivitiesSSE(
+            { lastEventId: 'from-param' },
+            {
+                headers: { 'Last-Event-ID': 'from-options' },
+                requestInit: { headers: { 'Last-Event-ID': '  from-init  ' } },
+                reconnect: false,
+            },
+        );
+        await collect(s1);
+        expect(seenHeaders[0]).toBe('from-init');
+
+        // options.headers > request.lastEventId
+        const s2 = await api.subscribeToActivitiesSSE(
+            { lastEventId: 'from-param' },
+            {
+                headers: { 'Last-Event-ID': 'from-options' },
+                reconnect: false,
+            },
+        );
+        await collect(s2);
+        expect(seenHeaders[1]).toBe('from-options');
+
+        // request.lastEventId > configuration.headers
+        const s3 = await api.subscribeToActivitiesSSE(
+            { lastEventId: '  from-param  ' },
+            { reconnect: false },
+        );
+        await collect(s3);
+        expect(seenHeaders[2]).toBe('from-param');
+
+        // Whitespace-only override clears Last-Event-ID and does NOT strip since.
+        const since = new Date('2026-01-01T00:00:00.000Z');
+        const s4 = await api.subscribeToActivitiesSSE(
+            { since, lastEventId: 'from-param' },
+            {
+                headers: { 'Last-Event-ID': '   ' },
+                reconnect: false,
+            },
+        );
+        await collect(s4);
+        expect(seenHeaders[3]).toBeNull();
+        expect(seenSince[3]).toBe(since.toISOString());
+
+        // CTL or non-ByteString Last-Event-ID throws TypeError before fetch.
+        for (const badId of ['bad\nid', 'bad\rid', 'bad\u0000id', 'emoji🚀']) {
+            await expect(
+                api.subscribeToActivitiesSSE(
+                    { lastEventId: badId },
+                    { reconnect: false },
+                ),
+            ).rejects.toBeInstanceOf(TypeError);
+        }
+
+        // Malformed wire id: (e.g. non-ByteString) is ignored without poisoning reconnects.
+        const wireSeen: Array<string | null> = [];
+        let wireCall = 0;
+        const wireRaw = await SSEApiResponse.open(
+            async (lastEventId) => {
+                wireSeen.push(lastEventId ?? null);
+                wireCall += 1;
+                if (wireCall === 1) {
+                    return {
+                        response: chunkedResponse([
+                            'id: valid-1\ndata: a\n\n' +
+                                'id: emoji🚀\ndata: b\n\n',
+                        ]),
+                        url: 'https://stream.example.test/events',
+                    };
+                }
+                return {
+                    response: new Response(null, { status: 204 }),
+                    url: 'https://stream.example.test/events',
+                };
+            },
+            (data) => data,
+            { reconnect: { initialDelayMs: 0, maxDelayMs: 0 } },
+            { reconnect: true },
+        );
+        await expect(collect(await wireRaw.value())).resolves.toEqual([
+            'a',
+            'b',
+        ]);
+        expect(wireSeen).toEqual([null, 'valid-1']);
+    });
+
+    it('escalates backoff on consecutive reconnect failures even after retry: 0', async () => {
+        const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0.5);
+        const delays: number[] = [];
+        let calls = 0;
+        try {
+            const raw = await SSEApiResponse.open(
+                async () => {
+                    calls += 1;
+                    if (calls === 1) {
+                        return {
+                            response: chunkedResponse(['retry: 0\n\n']),
+                            url: 'https://stream.example.test/events',
+                        };
+                    }
+                    if (calls <= 4) {
+                        throw new FetchError(
+                            new TypeError('connection refused'),
+                            'connection refused',
+                        );
+                    }
+                    return {
+                        response: new Response(null, { status: 204 }),
+                        url: 'https://stream.example.test/events',
+                    };
+                },
+                (data) => data,
+                {
+                    reconnect: {
+                        initialDelayMs: 100,
+                        maxDelayMs: 1_000,
+                        maxAttempts: 4,
+                    },
+                    onReconnect: (event) => delays.push(event.delayMs),
+                },
+                { reconnect: true },
+            );
+            await expect(collect(await raw.value())).resolves.toEqual([]);
+            // Attempt 1 honors exact server retry: 0; attempts 2+ escalate from floor (100, 200, 400).
+            expect(delays).toEqual([0, 100, 200, 400]);
+        } finally {
+            randomSpy.mockRestore();
+        }
+    });
+
+    it('clamps in-flight connect() attempts to remaining maxElapsedMs budget', async () => {
+        vi.useFakeTimers();
+        try {
+            // Initial connect retry loop: attempt 1 fails fast, attempt 2 hangs -> clamped at 200ms.
+            let initCalls = 0;
+            const initConnector = vi.fn(async (_lastId, signal) => {
+                initCalls += 1;
+                if (initCalls === 1) {
+                    throw new FetchError(
+                        new TypeError('temporary dns failure'),
+                        'temporary dns failure',
+                    );
+                }
+                return await new Promise<never>((_resolve, reject) => {
+                    signal.addEventListener(
+                        'abort',
+                        () => reject(signal.reason),
+                        { once: true },
+                    );
+                });
+            });
+            const initOpening = SSEApiResponse.open(
+                initConnector,
+                (data) => data,
+                {
+                    reconnect: {
+                        initialDelayMs: 50,
+                        maxDelayMs: 50,
+                        maxElapsedMs: 200,
+                    },
+                },
+                { reconnect: true },
+            );
+            const initRejected = expect(initOpening).rejects.toSatisfy(
+                (err: unknown) =>
+                    err instanceof FetchError &&
+                    err.cause instanceof DOMException &&
+                    err.cause.name === 'TimeoutError',
+            );
+            await vi.advanceTimersByTimeAsync(250);
+            await initRejected;
+            expect(initConnector).toHaveBeenCalledTimes(2);
+
+            // Mid-stream reconnect loop: initial open succeeds then closes, reconnect hangs -> clamped at 200ms.
+            let reconCalls = 0;
+            const reconConnector = vi.fn(async (_lastId, signal) => {
+                reconCalls += 1;
+                if (reconCalls === 1) {
+                    return {
+                        response: chunkedResponse([]),
+                        url: 'https://stream.example.test/events',
+                    };
+                }
+                return await new Promise<never>((_resolve, reject) => {
+                    signal.addEventListener(
+                        'abort',
+                        () => reject(signal.reason),
+                        { once: true },
+                    );
+                });
+            });
+            const reconRaw = await SSEApiResponse.open(
+                reconConnector,
+                (data) => data,
+                {
+                    reconnect: {
+                        initialDelayMs: 50,
+                        maxDelayMs: 50,
+                        maxElapsedMs: 200,
+                    },
+                },
+                { reconnect: true },
+            );
+            const reconStream = await reconRaw.value();
+            const reconRejected = expect(
+                collect(reconStream),
+            ).rejects.toSatisfy(
+                (err: unknown) =>
+                    err instanceof FetchError &&
+                    err.cause instanceof DOMException &&
+                    err.cause.name === 'TimeoutError',
+            );
+            await vi.advanceTimersByTimeAsync(250);
+            await reconRejected;
+            expect(reconConnector).toHaveBeenCalledTimes(2);
+        } finally {
+            vi.useRealTimers();
+        }
     });
 });
 

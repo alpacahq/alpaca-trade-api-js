@@ -73,7 +73,11 @@ export interface SseOptions extends RequestInit {
      * timeout; set to 0 to disable it.
      */
     connectTimeoutMs?: number;
-    /** Maximum time without response bytes; disabled by default. */
+    /**
+     * Maximum time without response bytes in milliseconds. Generated Alpaca SSE
+     * operations default to `45000` ms (matching Alpaca's 10s heartbeat cadence);
+     * set to `0` or `Infinity` to disable silence detection.
+     */
     idleTimeoutMs?: number;
     /** Maximum subscription lifetime; disabled by default. */
     maxDurationMs?: number;
@@ -141,6 +145,17 @@ export interface SseOperationMetadata {
      * `Last-Event-ID` resumes an unbounded stream.
      */
     initialCursorQueryParams?: readonly string[];
+    /**
+     * True when the initial request supplied at least one initial query cursor
+     * (such as `since` or `since_id`), allowing pre-first-event recovery from
+     * slow-consumer drops.
+     */
+    hasInitialQueryCursor?: boolean;
+    /**
+     * Operation-level default idle timeout in milliseconds when the caller
+     * does not specify `options.idleTimeoutMs` (`0` or `Infinity` disables it).
+     */
+    defaultIdleTimeoutMs?: number;
 }
 
 export interface SseConnection {
@@ -177,10 +192,10 @@ export function requireSseJsonObject(parsed: unknown): Record<string, unknown> {
     return parsed as Record<string, unknown>;
 }
 
-function isValidExtractedEventId(value: unknown): value is string {
-    if (typeof value !== "string" || value.trim().length === 0) {
-        return false;
-    }
+const MAX_TIMEOUT_MS = 0x7fffffff;
+const QUIET_STREAM_LIVENESS_MS = 5_000;
+
+function isHeaderSafeByteString(value: string): boolean {
     for (let index = 0; index < value.length; index++) {
         const code = value.charCodeAt(index);
         if (code < 0x20 || code === 0x7f || code > 0xff) {
@@ -188,6 +203,251 @@ function isValidExtractedEventId(value: unknown): value is string {
         }
     }
     return true;
+}
+
+function trimHttpWhitespace(value: string): string {
+    return value.replace(/^[\t ]+|[\t ]+$/g, "");
+}
+
+function isValidExtractedEventId(value: unknown): value is string {
+    if (typeof value !== "string" || value.trim().length === 0) {
+        return false;
+    }
+    return isHeaderSafeByteString(value);
+}
+
+function normalizeExplicitLastEventId(value: string): string {
+    if (!isHeaderSafeByteString(value)) {
+        throw new TypeError(
+            "Invalid Last-Event-ID header value: must contain only printable Latin-1 characters",
+        );
+    }
+    const trimmed = trimHttpWhitespace(value);
+    return trimmed.length === 0 ? "" : trimmed;
+}
+
+export type ActivityEventV2DetailResolution =
+    | { kind: "trd" }
+    | { kind: "nta-variant"; variant: string }
+    | { kind: "nta" }
+    | { kind: "invalid" };
+
+/**
+ * Resolve the concrete `ActivityEventV2.details` schema expected for a given
+ * `(activity_type, activity_subtype)` envelope pair, matching Alpaca's
+ * `event-streaming` producer. Unmapped or future NTA clearing codes fall back
+ * to `{ kind: "nta" }` (never `ActivityV2DetailTRD`).
+ */
+export function resolveActivityEventV2DetailVariant(
+    activityType: unknown,
+    activitySubtype: unknown,
+): ActivityEventV2DetailResolution {
+    if (typeof activityType !== "string" || activityType.length === 0) {
+        return { kind: "invalid" };
+    }
+    if (
+        activitySubtype !== undefined &&
+        activitySubtype !== null &&
+        typeof activitySubtype !== "string"
+    ) {
+        return { kind: "invalid" };
+    }
+    const type = activityType.toUpperCase();
+    const subtype =
+        typeof activitySubtype === "string"
+            ? activitySubtype.toUpperCase()
+            : "";
+
+    switch (type) {
+        case "TRD":
+        case "FILL":
+            return { kind: "trd" };
+        case "ACATC":
+            return { kind: "nta-variant", variant: "AcatcActivityV2" };
+        case "ACATS":
+            return { kind: "nta-variant", variant: "AcatsActivityV2" };
+        case "CGD":
+            if (subtype === "LTCG" || subtype === "STCG") {
+                return { kind: "nta-variant", variant: "CGDActivityV2" };
+            }
+            return { kind: "nta" };
+        case "CSW":
+            return { kind: "nta-variant", variant: "CSWActivityV2" };
+        case "DIV":
+            switch (subtype) {
+                case "CDIV":
+                case "ROC":
+                    return { kind: "nta-variant", variant: "CDIVActivityV2" };
+                case "SDIV":
+                    return { kind: "nta-variant", variant: "SDIVActivityV2" };
+                case "SPD":
+                    return { kind: "nta-variant", variant: "DIVSPDActivityV2" };
+                default:
+                    return { kind: "nta" };
+            }
+        case "DIVNRA":
+            return { kind: "nta-variant", variant: "DIVNRAActivityV2" };
+        case "DIVWH":
+            return { kind: "nta-variant", variant: "DIVWHActivityV2" };
+        case "FEE":
+            return { kind: "nta-variant", variant: "FEEActivityV2" };
+        case "FIMAT":
+            return {
+                kind: "nta-variant",
+                variant: "FixedIncomeRedemptionActivityV2",
+            };
+        case "FOPT":
+            return { kind: "nta-variant", variant: "FOPTActivityV2" };
+        case "FXTRD":
+            return { kind: "nta-variant", variant: "FXTRDActivityV2" };
+        case "INT":
+            if (subtype === "FI") {
+                return {
+                    kind: "nta-variant",
+                    variant: "FixedIncomeInterestActivityV2",
+                };
+            }
+            return { kind: "nta" };
+        case "JNLC":
+            return { kind: "nta-variant", variant: "JNLCActivityV2" };
+        case "JNLS":
+            return { kind: "nta-variant", variant: "JNLSActivityV2" };
+        case "MA":
+            return { kind: "nta-variant", variant: "MAActivityV2" };
+        case "MEM":
+            return { kind: "nta-variant", variant: "MEMActivityV2" };
+        case "NC":
+            return { kind: "nta-variant", variant: "NCActivityV2" };
+        case "OCT":
+            return { kind: "nta-variant", variant: "OCTActivityV2" };
+        case "OPASN":
+            return { kind: "nta-variant", variant: "OPASNActivityV2" };
+        case "OPCA":
+            switch (subtype) {
+                case "DIV.CDIV":
+                case "DIV.ROC":
+                    return {
+                        kind: "nta-variant",
+                        variant: "OpcaCDIVActivityV2",
+                    };
+                case "DIV.SDIV":
+                    return {
+                        kind: "nta-variant",
+                        variant: "OpcaSDIVActivityV2",
+                    };
+                case "CGD.LTCG":
+                case "CGD.STCG":
+                    return {
+                        kind: "nta-variant",
+                        variant: "OpcaCGDActivityV2",
+                    };
+                case "MA.CMA":
+                case "MA.SMA":
+                case "MA.SCMA":
+                    return {
+                        kind: "nta-variant",
+                        variant: "OpcaMAActivityV2",
+                    };
+                case "NC.CNC":
+                case "NC.SNC":
+                case "NC.SCNC":
+                    return {
+                        kind: "nta-variant",
+                        variant: "OpcaNCActivityV2",
+                    };
+                case "SPIN":
+                    return {
+                        kind: "nta-variant",
+                        variant: "OpcaSPINActivityV2",
+                    };
+                case "SPLIT.FSPLIT":
+                    return {
+                        kind: "nta-variant",
+                        variant: "OpcaFSPLITActivityV2",
+                    };
+                case "SPLIT.RSPLIT":
+                    return {
+                        kind: "nta-variant",
+                        variant: "OpcaRSPLITActivityV2",
+                    };
+                case "SPLIT.USPLIT":
+                    return {
+                        kind: "nta-variant",
+                        variant: "OpcaUSPLITActivityV2",
+                    };
+                default:
+                    return { kind: "nta" };
+            }
+        case "OPCSH":
+            return { kind: "nta-variant", variant: "OPCSHActivityV2" };
+        case "OPEXC":
+            return { kind: "nta-variant", variant: "OPEXCActivityV2" };
+        case "OPEXP":
+            return { kind: "nta-variant", variant: "OPEXPActivityV2" };
+        case "OPTRD":
+            return { kind: "nta-variant", variant: "OPTRDActivityV2" };
+        case "REO":
+            return { kind: "nta-variant", variant: "REOActivityV2" };
+        case "REORG":
+            if (subtype === "WRM") {
+                return { kind: "nta-variant", variant: "WRMActivityV2" };
+            }
+            return { kind: "nta" };
+        case "SPIN":
+            return { kind: "nta-variant", variant: "SpinoffActivityV2" };
+        case "SPLIT":
+            switch (subtype) {
+                case "FSPLIT":
+                    return {
+                        kind: "nta-variant",
+                        variant: "ForwardSplitActivityV2",
+                    };
+                case "RSPLIT":
+                    return {
+                        kind: "nta-variant",
+                        variant: "ReverseSplitActivityV2",
+                    };
+                case "USPLIT":
+                    return {
+                        kind: "nta-variant",
+                        variant: "UnitSplitActivityV2",
+                    };
+                default:
+                    return { kind: "nta" };
+            }
+        case "VOF":
+            switch (subtype) {
+                case "VDST":
+                    return {
+                        kind: "nta-variant",
+                        variant: "RightsDistributionActivityV2",
+                    };
+                case "VRGT":
+                    return {
+                        kind: "nta-variant",
+                        variant: "RightsSubscriptionElectionActivityV2",
+                    };
+                case "VTND":
+                    return {
+                        kind: "nta-variant",
+                        variant: "TenderOfferActivityV2",
+                    };
+                case "VEXH":
+                    return {
+                        kind: "nta-variant",
+                        variant: "ExchangeOfferActivityV2",
+                    };
+                case "VWRT":
+                    return {
+                        kind: "nta-variant",
+                        variant: "WarrantExerciseElectionActivityV2",
+                    };
+                default:
+                    return { kind: "nta" };
+            }
+        default:
+            return { kind: "nta" };
+    }
 }
 
 /**
@@ -218,18 +478,25 @@ function initialLastEventId(
     options: SseOptions,
     metadata: SseOperationMetadata,
 ): string | undefined {
-    if (metadata.initialLastEventId !== undefined) {
-        return metadata.initialLastEventId;
+    const nestedHeaders = new Headers(options.requestInit?.headers);
+    if (nestedHeaders.has("Last-Event-ID")) {
+        return normalizeExplicitLastEventId(
+            nestedHeaders.get("Last-Event-ID") ?? "",
+        );
     }
-    const headers = new Headers(options.headers);
-    new Headers(options.requestInit?.headers).forEach((value, name) => {
-        headers.set(name, value);
-    });
-    return (
-        headers.get("Last-Event-ID") ??
-        metadata.configuredLastEventId ??
-        undefined
-    );
+    const topLevelHeaders = new Headers(options.headers);
+    if (topLevelHeaders.has("Last-Event-ID")) {
+        return normalizeExplicitLastEventId(
+            topLevelHeaders.get("Last-Event-ID") ?? "",
+        );
+    }
+    if (metadata.initialLastEventId !== undefined) {
+        return normalizeExplicitLastEventId(metadata.initialLastEventId);
+    }
+    if (metadata.configuredLastEventId !== undefined) {
+        return normalizeExplicitLastEventId(metadata.configuredLastEventId);
+    }
+    return undefined;
 }
 
 export class SseProtocolError extends Error {
@@ -284,6 +551,12 @@ interface ParsedSseMessage {
 interface DeliveredSseMessage<T> {
     message: SseMessage<T>;
     hasOwnId: boolean;
+}
+
+interface ConnectionHealthState {
+    openedAt: number;
+    sawSustainedComment: boolean;
+    sawUnprogressedEvent: boolean;
 }
 
 type ParserOutput =
@@ -448,7 +721,10 @@ class EventStreamParser {
                 this.eventType = value;
                 break;
             case "id":
-                if (!value.includes("\0")) {
+                if (
+                    value === "" ||
+                    (value.trim().length > 0 && isHeaderSafeByteString(value))
+                ) {
                     this.pendingLastEventId = value;
                     this.hasExplicitId = true;
                 }
@@ -533,8 +809,21 @@ function reconnectDelay(
 ): number {
     const cap = config.maxDelayMs ?? DEFAULT_MAX_RECONNECT_DELAY_MS;
     if (retryAfterMs !== undefined) return Math.min(Math.max(0, retryAfterMs), cap);
-    if (serverRetryMs !== undefined) return Math.min(Math.max(0, serverRetryMs), cap);
     const base = config.initialDelayMs ?? DEFAULT_RECONNECT_DELAY_MS;
+    if (serverRetryMs !== undefined) {
+        const sanitizedServerRetry = Math.max(0, serverRetryMs);
+        if (attempt <= 1) {
+            return Math.min(sanitizedServerRetry, cap);
+        }
+        const exponential =
+            sanitizedServerRetry >= base && sanitizedServerRetry > 0
+                ? Math.min(
+                      sanitizedServerRetry * 2 ** Math.max(0, attempt - 1),
+                      cap,
+                  )
+                : Math.min(base * 2 ** Math.max(0, attempt - 2), cap);
+        return Math.min(exponential * (0.8 + Math.random() * 0.4), cap);
+    }
     const exponential = Math.min(base * 2 ** Math.max(0, attempt - 1), cap);
     return Math.min(exponential * (0.8 + Math.random() * 0.4), cap);
 }
@@ -676,6 +965,20 @@ export class SseSubscription<T> implements AsyncIterable<T> {
                 `Invalid SSE maxConsecutiveEventFailures: ${String(options.maxConsecutiveEventFailures)}`,
             );
         }
+        if (
+            options.idleTimeoutMs !== undefined &&
+            options.idleTimeoutMs !== Number.POSITIVE_INFINITY &&
+            (
+                typeof options.idleTimeoutMs !== "number" ||
+                Number.isNaN(options.idleTimeoutMs) ||
+                options.idleTimeoutMs < 0 ||
+                options.idleTimeoutMs > MAX_TIMEOUT_MS
+            )
+        ) {
+            throw new RangeError(
+                `Invalid SSE idleTimeoutMs: ${String(options.idleTimeoutMs)}`,
+            );
+        }
         const subscription = new SseSubscription(
             connector,
             transformer,
@@ -796,23 +1099,30 @@ export class SseSubscription<T> implements AsyncIterable<T> {
         try {
             while (connection) {
                 if (connection.response.status === 204) return;
-                let receivedProgress = false;
+                const health: ConnectionHealthState = {
+                    openedAt: Date.now(),
+                    sawSustainedComment: false,
+                    sawUnprogressedEvent: false,
+                };
+                let madeDataProgress = false;
                 let failure: unknown;
                 try {
                     for await (const {
                         message,
                         hasOwnId,
-                    } of this.readConnection(connection)) {
+                    } of this.readConnection(connection, health)) {
                         const madeProgress =
                             resumeCursorId === undefined ||
                             !hasOwnId ||
                             message.id === undefined ||
                             message.id !== resumeCursorId;
                         if (madeProgress) {
-                            receivedProgress = true;
+                            madeDataProgress = true;
                             reconnectAttempt = 0;
                             reconnectStartedAt = undefined;
                             resumeCursorId = undefined;
+                        } else {
+                            health.sawUnprogressedEvent = true;
                         }
                         yield message;
                     }
@@ -836,6 +1146,21 @@ export class SseSubscription<T> implements AsyncIterable<T> {
                     return;
                 }
 
+                const quietStreamWasHealthy =
+                    !madeDataProgress &&
+                    !health.sawUnprogressedEvent &&
+                    health.sawSustainedComment;
+                const receivedProgress =
+                    madeDataProgress || quietStreamWasHealthy;
+                if (quietStreamWasHealthy) {
+                    reconnectAttempt = 0;
+                    reconnectStartedAt = undefined;
+                }
+
+                const reconnectFailure =
+                    failure ??
+                    new SseProtocolError("SSE stream ended unexpectedly");
+
                 if (!receivedProgress) reconnectAttempt += 1;
                 else reconnectAttempt = 1;
                 reconnectStartedAt ??= Date.now();
@@ -843,15 +1168,13 @@ export class SseSubscription<T> implements AsyncIterable<T> {
                     reconnect.maxAttempts !== undefined &&
                     reconnectAttempt > reconnect.maxAttempts
                 ) {
-                    if (failure) throw toTerminalSseError(failure);
-                    return;
+                    throw toTerminalSseError(reconnectFailure);
                 }
                 if (
                     reconnect.maxElapsedMs !== undefined &&
                     Date.now() - reconnectStartedAt >= reconnect.maxElapsedMs
                 ) {
-                    if (failure) throw toTerminalSseError(failure);
-                    return;
+                    throw toTerminalSseError(reconnectFailure);
                 }
 
                 let retryAfterMs: number | undefined;
@@ -868,8 +1191,7 @@ export class SseSubscription<T> implements AsyncIterable<T> {
                         reconnect.maxElapsedMs -
                             (Date.now() - reconnectStartedAt)
                 ) {
-                    if (failure) throw toTerminalSseError(failure);
-                    return;
+                    throw toTerminalSseError(reconnectFailure);
                 }
                 callback(this.options.onReconnect, {
                     attempt: reconnectAttempt,
@@ -884,8 +1206,20 @@ export class SseSubscription<T> implements AsyncIterable<T> {
                         ? this._lastEventId
                         : undefined;
                 while (true) {
+                    const remainingElapsedMs =
+                        reconnect.maxElapsedMs !== undefined &&
+                        Number.isFinite(reconnect.maxElapsedMs)
+                            ? Math.max(
+                                  0,
+                                  reconnect.maxElapsedMs -
+                                      (Date.now() - reconnectStartedAt),
+                              )
+                            : undefined;
                     try {
-                        connection = await this.connect(true);
+                        connection = await this.connect(
+                            true,
+                            remainingElapsedMs,
+                        );
                         this.setConnection(connection);
                         break;
                     } catch (error) {
@@ -962,6 +1296,7 @@ export class SseSubscription<T> implements AsyncIterable<T> {
 
     private async *readConnection(
         connection: SseConnection,
+        health: ConnectionHealthState,
     ): AsyncGenerator<DeliveredSseMessage<T>> {
         const body = connection.response.body;
         if (!body) {
@@ -991,16 +1326,20 @@ export class SseSubscription<T> implements AsyncIterable<T> {
                 const outputs = parser.feed(
                     decoder.decode(result.value, { stream: true }),
                 );
-                yield* this.processParserOutputs(outputs, parser);
+                yield* this.processParserOutputs(outputs, parser, health);
                 if (this.controller.signal.aborted) return;
             }
             if (this.controller.signal.aborted) return;
             const final = decoder.decode();
             if (final) {
-                yield* this.processParserOutputs(parser.feed(final), parser);
+                yield* this.processParserOutputs(
+                    parser.feed(final),
+                    parser,
+                    health,
+                );
                 if (this.controller.signal.aborted) return;
             }
-            yield* this.processParserOutputs(parser.finish(), parser);
+            yield* this.processParserOutputs(parser.finish(), parser, health);
             if (this.controller.signal.aborted) return;
             completed = true;
         } finally {
@@ -1019,6 +1358,7 @@ export class SseSubscription<T> implements AsyncIterable<T> {
     private *processParserOutputs(
         outputs: ParserOutput[],
         parser: EventStreamParser,
+        health: ConnectionHealthState,
     ): Generator<DeliveredSseMessage<T>> {
         const terminate = this.options.deserializationFailure === "terminate";
         const maxConsecutiveEventFailures =
@@ -1031,7 +1371,16 @@ export class SseSubscription<T> implements AsyncIterable<T> {
                 if (this.controller.signal.aborted) return;
                 if (SLOW_CONSUMER_DROP_COMMENT_RE.test(output.comment)) {
                     const message = `SSE server reported dropped messages: ${output.comment}`;
-                    if (reconnect && !this.metadata.bounded) {
+                    const hasReplayCursor =
+                        (this._lastEventId !== undefined &&
+                            this._lastEventId !== "") ||
+                        (this._lastEventId === undefined &&
+                            Boolean(this.metadata.hasInitialQueryCursor));
+                    if (
+                        reconnect &&
+                        !this.metadata.bounded &&
+                        hasReplayCursor
+                    ) {
                         throw new SseServerCommentRetryError(message);
                     }
                     throw new SseProtocolError(message);
@@ -1042,6 +1391,9 @@ export class SseSubscription<T> implements AsyncIterable<T> {
                         throw new SseServerCommentRetryError(message);
                     }
                     throw new SseProtocolError(message);
+                }
+                if (Date.now() - health.openedAt >= QUIET_STREAM_LIVENESS_MS) {
+                    health.sawSustainedComment = true;
                 }
                 continue;
             }
@@ -1073,6 +1425,7 @@ export class SseSubscription<T> implements AsyncIterable<T> {
                 if (terminate) {
                     throw deserializationError;
                 }
+                health.sawUnprogressedEvent = true;
                 this.consecutiveEventFailures += 1;
                 callback(this.options.onEventFailure, deserializationError);
                 if (this.controller.signal.aborted) return;
@@ -1115,8 +1468,15 @@ export class SseSubscription<T> implements AsyncIterable<T> {
     private readWithIdleTimeout(
         reader: ReadableStreamDefaultReader<Uint8Array>,
     ): Promise<ReadableStreamReadResult<Uint8Array>> {
-        const idleTimeoutMs = this.options.idleTimeoutMs;
-        if (!idleTimeoutMs || idleTimeoutMs <= 0) return reader.read();
+        const idleTimeoutMs =
+            this.options.idleTimeoutMs ?? this.metadata.defaultIdleTimeoutMs;
+        if (
+            !idleTimeoutMs ||
+            !Number.isFinite(idleTimeoutMs) ||
+            idleTimeoutMs <= 0
+        ) {
+            return reader.read();
+        }
         return new Promise((resolve, reject) => {
             const timer = setTimeout(() => {
                 const error = new DOMException(
@@ -1140,7 +1500,10 @@ export class SseSubscription<T> implements AsyncIterable<T> {
         });
     }
 
-    private async connect(isReconnect = false): Promise<SseConnection> {
+    private async connect(
+        isReconnect = false,
+        maxConnectMs?: number,
+    ): Promise<SseConnection> {
         const connectionController = new AbortController();
         this.activeConnectionController = connectionController;
         const onAbort = (): void =>
@@ -1157,6 +1520,36 @@ export class SseSubscription<T> implements AsyncIterable<T> {
             this.endConnectionSignal();
             throw reason;
         }
+        let budgetTimer: ReturnType<typeof setTimeout> | undefined;
+        let budgetTimedOut = false;
+        let budgetError: DOMException | undefined;
+        const effectiveBudgetMs =
+            maxConnectMs !== undefined && Number.isFinite(maxConnectMs)
+                ? Math.min(Math.max(0, maxConnectMs), MAX_TIMEOUT_MS)
+                : undefined;
+        if (effectiveBudgetMs !== undefined) {
+            if (effectiveBudgetMs === 0) {
+                budgetTimedOut = true;
+                budgetError = new DOMException(
+                    "SSE reconnect elapsed-time budget exceeded",
+                    "TimeoutError",
+                );
+                connectionController.abort(budgetError);
+                this.endConnectionSignal();
+                throw new FetchError(
+                    budgetError,
+                    "The request was aborted",
+                );
+            }
+            budgetTimer = setTimeout(() => {
+                budgetTimedOut = true;
+                budgetError = new DOMException(
+                    "SSE reconnect elapsed-time budget exceeded",
+                    "TimeoutError",
+                );
+                connectionController.abort(budgetError);
+            }, effectiveBudgetMs);
+        }
         try {
             const connection = await this.awaitConnection(
                 this.connector(
@@ -1166,9 +1559,31 @@ export class SseSubscription<T> implements AsyncIterable<T> {
                 ),
                 connectionController.signal,
             );
+            if (budgetTimer !== undefined) {
+                clearTimeout(budgetTimer);
+                budgetTimer = undefined;
+            }
             return connection;
         } catch (error) {
+            if (budgetTimer !== undefined) {
+                clearTimeout(budgetTimer);
+                budgetTimer = undefined;
+            }
             this.endConnectionSignal();
+            if (
+                budgetTimedOut &&
+                !this.controller.signal.aborted &&
+                !(error instanceof FetchError)
+            ) {
+                throw new FetchError(
+                    budgetError ??
+                        new DOMException(
+                            "SSE reconnect elapsed-time budget exceeded",
+                            "TimeoutError",
+                        ),
+                    "The request was aborted",
+                );
+            }
             throw error;
         }
     }
@@ -1221,14 +1636,23 @@ export class SseSubscription<T> implements AsyncIterable<T> {
         if (!reconnect) return this.connect();
 
         let attempt = 0;
-        const startedAt = Date.now();
+        let startedAt: number | undefined;
         const maxInitialAttempts =
             reconnect.maxInitialAttempts ??
             reconnect.maxAttempts ??
             DEFAULT_MAX_INITIAL_RECONNECT_ATTEMPTS;
         while (true) {
+            const remainingElapsedMs =
+                startedAt !== undefined &&
+                reconnect.maxElapsedMs !== undefined &&
+                Number.isFinite(reconnect.maxElapsedMs)
+                    ? Math.max(
+                          0,
+                          reconnect.maxElapsedMs - (Date.now() - startedAt),
+                      )
+                    : undefined;
             try {
-                return await this.connect();
+                return await this.connect(false, remainingElapsedMs);
             } catch (error) {
                 if (this.controller.signal.aborted) {
                     throw abortReason(this.controller.signal);
@@ -1236,6 +1660,7 @@ export class SseSubscription<T> implements AsyncIterable<T> {
                 if (!retryable(error)) {
                     throw error;
                 }
+                startedAt ??= Date.now();
                 attempt += 1;
                 if (attempt > maxInitialAttempts) {
                     throw error;

@@ -1,4 +1,16 @@
-import { mapValues } from '../runtime{{importFileExtension}}';
+import { mapValues{{#vendorExtensions.x-ts-activity-event-v2}}, resolveActivityEventV2DetailVariant{{/vendorExtensions.x-ts-activity-event-v2}} } from '../runtime{{importFileExtension}}';
+{{#vendorExtensions.x-ts-activity-event-v2}}
+import {
+    instanceOfActivityV2DetailTRD,
+    ActivityV2DetailTRDFromJSON,
+} from './ActivityV2DetailTRD{{importFileExtension}}';
+import {
+    instanceOfActivityV2DetailNTA,
+    instanceOfActivityV2DetailNTAForVariant,
+    ActivityV2DetailNTAFromJSON,
+    ActivityV2DetailNTAFromJSONForVariant,
+} from './ActivityV2DetailNTA{{importFileExtension}}';
+{{/vendorExtensions.x-ts-activity-event-v2}}
 {{#hasImports}}
 {{#vendorExtensions.x-ts-strict-sse-model}}
 {{#tsImports}}
@@ -78,6 +90,59 @@ function containsInvalidDate(value: unknown): boolean {
     }
     return false;
 }
+{{#vendorExtensions.x-ts-activity-event-v2}}
+
+function activityEventV2DetailsFromJSON(
+    json: any,
+    activityType: unknown,
+    activitySubtype: unknown,
+): any {
+    if (!isPlainObject(json)) {
+        return json;
+    }
+    const resolution = resolveActivityEventV2DetailVariant(
+        activityType,
+        activitySubtype,
+    );
+    switch (resolution.kind) {
+        case 'trd':
+            return ActivityV2DetailTRDFromJSON(json);
+        case 'nta-variant':
+            return ActivityV2DetailNTAFromJSONForVariant(
+                json,
+                resolution.variant,
+            );
+        case 'nta':
+            return ActivityV2DetailNTAFromJSON(json);
+        case 'invalid':
+            throw new TypeError('Invalid ActivityEventV2 payload');
+    }
+}
+
+function isValidActivityEventV2Details(value: Record<string, any>): boolean {
+    const details = value['details'];
+    if (!isPlainObject(details)) {
+        return false;
+    }
+    const resolution = resolveActivityEventV2DetailVariant(
+        value['activityType'],
+        value['activitySubtype'],
+    );
+    switch (resolution.kind) {
+        case 'trd':
+            return instanceOfActivityV2DetailTRD(details);
+        case 'nta-variant':
+            return instanceOfActivityV2DetailNTAForVariant(
+                details,
+                resolution.variant,
+            );
+        case 'nta':
+            return instanceOfActivityV2DetailNTA(details);
+        case 'invalid':
+            return false;
+    }
+}
+{{/vendorExtensions.x-ts-activity-event-v2}}
 
 {{/vendorExtensions.x-ts-strict-sse-model}}
 /**
@@ -179,6 +244,9 @@ export function instanceOf{{classname}}(value: object): value is {{classname}} {
     {{/isDateType}}
     {{/required}}
     {{/vars}}
+    {{#vendorExtensions.x-ts-activity-event-v2}}
+    if (!isValidActivityEventV2Details(value)) return false;
+    {{/vendorExtensions.x-ts-activity-event-v2}}
     if (containsInvalidDate(value)) return false;
     return true;
     {{/vendorExtensions.x-ts-strict-sse-model}}
@@ -276,7 +344,12 @@ export function {{classname}}FromJSONTyped(json: any, ignoreDiscriminator: boole
         '{{name}}': {{^required}}json['{{baseName}}'] == null ? undefined : {{/required}}{{datatype}}FromJSON(json['{{baseName}}']),
         {{/isEnumRef}}
         {{^isEnumRef}}
+        {{#vendorExtensions.x-ts-activity-event-v2-details}}
+        '{{name}}': {{^required}}json['{{baseName}}'] == null ? undefined : {{/required}}activityEventV2DetailsFromJSON(json['{{baseName}}'], json['activity_type'], json['activity_subtype']),
+        {{/vendorExtensions.x-ts-activity-event-v2-details}}
+        {{^vendorExtensions.x-ts-activity-event-v2-details}}
         '{{name}}': {{^required}}json['{{baseName}}'] == null ? undefined : {{/required}}(isPlainObject(json['{{baseName}}']) ? {{datatype}}FromJSON(json['{{baseName}}']) : (json['{{baseName}}'] as any)),
+        {{/vendorExtensions.x-ts-activity-event-v2-details}}
         {{/isEnumRef}}
         {{/isFreeFormObject}}
         {{#isFreeFormObject}}

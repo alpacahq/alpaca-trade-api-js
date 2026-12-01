@@ -12,7 +12,17 @@
  * Do not edit the class manually.
  */
 
-import { mapValues } from '../runtime';
+import { mapValues, resolveActivityEventV2DetailVariant } from '../runtime';
+import {
+    instanceOfActivityV2DetailTRD,
+    ActivityV2DetailTRDFromJSON,
+} from './ActivityV2DetailTRD';
+import {
+    instanceOfActivityV2DetailNTA,
+    instanceOfActivityV2DetailNTAForVariant,
+    ActivityV2DetailNTAFromJSON,
+    ActivityV2DetailNTAFromJSONForVariant,
+} from './ActivityV2DetailNTA';
 import type { ActivityEventV2AllOfDetails } from './ActivityEventV2AllOfDetails';
 import {
     instanceOfActivityEventV2AllOfDetails,
@@ -157,6 +167,57 @@ function containsInvalidDate(value: unknown): boolean {
     return false;
 }
 
+function activityEventV2DetailsFromJSON(
+    json: any,
+    activityType: unknown,
+    activitySubtype: unknown,
+): any {
+    if (!isPlainObject(json)) {
+        return json;
+    }
+    const resolution = resolveActivityEventV2DetailVariant(
+        activityType,
+        activitySubtype,
+    );
+    switch (resolution.kind) {
+        case 'trd':
+            return ActivityV2DetailTRDFromJSON(json);
+        case 'nta-variant':
+            return ActivityV2DetailNTAFromJSONForVariant(
+                json,
+                resolution.variant,
+            );
+        case 'nta':
+            return ActivityV2DetailNTAFromJSON(json);
+        case 'invalid':
+            throw new TypeError('Invalid ActivityEventV2 payload');
+    }
+}
+
+function isValidActivityEventV2Details(value: Record<string, any>): boolean {
+    const details = value['details'];
+    if (!isPlainObject(details)) {
+        return false;
+    }
+    const resolution = resolveActivityEventV2DetailVariant(
+        value['activityType'],
+        value['activitySubtype'],
+    );
+    switch (resolution.kind) {
+        case 'trd':
+            return instanceOfActivityV2DetailTRD(details);
+        case 'nta-variant':
+            return instanceOfActivityV2DetailNTAForVariant(
+                details,
+                resolution.variant,
+            );
+        case 'nta':
+            return instanceOfActivityV2DetailNTA(details);
+        case 'invalid':
+            return false;
+    }
+}
+
 /**
  * Check if a given object implements the ActivityEventV2 interface.
  */
@@ -188,6 +249,7 @@ export function instanceOfActivityEventV2(value: object): value is ActivityEvent
     if (value['swapRate'] !== undefined && typeof value['swapRate'] !== 'string') return false;
     if (!('details' in value) || value['details'] === undefined) return false;
     if (!isPlainObject(value['details']) || !instanceOfActivityEventV2AllOfDetails(value['details'])) return false;
+    if (!isValidActivityEventV2Details(value)) return false;
     if (containsInvalidDate(value)) return false;
     return true;
 }
@@ -221,7 +283,7 @@ export function ActivityEventV2FromJSONTyped(json: any, ignoreDiscriminator: boo
         'status': json['status'],
         'swapFeeBps': json['swap_fee_bps'] == null ? undefined : json['swap_fee_bps'],
         'swapRate': json['swap_rate'] == null ? undefined : json['swap_rate'],
-        'details': (isPlainObject(json['details']) ? ActivityEventV2AllOfDetailsFromJSON(json['details']) : (json['details'] as any)),
+        'details': activityEventV2DetailsFromJSON(json['details'], json['activity_type'], json['activity_subtype']),
     };
     if (!ignoreDiscriminator && !instanceOfActivityEventV2(result)) {
         throw new TypeError('Invalid ActivityEventV2 payload');

@@ -604,4 +604,120 @@ describe("SSE generation contract", () => {
       ).toThrowError(/must use a concrete HTTPS URL/);
     }
   });
+
+  it("validates x-typescript-fetch-sse-idle-timeout-ms as a positive 32-bit integer on SSE operations", () => {
+    expect(() =>
+      assertSseContracts(
+        document(
+          operation({
+            "x-typescript-fetch-sse": true,
+            "x-typescript-fetch-sse-idle-timeout-ms": 45_000,
+          }),
+        ),
+      ),
+    ).not.toThrow();
+
+    for (const badValue of [0, -1, 1.5, 0x80000000, "45000"]) {
+      expect(() =>
+        assertSseContracts(
+          document(
+            operation({
+              "x-typescript-fetch-sse": true,
+              "x-typescript-fetch-sse-idle-timeout-ms": badValue,
+            }),
+          ),
+        ),
+      ).toThrowError(/x-typescript-fetch-sse-idle-timeout-ms must be a positive 32-bit integer/);
+    }
+
+    const nonSse = {
+      ...operation(),
+      responses: { "200": { content: { "application/json": {} } } },
+      "x-typescript-fetch-sse-idle-timeout-ms": 45_000,
+    };
+    expect(() => assertSseContracts(document(nonSse))).toThrowError(
+      /requires x-typescript-fetch-sse: true/,
+    );
+  });
+
+  it("enforces x-ts-activity-event-v2 and x-ts-activity-event-v2-details placement and NTA variant pin", () => {
+    const marketDataDoc = document(
+      operation({ "x-typescript-fetch-sse": true }),
+    ) as Record<string, any>;
+    marketDataDoc.servers = [
+      { url: "https://data.alpaca.markets" },
+      { url: "https://data.sandbox.alpaca.markets" },
+    ];
+    marketDataDoc.components.schemas.Event["x-ts-activity-event-v2"] = true;
+    expect(() =>
+      assertSseContracts(marketDataDoc, "market-data"),
+    ).toThrowError(/x-ts-activity-event-v2 is only supported on the trading target/);
+
+    const misplacedDetails = document(
+      operation({ "x-typescript-fetch-sse": true }),
+    ) as Record<string, any>;
+    misplacedDetails.components.schemas.Event.properties = {
+      details: {
+        type: "object",
+        "x-ts-strict-sse-model": true,
+        "x-ts-activity-event-v2-details": true,
+      },
+    };
+    expect(() => assertSseContracts(misplacedDetails, "trading")).toThrowError(
+      /x-ts-activity-event-v2-details is not allowed at Event\.properties\.details/,
+    );
+
+    const driftedNta = document(
+      operation({
+        "x-typescript-fetch-sse": true,
+        responses: {
+          "200": {
+            content: {
+              "text/event-stream": {
+                schema: {
+                  type: "array",
+                  items: { $ref: "#/components/schemas/ActivityEventV2" },
+                },
+              },
+            },
+          },
+        },
+      }),
+    ) as Record<string, any>;
+    driftedNta.components.schemas = {
+      ActivityEventV2: {
+        type: "object",
+        "x-ts-strict-sse-model": true,
+        "x-ts-activity-event-v2": true,
+        required: ["activity_type", "details"],
+        properties: {
+          activity_type: { type: "string" },
+          activity_subtype: { type: "string" },
+          details: {
+            "x-ts-strict-sse-model": true,
+            "x-ts-activity-event-v2-details": true,
+            oneOf: [
+              { $ref: "#/components/schemas/ActivityV2DetailTRD" },
+              { $ref: "#/components/schemas/ActivityV2DetailNTA" },
+            ],
+          },
+        },
+      },
+      ActivityV2DetailTRD: {
+        type: "object",
+        "x-ts-strict-sse-model": true,
+      },
+      ActivityV2DetailNTA: {
+        "x-ts-strict-sse-model": true,
+        oneOf: [{ $ref: "#/components/schemas/FEEActivityV2" }],
+      },
+      FEEActivityV2: {
+        type: "object",
+        "x-ts-strict-sse-model": true,
+      },
+    };
+    expect(() => assertSseContracts(driftedNta, "trading")).toThrowError(
+      /ActivityV2DetailNTA\.oneOf variants drifted/,
+    );
+  });
 });

@@ -200,6 +200,8 @@ export class CorporateActionsApi extends runtime.BaseAPI {
         const sseMetadata: runtime.SseOperationMetadata = {
             reconnect: true,
             bounded: false || requestParameters['until'] != null || requestParameters['untilId'] != null,
+            hasInitialQueryCursor: false || requestParameters['since'] != null || requestParameters['sinceId'] != null,
+            defaultIdleTimeoutMs: 45000,
             configuredLastEventId: new Headers(this.configuration?.headers).get('Last-Event-ID') ?? undefined,
             
             initialLastEventId: requestParameters['lastEventId'],
