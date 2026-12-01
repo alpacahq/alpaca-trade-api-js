@@ -11,10 +11,12 @@ const HTTP_METHODS = new Set([
 
 const SSE_MARKER = "x-typescript-fetch-sse";
 const SSE_RECONNECT = "x-typescript-fetch-sse-reconnect";
+const SSE_INITIAL_CURSOR_PARAM = "x-typescript-fetch-sse-initial-cursor";
 const SSE_TERMINAL_PARAM = "x-typescript-fetch-sse-terminal";
 const SSE_LAST_EVENT_ID_PARAM = "x-typescript-fetch-sse-last-event-id";
 const SSE_SANDBOX_SERVER_INDEX =
   "x-typescript-fetch-sse-sandbox-server-index";
+const STRICT_SSE_MODEL = "x-ts-strict-sse-model";
 const SSE_EXTENSIONS = [
   SSE_MARKER,
   SSE_RECONNECT,
@@ -72,6 +74,90 @@ function operationLabel(method: string, path: string, operation: JsonObject): st
 
 function fail(label: string, message: string): never {
   throw new Error(`Invalid SSE generation contract for ${label}: ${message}`);
+}
+
+function assertStrictSseSchema(
+  root: JsonObject,
+  label: string,
+  rawSchema: unknown,
+  schemaLabel: string,
+  visited = new Set<JsonObject>(),
+): void {
+  const schema = resolveLocalRef(root, rawSchema);
+  if (!schema) {
+    fail(label, `SSE schema ${schemaLabel} is unresolved or cyclic`);
+  }
+  if (visited.has(schema)) return;
+  visited.add(schema);
+
+  const discriminator = object(schema.discriminator);
+  const mapping = object(discriminator?.mapping);
+  if (mapping && Object.keys(mapping).length > 0) {
+    for (const [key, ref] of Object.entries(mapping)) {
+      if (typeof ref !== "string") {
+        fail(
+          label,
+          `discriminator mapping ${key} on ${schemaLabel} must be a schema $ref`,
+        );
+      }
+      assertStrictSseSchema(
+        root,
+        label,
+        { $ref: ref },
+        `${schemaLabel}[${key}]`,
+        visited,
+      );
+    }
+    return;
+  }
+
+  if (schema[STRICT_SSE_MODEL] !== true) {
+    fail(label, `SSE schema ${schemaLabel} is missing ${STRICT_SSE_MODEL}: true`);
+  }
+
+  if (Array.isArray(schema.oneOf)) {
+    for (const [index, rawVariant] of schema.oneOf.entries()) {
+      const variant = resolveLocalRef(root, rawVariant);
+      if (variant && Array.isArray(variant.oneOf)) {
+        assertStrictSseSchema(
+          root,
+          label,
+          variant,
+          `${schemaLabel}.oneOf[${index}]`,
+          visited,
+        );
+      }
+    }
+  }
+
+  const checkProperties = (
+    container: JsonObject,
+    containerLabel: string,
+  ): void => {
+    const properties = object(container.properties);
+    for (const [propName, rawProp] of Object.entries(properties ?? {})) {
+      const prop = resolveLocalRef(root, rawProp);
+      if (prop && Array.isArray(prop.oneOf)) {
+        assertStrictSseSchema(
+          root,
+          label,
+          prop,
+          `${containerLabel}.properties.${propName}`,
+          visited,
+        );
+      }
+    }
+  };
+
+  checkProperties(schema, schemaLabel);
+  if (Array.isArray(schema.allOf)) {
+    for (const [index, rawBranch] of schema.allOf.entries()) {
+      const branch = resolveLocalRef(root, rawBranch);
+      if (branch) {
+        checkProperties(branch, `${schemaLabel}.allOf[${index}]`);
+      }
+    }
+  }
 }
 
 /**
@@ -180,6 +266,7 @@ export function assertSseContracts(
       const hasSseParameterMarker = parameters.some((rawParameter) => {
         const parameter = resolveLocalRef(root, rawParameter);
         return (
+          parameter?.[SSE_INITIAL_CURSOR_PARAM] !== undefined ||
           parameter?.[SSE_TERMINAL_PARAM] !== undefined ||
           parameter?.[SSE_LAST_EVENT_ID_PARAM] !== undefined
         );
@@ -216,6 +303,7 @@ export function assertSseContracts(
           "response schema must be an array whose items use one model $ref",
         );
       }
+      assertStrictSseSchema(root, label, itemSchema, itemRef);
 
       const effectiveSecurity = Object.hasOwn(operation, "security")
         ? operation.security
@@ -272,6 +360,7 @@ export function assertSseContracts(
           fail(label, "parameter reference is unresolved or cyclic");
         }
         for (const extension of [
+          SSE_INITIAL_CURSOR_PARAM,
           SSE_TERMINAL_PARAM,
           SSE_LAST_EVENT_ID_PARAM,
         ]) {
@@ -281,6 +370,15 @@ export function assertSseContracts(
           ) {
             fail(label, `${extension} must be true when present`);
           }
+        }
+        if (
+          parameter[SSE_INITIAL_CURSOR_PARAM] === true &&
+          parameter.in !== "query"
+        ) {
+          fail(
+            label,
+            `${SSE_INITIAL_CURSOR_PARAM} is only valid on query parameters`,
+          );
         }
         if (parameter[SSE_TERMINAL_PARAM] === true && parameter.in !== "query") {
           fail(label, `${SSE_TERMINAL_PARAM} is only valid on query parameters`);

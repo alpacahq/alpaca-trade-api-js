@@ -15,6 +15,7 @@
 import { mapValues } from '../runtime';
 import type { ActivityEventV2AllOfDetails } from './ActivityEventV2AllOfDetails';
 import {
+    instanceOfActivityEventV2AllOfDetails,
     ActivityEventV2AllOfDetailsFromJSON,
     ActivityEventV2AllOfDetailsFromJSONTyped,
     ActivityEventV2AllOfDetailsToJSON,
@@ -22,6 +23,7 @@ import {
 } from './ActivityEventV2AllOfDetails';
 import type { ActivityEventV2Asset } from './ActivityEventV2Asset';
 import {
+    instanceOfActivityEventV2Asset,
     ActivityEventV2AssetFromJSON,
     ActivityEventV2AssetFromJSONTyped,
     ActivityEventV2AssetToJSON,
@@ -138,19 +140,48 @@ export interface ActivityEventV2 {
     details: ActivityEventV2AllOfDetails;
 }
 
+function isPlainObject(value: unknown): value is Record<string, any> {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function containsInvalidDate(value: unknown): boolean {
+    if (value instanceof Date) {
+        return Number.isNaN(value.getTime());
+    }
+    if (Array.isArray(value)) {
+        return value.some(containsInvalidDate);
+    }
+    if (value !== null && typeof value === 'object') {
+        return Object.values(value).some(containsInvalidDate);
+    }
+    return false;
+}
+
 /**
  * Check if a given object implements the ActivityEventV2 interface.
  */
 export function instanceOfActivityEventV2(value: object): value is ActivityEventV2 {
+    if (!isPlainObject(value)) return false;
     if (!('activityType' in value) || value['activityType'] === undefined) return false;
+    if (typeof value['activityType'] !== 'string') return false;
+    if (value['asset'] !== undefined && (!isPlainObject(value['asset']) || !instanceOfActivityEventV2Asset(value['asset']))) return false;
     if (!('at' in value) || value['at'] === undefined) return false;
+    if (!(value['at'] instanceof Date) || Number.isNaN(value['at'].getTime())) return false;
     if (!('currency' in value) || value['currency'] === undefined) return false;
+    if (typeof value['currency'] !== 'string') return false;
     if (!('eventId' in value) || value['eventId'] === undefined) return false;
+    if (typeof value['eventId'] !== 'string') return false;
     if (!('executedAt' in value) || value['executedAt'] === undefined) return false;
+    if (!(value['executedAt'] instanceof Date) || Number.isNaN(value['executedAt'].getTime())) return false;
     if (!('refId' in value) || value['refId'] === undefined) return false;
+    if (typeof value['refId'] !== 'string') return false;
     if (!('settleDate' in value) || value['settleDate'] === undefined) return false;
+    if (!(value['settleDate'] instanceof Date) || Number.isNaN(value['settleDate'].getTime())) return false;
     if (!('status' in value) || value['status'] === undefined) return false;
+    if (typeof value['status'] !== 'string') return false;
     if (!('details' in value) || value['details'] === undefined) return false;
+    if (!isPlainObject(value['details']) || !instanceOfActivityEventV2AllOfDetails(value['details'])) return false;
+    if (containsInvalidDate(value)) return false;
     return true;
 }
 
@@ -162,26 +193,33 @@ export function ActivityEventV2FromJSONTyped(json: any, ignoreDiscriminator: boo
     if (json == null) {
         return json;
     }
-    return {
+    if (!isPlainObject(json)) {
+        throw new TypeError('Invalid ActivityEventV2 payload');
+    }
+    const result = {
         
         'activitySubtype': json['activity_subtype'] == null ? undefined : json['activity_subtype'],
         'activityType': json['activity_type'],
-        'asset': json['asset'] == null ? undefined : ActivityEventV2AssetFromJSON(json['asset']),
-        'at': (new Date(json['at'])),
+        'asset': json['asset'] == null ? undefined : (isPlainObject(json['asset']) ? ActivityEventV2AssetFromJSON(json['asset']) : (json['asset'] as any)),
+        'at': (typeof json['at'] === 'string' ? new Date(json['at']) : new Date(NaN)),
         'currency': json['currency'],
         'eventId': json['event_id'],
-        'executedAt': (new Date(json['executed_at'])),
+        'executedAt': (typeof json['executed_at'] === 'string' ? new Date(json['executed_at']) : new Date(NaN)),
         'netAmount': json['net_amount'] == null ? undefined : json['net_amount'],
         'previousId': json['previous_id'] == null ? undefined : json['previous_id'],
         'price': json['price'] == null ? undefined : json['price'],
         'qty': json['qty'] == null ? undefined : json['qty'],
         'refId': json['ref_id'],
-        'settleDate': (new Date(json['settle_date'])),
+        'settleDate': (typeof json['settle_date'] === 'string' ? new Date(json['settle_date']) : new Date(NaN)),
         'status': json['status'],
         'swapFeeBps': json['swap_fee_bps'] == null ? undefined : json['swap_fee_bps'],
         'swapRate': json['swap_rate'] == null ? undefined : json['swap_rate'],
-        'details': ActivityEventV2AllOfDetailsFromJSON(json['details']),
+        'details': (isPlainObject(json['details']) ? ActivityEventV2AllOfDetailsFromJSON(json['details']) : (json['details'] as any)),
     };
+    if (!ignoreDiscriminator && !instanceOfActivityEventV2(result)) {
+        throw new TypeError('Invalid ActivityEventV2 payload');
+    }
+    return result;
 }
 
 export function ActivityEventV2ToJSON(json: any): ActivityEventV2 {

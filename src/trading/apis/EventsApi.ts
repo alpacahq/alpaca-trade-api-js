@@ -35,7 +35,7 @@ export interface SubscribeToActivitiesSSERequest {
 export class EventsApi extends runtime.BaseAPI {
 
     /**
-     * The Events API sends real-time account-activity events and provides historical queries over Server-Sent Events (SSE).  Historical events are streamed immediately when requested, followed by live updates.  Query parameter rules: - If `until` is specified, `since` is required. - If `until_id` is specified, `since_id` is required. - `since` and `since_id` cannot be combined.  Behavior: - Without `since` or `since_id`, only live events are returned. - With `until` or `until_id`, the finite stream ends after the requested boundary.  The generated TypeScript client exposes this response as a typed `SseSubscription<ActivityEventV2>` async iterable.
+     * The Events API sends real-time account-activity events and provides historical queries over Server-Sent Events (SSE).  Historical events are streamed immediately when requested, followed by live updates.  Query parameter rules: - If `until` is specified, `since` is required. - If `until_id` is specified, `since_id` is required. - `since` and `since_id` cannot be combined.  Behavior: - Without `since` or `since_id`, only live events are returned. - With `until` or `until_id`, the finite stream ends after the requested boundary.  Comment frames: - Slow client: `: you are reading too slowly, dropped <N> messages` (live reconnectable subscriptions automatically reconnect from the last pre-gap event id; bounded or non-reconnecting streams fail with `SseProtocolError`). - Internal server error: `: internal server error` before closing the stream (bounded or non-reconnecting streams fail with `SseProtocolError`; live reconnectable streams reconnect with backoff).  The generated TypeScript client exposes this response as a typed `SseSubscription<ActivityEventV2>` async iterable.
      * Subscribe to Activity Events (SSE)
      */
     async subscribeToActivitiesSSERaw(requestParameters: SubscribeToActivitiesSSERequest, sseOptions: runtime.SseOptions = {}): Promise<runtime.SSEApiResponse<ActivityEventV2>> {
@@ -69,11 +69,18 @@ export class EventsApi extends runtime.BaseAPI {
             bounded: false || requestParameters['until'] != null || requestParameters['untilId'] != null,
             configuredLastEventId: new Headers(this.configuration?.headers).get('Last-Event-ID') ?? undefined,
             
+            initialCursorQueryParams: [
+                
+                'since',
+                
+                'since_id',
+                
+            ],
             servers: [
             ],
         };
         return runtime.SSEApiResponse.open(
-            async (lastEventId, signal) => {
+            async (lastEventId, signal, isReconnect) => {
                 return this.requestSse({
                     path: urlPath,
                     method: 'GET',
@@ -95,16 +102,16 @@ export class EventsApi extends runtime.BaseAPI {
                         }
                     }
                     return streamHeaders;
-                });
+                }, isReconnect);
             },
-            (data) => ActivityEventV2FromJSON(runtime.parseSseJson(data)),
+            (data, context) => ActivityEventV2FromJSON(runtime.parseSseJson(data, context)),
             sseOptions,
             sseMetadata,
         );
     }
 
     /**
-     * The Events API sends real-time account-activity events and provides historical queries over Server-Sent Events (SSE).  Historical events are streamed immediately when requested, followed by live updates.  Query parameter rules: - If `until` is specified, `since` is required. - If `until_id` is specified, `since_id` is required. - `since` and `since_id` cannot be combined.  Behavior: - Without `since` or `since_id`, only live events are returned. - With `until` or `until_id`, the finite stream ends after the requested boundary.  The generated TypeScript client exposes this response as a typed `SseSubscription<ActivityEventV2>` async iterable.
+     * The Events API sends real-time account-activity events and provides historical queries over Server-Sent Events (SSE).  Historical events are streamed immediately when requested, followed by live updates.  Query parameter rules: - If `until` is specified, `since` is required. - If `until_id` is specified, `since_id` is required. - `since` and `since_id` cannot be combined.  Behavior: - Without `since` or `since_id`, only live events are returned. - With `until` or `until_id`, the finite stream ends after the requested boundary.  Comment frames: - Slow client: `: you are reading too slowly, dropped <N> messages` (live reconnectable subscriptions automatically reconnect from the last pre-gap event id; bounded or non-reconnecting streams fail with `SseProtocolError`). - Internal server error: `: internal server error` before closing the stream (bounded or non-reconnecting streams fail with `SseProtocolError`; live reconnectable streams reconnect with backoff).  The generated TypeScript client exposes this response as a typed `SseSubscription<ActivityEventV2>` async iterable.
      * Subscribe to Activity Events (SSE)
      */
     async subscribeToActivitiesSSE(requestParameters: SubscribeToActivitiesSSERequest = {}, sseOptions: runtime.SseOptions = {}): Promise<runtime.SseSubscription<ActivityEventV2>> {

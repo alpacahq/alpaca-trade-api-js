@@ -3,6 +3,7 @@ import type {
     SseDeserializationError,
     SseDeserializationFailurePolicy,
     SseOptions,
+    SseTransformContext,
     trading,
 } from "@alpacahq/alpaca-trade-api";
 
@@ -15,6 +16,7 @@ const configuration: trading.ConfigurationParameters = {
     redirect: "manual",
 };
 const policy: SseDeserializationFailurePolicy = "terminate";
+const transformContext: SseTransformContext = { setEventId: () => {} };
 const sseOptions: SseOptions = {
     deserializationFailure: policy,
     maxConsecutiveEventFailures: 3,
@@ -26,4 +28,5 @@ const sseOptions: SseOptions = {
 
 void options;
 void configuration;
+void transformContext;
 void sseOptions;

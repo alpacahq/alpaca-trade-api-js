@@ -20,9 +20,11 @@ import type {
     SseConnection,
     SseOperationMetadata,
     SseOptions,
+    SseTransformContext,
 } from "./sse";
 
 import {
+    captureSseJsonEventId,
     requireSseJsonObject,
     SSEApiResponse,
     SseDeserializationError,
@@ -47,6 +49,7 @@ export type {
     SseReconnectEvent,
     SseReconnectOptions,
     SseServer,
+    SseTransformContext,
 } from "./sse";
 
 declare const __ALPACA_PACKAGE_VERSION__: string;
@@ -579,6 +582,7 @@ export class BaseAPI {
             overrideHeaders: Headers,
             signal?: AbortSignal,
         ) => Promise<HTTPHeaders>,
+        isReconnect = false,
     ): Promise<SseConnection> {
         const servers = metadata.servers ?? [];
         const defaultServerIndex =
@@ -625,8 +629,24 @@ export class BaseAPI {
                     ),
                 );
             }
+            let attemptQuery = context.query;
+            if (
+                isReconnect &&
+                !metadata.bounded &&
+                lastEventId !== undefined &&
+                lastEventId !== "" &&
+                attemptQuery !== undefined &&
+                metadata.initialCursorQueryParams?.length
+            ) {
+                const strippedQuery: HTTPQuery = { ...attemptQuery };
+                for (const key of metadata.initialCursorQueryParams) {
+                    delete strippedQuery[key];
+                }
+                attemptQuery = strippedQuery;
+            }
             attemptContext = {
                 ...context,
+                query: attemptQuery,
                 headers: Object.fromEntries(
                     mergeRequestHeaders(
                         attemptHeaders,
@@ -1441,8 +1461,14 @@ export function mapValues(data: any, fn: (item: any) => any) {
 }
 
 /** Parse one completed SSE `data:` payload before generated model conversion. */
-export function parseSseJson(data: string): Record<string, unknown> {
-    return requireSseJsonObject(JSON.parse(data));
+export function parseSseJson(
+    data: string,
+    context?: SseTransformContext,
+): Record<string, unknown> {
+    return captureSseJsonEventId(
+        requireSseJsonObject(JSON.parse(data)),
+        context,
+    );
 }
 
 export function canConsumeForm(consumes: Consume[]): boolean {

@@ -1687,9 +1687,39 @@ describe('generated SSE operation metadata', () => {
         stream.close();
     });
 
+    const validActivityPayload = (eventId: string) =>
+        JSON.stringify({
+            activity_type: 'TRD',
+            at: '2026-01-02T14:43:59Z',
+            currency: 'USD',
+            event_id: eventId,
+            executed_at: '2026-01-02T14:43:59Z',
+            ref_id: 'ref-1',
+            settle_date: '2026-01-05',
+            status: 'executed',
+            details: {
+                asset_id: 'asset-1',
+                cum_qty: '1',
+                execution_type: 'fill',
+                leaves_qty: '0',
+                order_id: 'order-1',
+                order_status: 'filled',
+                side: 'buy',
+                symbol: 'AAPL',
+            },
+        });
+
     it.each([
-        ['updates', 'id: fresh-1\ndata: {}\n\n', 'fresh-1'],
-        ['resets', 'id:\ndata: {}\n\n', null],
+        [
+            'updates',
+            `id: fresh-1\ndata: ${validActivityPayload('evt-fresh-1')}\n\n`,
+            'fresh-1',
+        ],
+        [
+            'resets',
+            `id:\ndata: ${validActivityPayload('evt-reset-1')}\n\n`,
+            null,
+        ],
     ])(
         '%s a custom initial Last-Event-ID before reconnecting',
         async (_behavior, firstBody, expectedReconnectId) => {
@@ -1741,7 +1771,9 @@ describe('generated SSE operation metadata', () => {
                     ]);
                     attempt += 1;
                     return attempt === 1
-                        ? chunkedResponse(['data: {}\n\n'])
+                        ? chunkedResponse([
+                              `data: ${validActivityPayload('evt-cred-1')}\n\n`,
+                          ])
                         : new Response(null, { status: 204 });
                 },
             }),
@@ -2404,6 +2436,543 @@ describe('generated SSE operation metadata', () => {
             stream.close();
         },
     );
+
+    it('extracts JSON event_id cursors when SSE id lines are absent across trading and market-data streams', async () => {
+        const seenTradingIds: Array<string | null> = [];
+        let tradingAttempt = 0;
+        const tradingApi = new trading.EventsApi(
+            new trading.Configuration({
+                fetchApi: async (_url, init) => {
+                    seenTradingIds.push(
+                        new Headers(init?.headers).get('Last-Event-ID'),
+                    );
+                    tradingAttempt += 1;
+                    if (tradingAttempt === 1) {
+                        return chunkedResponse([
+                            `data: ${validActivityPayload('01J00000000000000000000001')}\n\n`,
+                        ]);
+                    }
+                    return new Response(null, { status: 204 });
+                },
+            }),
+        );
+
+        const activityStream = await tradingApi.subscribeToActivitiesSSE(
+            {},
+            { reconnect: { initialDelayMs: 0, maxDelayMs: 0 } },
+        );
+        const activityMessages = await collect(activityStream.messages());
+        expect(activityMessages).toHaveLength(1);
+        expect(activityMessages[0]?.id).toBe('01J00000000000000000000001');
+        expect(activityStream.lastEventId).toBe('01J00000000000000000000001');
+        expect(seenTradingIds).toEqual([null, '01J00000000000000000000001']);
+
+        const caFailures: SseDeserializationError[] = [];
+        const seenCaIds: Array<string | null> = [];
+        let caAttempt = 0;
+        const validCa = {
+            action: 'insert',
+            at: '2026-09-25T12:00:00Z',
+            event_id: '01K00000000000000000000002',
+            event_type: 'cash_dividend_corporateaction_event',
+            region: 'us',
+            ca: {
+                id: 'ca-id-1',
+                process_date: '2026-09-25',
+                cusip: '037833100',
+                ex_date: '2026-09-25',
+                foreign: false,
+                rate: '0.24',
+                special: false,
+                symbol: 'AAPL',
+            },
+        };
+        const caApi = new marketData.CorporateActionsApi(
+            new marketData.Configuration({
+                fetchApi: async (_url, init) => {
+                    seenCaIds.push(
+                        new Headers(init?.headers).get('Last-Event-ID'),
+                    );
+                    caAttempt += 1;
+                    if (caAttempt === 1) {
+                        return chunkedResponse([
+                            'data: {"event_id":"01K00000000000000000000001","event_type":"future_corporateaction_event","ca":{}}\n\n',
+                        ]);
+                    }
+                    if (caAttempt === 2) {
+                        return chunkedResponse([
+                            `data: ${JSON.stringify(validCa)}\n\n`,
+                        ]);
+                    }
+                    return new Response(null, { status: 204 });
+                },
+            }),
+        );
+
+        const caStream = await caApi.subscribeToCorporateActionsEventsSSE(
+            {},
+            {
+                reconnect: { initialDelayMs: 0, maxDelayMs: 0 },
+                onEventFailure: (error) => caFailures.push(error),
+            },
+        );
+        const caMessages = await collect(caStream.messages());
+        expect(caMessages).toHaveLength(1);
+        expect(caMessages[0]?.id).toBe('01K00000000000000000000002');
+        expect(caStream.lastEventId).toBe('01K00000000000000000000002');
+        expect(caFailures.map((error) => error.eventId)).toEqual([
+            '01K00000000000000000000001',
+        ]);
+        expect(seenCaIds).toEqual([
+            null,
+            '01K00000000000000000000001',
+            '01K00000000000000000000002',
+        ]);
+    });
+
+    it('strips since and since_id only on active Last-Event-Id reconnects while preserving initial and pre-event queries', async () => {
+        const tradingRequests: Array<{ url: URL; lastEventId: string | null }> =
+            [];
+        let tradingCall = 0;
+        const tradingApi = new trading.EventsApi(
+            new trading.Configuration({
+                fetchApi: async (url, init) => {
+                    tradingRequests.push({
+                        url: new URL(String(url)),
+                        lastEventId: new Headers(init?.headers).get(
+                            'Last-Event-ID',
+                        ),
+                    });
+                    tradingCall += 1;
+                    if (tradingCall === 1) {
+                        // Drop before first event: lastEventId is still undefined.
+                        return chunkedResponse([]);
+                    }
+                    if (tradingCall === 2) {
+                        return chunkedResponse([
+                            `data: ${validActivityPayload('01J00000000000000000000010')}\n\n`,
+                        ]);
+                    }
+                    return new Response(null, { status: 204 });
+                },
+            }),
+        );
+
+        const since = new Date('2026-01-01T00:00:00.000Z');
+        const tradingStream = await tradingApi.subscribeToActivitiesSSE(
+            { since },
+            { reconnect: { initialDelayMs: 0, maxDelayMs: 0 } },
+        );
+        await expect(collect(tradingStream)).resolves.toHaveLength(1);
+        expect(tradingRequests).toHaveLength(3);
+        expect(tradingRequests[0]?.url.searchParams.get('since')).toBe(
+            since.toISOString(),
+        );
+        expect(tradingRequests[0]?.lastEventId).toBeNull();
+        // Pre-first-event reconnect preserves since because no event_id exists yet.
+        expect(tradingRequests[1]?.url.searchParams.get('since')).toBe(
+            since.toISOString(),
+        );
+        expect(tradingRequests[1]?.lastEventId).toBeNull();
+        // Post-event reconnect strips since and resumes via Last-Event-ID.
+        expect(tradingRequests[2]?.url.searchParams.has('since')).toBe(false);
+        expect(tradingRequests[2]?.lastEventId).toBe(
+            '01J00000000000000000000010',
+        );
+
+        // Initial call with both since and Last-Event-ID does not mask server validation.
+        let initialCombinedUrl: URL | undefined;
+        const combinedApi = new trading.EventsApi(
+            new trading.Configuration({
+                fetchApi: async (url) => {
+                    initialCombinedUrl = new URL(String(url));
+                    return chunkedResponse([]);
+                },
+            }),
+        );
+        const combined = await combinedApi.subscribeToActivitiesSSE(
+            { since },
+            {
+                headers: { 'Last-Event-Id': 'explicit-initial' },
+                reconnect: false,
+            },
+        );
+        expect(initialCombinedUrl?.searchParams.get('since')).toBe(
+            since.toISOString(),
+        );
+        combined.close();
+
+        // Market-data corporate actions strips since_id while retaining region/type filters.
+        const caRequests: Array<{ url: URL; lastEventId: string | null }> = [];
+        let caCall = 0;
+        const validCa = {
+            action: 'insert',
+            at: '2026-09-25T12:00:00Z',
+            event_id: '01K00000000000000000000020',
+            event_type: 'cash_dividend_corporateaction_event',
+            region: 'us',
+            ca: {
+                id: 'ca-id-2',
+                process_date: '2026-09-25',
+                cusip: '037833100',
+                ex_date: '2026-09-25',
+                foreign: false,
+                rate: '0.24',
+                special: false,
+                symbol: 'AAPL',
+            },
+        };
+        const caApi = new marketData.CorporateActionsApi(
+            new marketData.Configuration({
+                fetchApi: async (url, init) => {
+                    caRequests.push({
+                        url: new URL(String(url)),
+                        lastEventId: new Headers(init?.headers).get(
+                            'Last-Event-ID',
+                        ),
+                    });
+                    caCall += 1;
+                    if (caCall === 1) {
+                        return chunkedResponse([
+                            `data: ${JSON.stringify(validCa)}\n\n`,
+                        ]);
+                    }
+                    return new Response(null, { status: 204 });
+                },
+            }),
+        );
+        const caStream = await caApi.subscribeToCorporateActionsEventsSSE(
+            {
+                sinceId: '01K00000000000000000000000',
+                region: 'us',
+                type: ['cash_dividend_corporateaction_event'],
+            },
+            { reconnect: { initialDelayMs: 0, maxDelayMs: 0 } },
+        );
+        await expect(collect(caStream)).resolves.toHaveLength(1);
+        expect(caRequests).toHaveLength(2);
+        expect(caRequests[0]?.url.searchParams.get('since_id')).toBe(
+            '01K00000000000000000000000',
+        );
+        expect(caRequests[1]?.url.searchParams.has('since_id')).toBe(false);
+        expect(caRequests[1]?.url.searchParams.get('region')).toBe('us');
+        expect(caRequests[1]?.url.searchParams.get('type')).toBe(
+            'cash_dividend_corporateaction_event',
+        );
+        expect(caRequests[1]?.lastEventId).toBe('01K00000000000000000000020');
+    });
+
+    it('auto-recovers from slow-consumer drop comments on live streams and bounds inclusive-replay livelocks', async () => {
+        const comments: string[] = [];
+        const reconnects: Array<{ lastEventId?: string; error?: unknown }> = [];
+        const seenIds: Array<string | null> = [];
+        let call = 0;
+        const api = new trading.EventsApi(
+            new trading.Configuration({
+                fetchApi: async (_url, init) => {
+                    seenIds.push(
+                        new Headers(init?.headers).get('Last-Event-ID'),
+                    );
+                    call += 1;
+                    if (call === 1) {
+                        // Post-gap event 01J...99 in the same chunk must NOT be yielded or committed.
+                        return chunkedResponse([
+                            `data: ${validActivityPayload('01J00000000000000000000001')}\n\n` +
+                                ': you are reading too slowly, dropped 10000 messages\n\n' +
+                                `data: ${validActivityPayload('01J00000000000000000000099')}\n\n`,
+                        ]);
+                    }
+                    if (call === 2) {
+                        return chunkedResponse([
+                            `data: ${validActivityPayload('01J00000000000000000000001')}\n\n` +
+                                `data: ${validActivityPayload('01J00000000000000000000002')}\n\n`,
+                        ]);
+                    }
+                    return new Response(null, { status: 204 });
+                },
+            }),
+        );
+
+        const stream = await api.subscribeToActivitiesSSE(
+            {},
+            {
+                reconnect: { initialDelayMs: 0, maxDelayMs: 0 },
+                onComment: (comment) => comments.push(comment),
+                onReconnect: (event) =>
+                    reconnects.push({
+                        lastEventId: event.lastEventId,
+                        error: event.error,
+                    }),
+            },
+        );
+        const events = await collect(stream);
+        expect(events.map((event) => event.eventId)).toEqual([
+            '01J00000000000000000000001',
+            '01J00000000000000000000001',
+            '01J00000000000000000000002',
+        ]);
+        expect(comments).toEqual([
+            'you are reading too slowly, dropped 10000 messages',
+        ]);
+        expect(reconnects[0]?.lastEventId).toBe('01J00000000000000000000001');
+        expect(reconnects[0]?.error).toBeInstanceOf(SseProtocolError);
+        expect(seenIds).toEqual([
+            null,
+            '01J00000000000000000000001',
+            '01J00000000000000000000002',
+        ]);
+
+        // Repeated inclusive replay of the same cursor followed by drop must honor maxAttempts (no livelock).
+        const livelockFetch = vi.fn(async () =>
+            chunkedResponse([
+                `data: ${validActivityPayload('01J00000000000000000000001')}\n\n` +
+                    ': you are reading too slowly, dropped 500 messages\n\n',
+            ]),
+        );
+        const livelockApi = new trading.EventsApi(
+            new trading.Configuration({ fetchApi: livelockFetch }),
+        );
+        const livelockStream = await livelockApi.subscribeToActivitiesSSE(
+            {},
+            {
+                reconnect: {
+                    initialDelayMs: 0,
+                    maxDelayMs: 0,
+                    maxAttempts: 2,
+                },
+            },
+        );
+        await expect(collect(livelockStream)).rejects.toBeInstanceOf(
+            SseProtocolError,
+        );
+        await expect(livelockStream.closed).resolves.toMatchObject({
+            reason: 'error',
+            error: expect.any(SseProtocolError),
+        });
+        expect(livelockFetch).toHaveBeenCalledTimes(3);
+    });
+
+    it('fails closed on slow-consumer drop and internal server error comments on bounded streams, and reconnects on live server error comments', async () => {
+        const boundedDropApi = new trading.EventsApi(
+            new trading.Configuration({
+                fetchApi: async () =>
+                    chunkedResponse([
+                        ': you are reading too slowly, dropped 5 messages\n\n',
+                    ]),
+            }),
+        );
+        const boundedDrop = await boundedDropApi.subscribeToActivitiesSSE({
+            sinceId: '01J00000000000000000000001',
+            untilId: '01J00000000000000000000099',
+        });
+        await expect(collect(boundedDrop)).rejects.toBeInstanceOf(
+            SseProtocolError,
+        );
+        await expect(boundedDrop.closed).resolves.toMatchObject({
+            reason: 'error',
+            error: expect.any(SseProtocolError),
+        });
+
+        const boundedErrorApi = new trading.EventsApi(
+            new trading.Configuration({
+                fetchApi: async () =>
+                    chunkedResponse([': internal server error\n\n']),
+            }),
+        );
+        const boundedError = await boundedErrorApi.subscribeToActivitiesSSE({
+            sinceId: '01J00000000000000000000001',
+            untilId: '01J00000000000000000000099',
+        });
+        await expect(collect(boundedError)).rejects.toBeInstanceOf(
+            SseProtocolError,
+        );
+        await expect(boundedError.closed).resolves.toMatchObject({
+            reason: 'error',
+            error: expect.any(SseProtocolError),
+        });
+
+        // Live reconnectable stream recovers after `: internal server error`.
+        let liveCall = 0;
+        const liveApi = new trading.EventsApi(
+            new trading.Configuration({
+                fetchApi: async () => {
+                    liveCall += 1;
+                    if (liveCall === 1) {
+                        return chunkedResponse([
+                            `data: ${validActivityPayload('01J00000000000000000000001')}\n\n` +
+                                ': internal server error\n\n',
+                        ]);
+                    }
+                    if (liveCall === 2) {
+                        return chunkedResponse([
+                            `data: ${validActivityPayload('01J00000000000000000000002')}\n\n`,
+                        ]);
+                    }
+                    return new Response(null, { status: 204 });
+                },
+            }),
+        );
+        const liveStream = await liveApi.subscribeToActivitiesSSE(
+            {},
+            { reconnect: { initialDelayMs: 0, maxDelayMs: 0 } },
+        );
+        const liveEvents = await collect(liveStream);
+        expect(liveEvents.map((event) => event.eventId)).toEqual([
+            '01J00000000000000000000001',
+            '01J00000000000000000000002',
+        ]);
+        expect(liveCall).toBe(3);
+
+        // If onComment closes the stream, abort wins cleanly over comment error handling.
+        let closingStream!: SseSubscription<trading.ActivityEventV2>;
+        const closingApi = new trading.EventsApi(
+            new trading.Configuration({
+                fetchApi: async () =>
+                    chunkedResponse([': internal server error\n\n']),
+            }),
+        );
+        closingStream = await closingApi.subscribeToActivitiesSSE(
+            {
+                sinceId: '01J00000000000000000000001',
+                untilId: '01J00000000000000000000099',
+            },
+            {
+                onComment: () => closingStream.close(),
+            },
+        );
+        await expect(collect(closingStream)).resolves.toEqual([]);
+        await expect(closingStream.closed).resolves.toEqual({
+            reason: 'aborted',
+        });
+    });
+
+    it('enforces deep SSE model validation on activities and corporate actions while keeping unknown NTA subtypes with system_date forward-compatible', async () => {
+        const tradingFailures: SseDeserializationError[] = [];
+        const forwardCompatibleNta = {
+            activity_type: 'FUTURE_NTA',
+            at: '2026-01-02T14:43:59Z',
+            currency: 'USD',
+            event_id: '01J00000000000000000000050',
+            executed_at: '2026-01-02T14:43:59Z',
+            ref_id: 'ref-future',
+            settle_date: '2026-01-05',
+            status: 'executed',
+            details: {
+                system_date: '2026-01-02',
+            },
+        };
+        const badDetails = {
+            ...forwardCompatibleNta,
+            event_id: '01J00000000000000000000051',
+            details: {},
+        };
+        const badAsset = {
+            ...forwardCompatibleNta,
+            event_id: '01J00000000000000000000052',
+            asset: 'not-an-object',
+        };
+        const badDate = {
+            ...forwardCompatibleNta,
+            event_id: '01J00000000000000000000053',
+            at: 'not-a-timestamp',
+        };
+        const nullDate = {
+            ...forwardCompatibleNta,
+            event_id: '01J00000000000000000000054',
+            settle_date: null,
+        };
+        const tradingApi = new trading.EventsApi(
+            new trading.Configuration({
+                fetchApi: async () =>
+                    chunkedResponse([
+                        'data: {}\n\n' +
+                            `data: ${JSON.stringify(badDetails)}\n\n` +
+                            `data: ${JSON.stringify(badAsset)}\n\n` +
+                            `data: ${JSON.stringify(badDate)}\n\n` +
+                            `data: ${JSON.stringify(nullDate)}\n\n` +
+                            `data: ${JSON.stringify(forwardCompatibleNta)}\n\n`,
+                    ]),
+            }),
+        );
+        const activityStream = await tradingApi.subscribeToActivitiesSSE(
+            { untilId: '01J00000000000000000000050' },
+            { onEventFailure: (error) => tradingFailures.push(error) },
+        );
+        const activities = await collect(activityStream);
+        expect(activities).toHaveLength(1);
+        expect(activities[0]?.eventId).toBe('01J00000000000000000000050');
+        expect(tradingFailures.map((error) => error.eventId)).toEqual([
+            undefined,
+            '01J00000000000000000000051',
+            '01J00000000000000000000052',
+            '01J00000000000000000000053',
+            '01J00000000000000000000054',
+        ]);
+
+        const caFailures: SseDeserializationError[] = [];
+        const baseCa = {
+            action: 'insert',
+            at: '2026-09-25T12:00:00Z',
+            event_id: '01K00000000000000000000060',
+            event_type: 'cash_dividend_corporateaction_event',
+            region: 'us',
+            ca: {
+                id: 'ca-id-1',
+                process_date: '2026-09-25',
+                cusip: '037833100',
+                ex_date: '2026-09-25',
+                foreign: false,
+                rate: '0.24',
+                special: false,
+                symbol: 'AAPL',
+            },
+        };
+        const caEmptyPayload = {
+            ...baseCa,
+            event_id: '01K00000000000000000000061',
+            ca: {},
+        };
+        const caInvalidAction = {
+            ...baseCa,
+            event_id: '01K00000000000000000000062',
+            action: 'bogus_action',
+        };
+        const caInvalidNestedDate = {
+            ...baseCa,
+            event_id: '01K00000000000000000000063',
+            ca: { ...baseCa.ca, ex_date: 'invalid-date' },
+        };
+        const caNonObjectPayload = {
+            ...baseCa,
+            event_id: '01K00000000000000000000064',
+            ca: 'not-an-object',
+        };
+        const caApi = new marketData.CorporateActionsApi(
+            new marketData.Configuration({
+                fetchApi: async () =>
+                    chunkedResponse([
+                        `data: ${JSON.stringify(caEmptyPayload)}\n\n` +
+                            `data: ${JSON.stringify(caInvalidAction)}\n\n` +
+                            `data: ${JSON.stringify(caInvalidNestedDate)}\n\n` +
+                            `data: ${JSON.stringify(caNonObjectPayload)}\n\n` +
+                            `data: ${JSON.stringify(baseCa)}\n\n`,
+                    ]),
+            }),
+        );
+        const caStream = await caApi.subscribeToCorporateActionsEventsSSE(
+            { untilId: '01K00000000000000000000060' },
+            { onEventFailure: (error) => caFailures.push(error) },
+        );
+        const caEvents = await collect(caStream);
+        expect(caEvents).toHaveLength(1);
+        expect(caEvents[0]?.eventId).toBe('01K00000000000000000000060');
+        expect(caFailures.map((error) => error.eventId)).toEqual([
+            '01K00000000000000000000061',
+            '01K00000000000000000000062',
+            '01K00000000000000000000063',
+            '01K00000000000000000000064',
+        ]);
+    });
 });
 
 describe('ergonomic SSE facade', () => {

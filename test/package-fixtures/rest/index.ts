@@ -9,6 +9,7 @@ import {
     type SseDeserializationFailurePolicy,
     type SseOptions,
     type SseSubscription,
+    type SseTransformContext,
     TimeFrame,
     type trading,
 } from "@alpacahq/alpaca-trade-api/rest";
@@ -24,6 +25,7 @@ const oauthOptions: AlpacaClientOptions = { accessToken };
 const client = new Alpaca(options);
 const values: [Auction?, DailyAuctions?] = [];
 const policy: SseDeserializationFailurePolicy = "skip";
+const transformContext: SseTransformContext = { setEventId: () => {} };
 const sseOptions: SseOptions = {
     reconnect: false,
     deserializationFailure: policy,
@@ -47,6 +49,7 @@ const stockV3Bars: Promise<Record<string, marketData.StockV3Bar[]>> =
 
 void client;
 void oauthOptions;
+void transformContext;
 void events;
 void ergonomicEvents;
 void stockV3Bars;

@@ -29,7 +29,14 @@ const document = (op: Record<string, unknown>) => ({
     { url: "https://api.alpaca.markets" },
   ],
   paths: { "/events": { get: op } },
-  components: { schemas: { Event: { type: "object" } } },
+  components: {
+    schemas: {
+      Event: {
+        type: "object",
+        "x-ts-strict-sse-model": true,
+      },
+    },
+  },
 });
 
 describe("SSE generation contract", () => {
@@ -452,6 +459,117 @@ describe("SSE generation contract", () => {
     expect(() => assertSseContracts(document(misplaced))).toThrowError(
       /only valid on query parameters/,
     );
+
+    const misplacedInitialCursor = operation({
+      "x-typescript-fetch-sse": true,
+      parameters: [
+        {
+          name: "since",
+          in: "header",
+          "x-typescript-fetch-sse-initial-cursor": true,
+        },
+      ],
+    });
+    expect(() =>
+      assertSseContracts(document(misplacedInitialCursor)),
+    ).toThrowError(/x-typescript-fetch-sse-initial-cursor.*only valid on query/);
+  });
+
+  it("validates x-typescript-fetch-sse-initial-cursor on query parameters and rejects it on non-SSE ops", () => {
+    const valid = operation({
+      "x-typescript-fetch-sse": true,
+      parameters: [
+        {
+          name: "since",
+          in: "query",
+          schema: { type: "string" },
+          "x-typescript-fetch-sse-initial-cursor": true,
+        },
+      ],
+    });
+    expect(() => assertSseContracts(document(valid))).not.toThrow();
+
+    const nonSse = {
+      ...operation(),
+      responses: { "200": { content: { "application/json": {} } } },
+      parameters: [
+        {
+          name: "since",
+          in: "query",
+          schema: { type: "string" },
+          "x-typescript-fetch-sse-initial-cursor": true,
+        },
+      ],
+    };
+    expect(() => assertSseContracts(document(nonSse))).toThrowError(
+      /SSE parameter extensions require x-typescript-fetch-sse: true/,
+    );
+  });
+
+  it("requires x-ts-strict-sse-model across SSE item, discriminator-mapped, and nested oneOf schemas", () => {
+    const missingTopLevel = document(
+      operation({ "x-typescript-fetch-sse": true }),
+    ) as Record<string, any>;
+    delete missingTopLevel.components.schemas.Event["x-ts-strict-sse-model"];
+    expect(() => assertSseContracts(missingTopLevel)).toThrowError(
+      /missing x-ts-strict-sse-model: true/,
+    );
+
+    const discriminated = document(
+      operation({ "x-typescript-fetch-sse": true }),
+    ) as Record<string, any>;
+    discriminated.components.schemas = {
+      Event: {
+        discriminator: {
+          propertyName: "event_type",
+          mapping: {
+            a: "#/components/schemas/EventA",
+            b: "#/components/schemas/EventB",
+          },
+        },
+        oneOf: [
+          { $ref: "#/components/schemas/EventA" },
+          { $ref: "#/components/schemas/EventB" },
+        ],
+      },
+      EventA: { type: "object", "x-ts-strict-sse-model": true },
+      EventB: { type: "object" },
+    };
+    expect(() => assertSseContracts(discriminated)).toThrowError(
+      /Event\[b\].*missing x-ts-strict-sse-model: true/,
+    );
+    discriminated.components.schemas.EventB["x-ts-strict-sse-model"] = true;
+    expect(() => assertSseContracts(discriminated)).not.toThrow();
+
+    const nestedOneOf = document(
+      operation({ "x-typescript-fetch-sse": true }),
+    ) as Record<string, any>;
+    nestedOneOf.components.schemas = {
+      Event: {
+        type: "object",
+        "x-ts-strict-sse-model": true,
+        allOf: [
+          {
+            type: "object",
+            properties: {
+              details: {
+                "x-ts-strict-sse-model": true,
+                oneOf: [{ $ref: "#/components/schemas/NestedUnion" }],
+              },
+            },
+          },
+        ],
+      },
+      NestedUnion: {
+        oneOf: [{ $ref: "#/components/schemas/Leaf" }],
+      },
+      Leaf: { type: "object" },
+    };
+    expect(() => assertSseContracts(nestedOneOf)).toThrowError(
+      /missing x-ts-strict-sse-model: true/,
+    );
+    nestedOneOf.components.schemas.NestedUnion["x-ts-strict-sse-model"] = true;
+    expect(() => assertSseContracts(nestedOneOf)).not.toThrow();
   });
 
   it("rejects unsafe server URL components", () => {

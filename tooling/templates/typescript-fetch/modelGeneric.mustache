@@ -1,5 +1,18 @@
 import { mapValues } from '../runtime{{importFileExtension}}';
 {{#hasImports}}
+{{#vendorExtensions.x-ts-strict-sse-model}}
+{{#tsImports}}
+import type { {{{classname}}} } from './{{filename}}{{importFileExtension}}';
+import {
+    instanceOf{{classname}},
+    {{classname}}FromJSON,
+    {{classname}}FromJSONTyped,
+    {{classname}}ToJSON,
+    {{classname}}ToJSONTyped,
+} from './{{filename}}{{importFileExtension}}';
+{{/tsImports}}
+{{/vendorExtensions.x-ts-strict-sse-model}}
+{{^vendorExtensions.x-ts-strict-sse-model}}
 {{#tsImports}}
 import type { {{{classname}}} } from './{{filename}}{{importFileExtension}}';
 import {
@@ -9,6 +22,7 @@ import {
     {{classname}}ToJSONTyped,
 } from './{{filename}}{{importFileExtension}}';
 {{/tsImports}}
+{{/vendorExtensions.x-ts-strict-sse-model}}
 
 {{/hasImports}}
 {{#discriminator}}
@@ -47,6 +61,25 @@ function isValid{{classname}}(value: Record<string, unknown>): boolean {
 }
 
 {{/vendorExtensions.x-ts-travel-rule-info}}
+{{#vendorExtensions.x-ts-strict-sse-model}}
+function isPlainObject(value: unknown): value is Record<string, any> {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function containsInvalidDate(value: unknown): boolean {
+    if (value instanceof Date) {
+        return Number.isNaN(value.getTime());
+    }
+    if (Array.isArray(value)) {
+        return value.some(containsInvalidDate);
+    }
+    if (value !== null && typeof value === 'object') {
+        return Object.values(value).some(containsInvalidDate);
+    }
+    return false;
+}
+
+{{/vendorExtensions.x-ts-strict-sse-model}}
 /**
  * Check if a given object implements the {{classname}} interface.
  */
@@ -55,12 +88,69 @@ export function instanceOf{{classname}}(value: object): value is {{classname}} {
     return isValid{{classname}}(value as Record<string, unknown>);
     {{/vendorExtensions.x-ts-travel-rule-info}}
     {{^vendorExtensions.x-ts-travel-rule-info}}
+    {{#vendorExtensions.x-ts-strict-sse-model}}
+    if (!isPlainObject(value)) return false;
+    {{#vars}}
+    {{#required}}
+    if (!('{{name}}' in value) || value['{{name}}'] === undefined) return false;
+    {{#isDateType}}
+    if (!(value['{{name}}'] instanceof Date) || Number.isNaN(value['{{name}}'].getTime())) return false;
+    {{/isDateType}}
+    {{#isDateTimeType}}
+    if (!(value['{{name}}'] instanceof Date) || Number.isNaN(value['{{name}}'].getTime())) return false;
+    {{/isDateTimeType}}
+    {{^isDateType}}
+    {{^isDateTimeType}}
+    {{#isString}}
+    {{^isEnumRef}}
+    if (typeof value['{{name}}'] !== 'string') return false;
+    {{/isEnumRef}}
+    {{/isString}}
+    {{^isPrimitiveType}}
+    {{^isArray}}
+    {{^isMap}}
+    {{^isFreeFormObject}}
+    {{#isEnumRef}}
+    if (!instanceOf{{datatype}}(value['{{name}}'])) return false;
+    {{/isEnumRef}}
+    {{^isEnumRef}}
+    if (!isPlainObject(value['{{name}}']) || !instanceOf{{datatype}}(value['{{name}}'])) return false;
+    {{/isEnumRef}}
+    {{/isFreeFormObject}}
+    {{/isMap}}
+    {{/isArray}}
+    {{/isPrimitiveType}}
+    {{/isDateTimeType}}
+    {{/isDateType}}
+    {{/required}}
+    {{^required}}
+    {{^isPrimitiveType}}
+    {{^isArray}}
+    {{^isMap}}
+    {{^isFreeFormObject}}
+    {{#isEnumRef}}
+    if (value['{{name}}'] !== undefined && !instanceOf{{datatype}}(value['{{name}}'])) return false;
+    {{/isEnumRef}}
+    {{^isEnumRef}}
+    if (value['{{name}}'] !== undefined && (!isPlainObject(value['{{name}}']) || !instanceOf{{datatype}}(value['{{name}}']))) return false;
+    {{/isEnumRef}}
+    {{/isFreeFormObject}}
+    {{/isMap}}
+    {{/isArray}}
+    {{/isPrimitiveType}}
+    {{/required}}
+    {{/vars}}
+    if (containsInvalidDate(value)) return false;
+    return true;
+    {{/vendorExtensions.x-ts-strict-sse-model}}
+    {{^vendorExtensions.x-ts-strict-sse-model}}
     {{#vars}}
     {{#required}}
     if (!('{{name}}' in value) || value['{{name}}'] === undefined) return false;
     {{/required}}
     {{/vars}}
     return true;
+    {{/vendorExtensions.x-ts-strict-sse-model}}
     {{/vendorExtensions.x-ts-travel-rule-info}}
 }
 
@@ -82,6 +172,88 @@ export function {{classname}}FromJSONTyped(json: any, ignoreDiscriminator: boole
 {{/discriminator.mappedModels}}
     }
 {{/discriminator}}
+    {{#vendorExtensions.x-ts-strict-sse-model}}
+    if (!isPlainObject(json)) {
+        throw new TypeError('Invalid {{classname}} payload');
+    }
+    const result = {
+{{#vendorExtensions.x-ts-passthrough}}
+        ...json,
+{{/vendorExtensions.x-ts-passthrough}}
+        {{#parent}}...{{{.}}}FromJSONTyped(json, true),{{/parent}}
+        {{#additionalPropertiesType}}
+            ...json,
+        {{/additionalPropertiesType}}
+        {{#vars}}
+        {{#isPrimitiveType}}
+        {{#isArray}}
+        {{#uniqueItems}}
+        '{{name}}': {{^required}}json['{{baseName}}'] == null ? undefined : {{/required}}{{#required}}{{#isNullable}}json['{{baseName}}'] == null ? null : {{/isNullable}}{{/required}}new Set({{#required}}{{^isNullable}}json['{{baseName}}'] == null ? [] : {{/isNullable}}{{/required}}json['{{baseName}}']),
+        {{/uniqueItems}}
+        {{^uniqueItems}}
+        '{{name}}': {{^required}}json['{{baseName}}'] == null ? undefined : {{/required}}{{#required}}{{#isNullable}}json['{{baseName}}'] == null ? null : {{/isNullable}}{{^isNullable}}json['{{baseName}}'] == null ? [] : {{/isNullable}}{{/required}}json['{{baseName}}'],
+        {{/uniqueItems}}
+        {{/isArray}}
+        {{^isArray}}
+        {{#isDateType}}
+        '{{name}}': {{^required}}json['{{baseName}}'] == null ? undefined : {{/required}}({{#required}}{{#isNullable}}json['{{baseName}}'] == null ? null : {{/isNullable}}{{/required}}typeof json['{{baseName}}'] === 'string' ? new Date(json['{{baseName}}']) : new Date(NaN)),
+        {{/isDateType}}
+        {{#isDateTimeType}}
+        '{{name}}': {{^required}}json['{{baseName}}'] == null ? undefined : {{/required}}({{#required}}{{#isNullable}}json['{{baseName}}'] == null ? null : {{/isNullable}}{{/required}}typeof json['{{baseName}}'] === 'string' ? new Date(json['{{baseName}}']) : new Date(NaN)),
+        {{/isDateTimeType}}
+        {{^isDateType}}
+        {{^isDateTimeType}}
+        {{#vendorExtensions.x-ts-preserve-explicit-null}}
+        '{{name}}': json['{{baseName}}'] === undefined ? undefined : json['{{baseName}}'],
+        {{/vendorExtensions.x-ts-preserve-explicit-null}}
+        {{^vendorExtensions.x-ts-preserve-explicit-null}}
+        {{#vendorExtensions.x-ts-map-array-model}}
+        '{{name}}': {{^required}}json['{{baseName}}'] == null ? undefined : {{/required}}{{#required}}json['{{baseName}}'] == null ? {} : {{/required}}mapValues(json['{{baseName}}'], (items) => (items as Array<any>).map({{vendorExtensions.x-ts-map-array-model}}FromJSON)),
+        {{/vendorExtensions.x-ts-map-array-model}}
+        {{^vendorExtensions.x-ts-map-array-model}}
+        '{{name}}': {{^required}}json['{{baseName}}'] == null ? undefined : {{/required}}{{#required}}{{^isNullable}}{{#isMap}}json['{{baseName}}'] == null ? {} : {{/isMap}}{{^isMap}}{{#isFreeFormObject}}json['{{baseName}}'] == null ? {} : {{/isFreeFormObject}}{{/isMap}}{{/isNullable}}{{/required}}json['{{baseName}}'],
+        {{/vendorExtensions.x-ts-map-array-model}}
+        {{/vendorExtensions.x-ts-preserve-explicit-null}}
+        {{/isDateTimeType}}
+        {{/isDateType}}
+        {{/isArray}}
+        {{/isPrimitiveType}}
+        {{^isPrimitiveType}}
+        {{#isArray}}
+        {{#uniqueItems}}
+        '{{name}}': {{^required}}json['{{baseName}}'] == null ? undefined : {{/required}}({{#required}}{{#isNullable}}json['{{baseName}}'] == null ? null : {{/isNullable}}{{/required}}new Set({{#required}}{{^isNullable}}json['{{baseName}}'] == null ? [] : {{/isNullable}}{{/required}}(json['{{baseName}}'] as Array<any>).map({{#items}}{{datatype}}{{/items}}FromJSON))),
+        {{/uniqueItems}}
+        {{^uniqueItems}}
+        '{{name}}': {{^required}}json['{{baseName}}'] == null ? undefined : {{/required}}({{#required}}{{#isNullable}}json['{{baseName}}'] == null ? null : {{/isNullable}}{{^isNullable}}json['{{baseName}}'] == null ? [] : {{/isNullable}}{{/required}}(json['{{baseName}}'] as Array<any>).map({{#items}}{{datatype}}{{/items}}FromJSON)),
+        {{/uniqueItems}}
+        {{/isArray}}
+        {{#isMap}}
+        '{{name}}': {{^required}}json['{{baseName}}'] == null ? undefined : {{/required}}({{#required}}{{#isNullable}}json['{{baseName}}'] == null ? null : {{/isNullable}}{{^isNullable}}json['{{baseName}}'] == null ? {} : {{/isNullable}}{{/required}}mapValues(json['{{baseName}}'], {{#items}}{{datatype}}{{/items}}FromJSON)),
+        {{/isMap}}
+        {{^isArray}}
+        {{^isMap}}
+        {{^isFreeFormObject}}
+        {{#isEnumRef}}
+        '{{name}}': {{^required}}json['{{baseName}}'] == null ? undefined : {{/required}}{{datatype}}FromJSON(json['{{baseName}}']),
+        {{/isEnumRef}}
+        {{^isEnumRef}}
+        '{{name}}': {{^required}}json['{{baseName}}'] == null ? undefined : {{/required}}(isPlainObject(json['{{baseName}}']) ? {{datatype}}FromJSON(json['{{baseName}}']) : (json['{{baseName}}'] as any)),
+        {{/isEnumRef}}
+        {{/isFreeFormObject}}
+        {{#isFreeFormObject}}
+        '{{name}}': {{^required}}json['{{baseName}}'] == null ? undefined : {{/required}}{{#required}}{{^isNullable}}json['{{baseName}}'] == null ? {} : {{/isNullable}}{{/required}}json['{{baseName}}'],
+        {{/isFreeFormObject}}
+        {{/isMap}}
+        {{/isArray}}
+        {{/isPrimitiveType}}
+        {{/vars}}
+    };
+    if (!ignoreDiscriminator && !instanceOf{{classname}}(result)) {
+        throw new TypeError('Invalid {{classname}} payload');
+    }
+    return result;
+    {{/vendorExtensions.x-ts-strict-sse-model}}
+    {{^vendorExtensions.x-ts-strict-sse-model}}
     return {
 {{#vendorExtensions.x-ts-passthrough}}
         ...json,
@@ -149,6 +321,7 @@ export function {{classname}}FromJSONTyped(json: any, ignoreDiscriminator: boole
         {{/isPrimitiveType}}
         {{/vars}}
     };
+    {{/vendorExtensions.x-ts-strict-sse-model}}
     {{/hasVars}}
     {{^hasVars}}
     return json;

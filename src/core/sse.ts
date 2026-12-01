@@ -135,6 +135,12 @@ export interface SseOperationMetadata {
     initialLastEventId?: string;
     /** Configured default header, below operation and per-call precedence. */
     configuredLastEventId?: string;
+    /**
+     * Wire query parameter names (for example `since`, `since_id`) that define
+     * an initial stream cursor and must be stripped on reconnects when
+     * `Last-Event-ID` resumes an unbounded stream.
+     */
+    initialCursorQueryParams?: readonly string[];
 }
 
 export interface SseConnection {
@@ -145,9 +151,19 @@ export interface SseConnection {
 export type SseConnector = (
     lastEventId: string | undefined,
     signal: AbortSignal,
+    isReconnect?: boolean,
 ) => Promise<SseConnection>;
 
-export type SseDataTransformer<T> = (data: string) => T;
+/** Per-message context passed to {@link SseDataTransformer} for single-parse cursor extraction. */
+export interface SseTransformContext {
+    /** Record a payload-derived event id (used when the SSE frame omits an `id:` line). */
+    setEventId(id: string): void;
+}
+
+export type SseDataTransformer<T> = (
+    data: string,
+    context?: SseTransformContext,
+) => T;
 
 /**
  * Ensure a parsed SSE `data:` JSON payload is a plain object before passing it
@@ -159,6 +175,27 @@ export function requireSseJsonObject(parsed: unknown): Record<string, unknown> {
         throw new TypeError("SSE event data must be a JSON object");
     }
     return parsed as Record<string, unknown>;
+}
+
+/**
+ * Capture a non-empty, NUL-free `event_id` string from a parsed SSE JSON
+ * payload into {@link SseTransformContext} before generated model conversion
+ * runs, enabling single-parse cursor tracking for servers that omit SSE `id:`
+ * lines.
+ */
+export function captureSseJsonEventId(
+    record: Record<string, unknown>,
+    context?: SseTransformContext,
+): Record<string, unknown> {
+    const eventId = record.event_id;
+    if (
+        typeof eventId === "string" &&
+        eventId.length > 0 &&
+        !eventId.includes("\0")
+    ) {
+        context?.setEventId(eventId);
+    }
+    return record;
 }
 
 const DEFAULT_MAX_LINE_BYTES = 1024 * 1024;
@@ -188,6 +225,21 @@ function initialLastEventId(
 
 export class SseProtocolError extends Error {
     override name = "SseProtocolError";
+}
+
+class SseServerCommentRetryError extends Error {
+    override name = "SseServerCommentRetryError";
+}
+
+const SLOW_CONSUMER_DROP_COMMENT_RE =
+    /^you are reading too slowly,\s*dropped (\d+) messages$/i;
+const INTERNAL_SERVER_ERROR_COMMENT_RE = /^internal server error$/i;
+
+function toTerminalSseError(error: unknown): unknown {
+    if (error instanceof SseServerCommentRetryError) {
+        return new SseProtocolError(error.message);
+    }
+    return error;
 }
 
 /**
@@ -222,7 +274,8 @@ interface ParsedSseMessage {
 
 type ParserOutput =
     | { kind: "message"; message: ParsedSseMessage }
-    | { kind: "comment"; comment: string };
+    | { kind: "comment"; comment: string }
+    | { kind: "id"; id: string | undefined };
 
 /**
  * Incremental WHATWG event-stream parser.
@@ -335,7 +388,9 @@ class EventStreamParser {
             this.hasExplicitId = false;
             if (!this.hasData) {
                 this.eventType = "";
-                return [];
+                return hasExplicitId
+                    ? [{ kind: "id", id: this._lastEventId }]
+                    : [];
             }
             const message: ParsedSseMessage = {
                 data: this.data.endsWith("\n")
@@ -721,18 +776,26 @@ export class SseSubscription<T> implements AsyncIterable<T> {
         this.initialConnection = undefined;
         let reconnectAttempt = 0;
         let reconnectStartedAt: number | undefined;
+        let resumeCursorId: string | undefined;
         let terminalError: unknown;
         let failed = false;
         try {
             while (connection) {
                 if (connection.response.status === 204) return;
-                let receivedEvent = false;
+                let receivedProgress = false;
                 let failure: unknown;
                 try {
                     for await (const message of this.readConnection(connection)) {
-                        receivedEvent = true;
-                        reconnectAttempt = 0;
-                        reconnectStartedAt = undefined;
+                        const madeProgress =
+                            resumeCursorId === undefined ||
+                            message.id === undefined ||
+                            message.id !== resumeCursorId;
+                        if (madeProgress) {
+                            receivedProgress = true;
+                            reconnectAttempt = 0;
+                            reconnectStartedAt = undefined;
+                            resumeCursorId = undefined;
+                        }
                         yield message;
                     }
                     if (this.controller.signal.aborted) return;
@@ -750,25 +813,25 @@ export class SseSubscription<T> implements AsyncIterable<T> {
 
                 const reconnect = reconnectConfig(this.options, this.metadata);
                 if (!reconnect) {
-                    if (failure) throw failure;
+                    if (failure) throw toTerminalSseError(failure);
                     return;
                 }
 
-                if (!receivedEvent) reconnectAttempt += 1;
+                if (!receivedProgress) reconnectAttempt += 1;
                 else reconnectAttempt = 1;
                 reconnectStartedAt ??= Date.now();
                 if (
                     reconnect.maxAttempts !== undefined &&
                     reconnectAttempt > reconnect.maxAttempts
                 ) {
-                    if (failure) throw failure;
+                    if (failure) throw toTerminalSseError(failure);
                     return;
                 }
                 if (
                     reconnect.maxElapsedMs !== undefined &&
                     Date.now() - reconnectStartedAt >= reconnect.maxElapsedMs
                 ) {
-                    if (failure) throw failure;
+                    if (failure) throw toTerminalSseError(failure);
                     return;
                 }
 
@@ -786,20 +849,24 @@ export class SseSubscription<T> implements AsyncIterable<T> {
                         reconnect.maxElapsedMs -
                             (Date.now() - reconnectStartedAt)
                 ) {
-                    if (failure) throw failure;
+                    if (failure) throw toTerminalSseError(failure);
                     return;
                 }
                 callback(this.options.onReconnect, {
                     attempt: reconnectAttempt,
                     delayMs,
                     lastEventId: this._lastEventId,
-                    error: failure,
+                    error: toTerminalSseError(failure),
                 });
                 await cancellableSleep(delayMs, this.controller.signal);
 
+                resumeCursorId =
+                    this._lastEventId !== undefined && this._lastEventId !== ""
+                        ? this._lastEventId
+                        : undefined;
                 while (true) {
                     try {
-                        connection = await this.connect();
+                        connection = await this.connect(true);
                         this.setConnection(connection);
                         break;
                     } catch (error) {
@@ -937,22 +1004,54 @@ export class SseSubscription<T> implements AsyncIterable<T> {
         const terminate = this.options.deserializationFailure === "terminate";
         const maxConsecutiveEventFailures =
             this.options.maxConsecutiveEventFailures;
+        const reconnect = reconnectConfig(this.options, this.metadata);
         for (const output of outputs) {
             if (this.controller.signal.aborted) return;
             if (output.kind === "comment") {
                 callback(this.options.onComment, output.comment);
                 if (this.controller.signal.aborted) return;
+                if (SLOW_CONSUMER_DROP_COMMENT_RE.test(output.comment)) {
+                    const message = `SSE server reported dropped messages: ${output.comment}`;
+                    if (reconnect && !this.metadata.bounded) {
+                        throw new SseServerCommentRetryError(message);
+                    }
+                    throw new SseProtocolError(message);
+                }
+                if (INTERNAL_SERVER_ERROR_COMMENT_RE.test(output.comment)) {
+                    const message = `SSE stream closed by server error comment: ${output.comment}`;
+                    if (reconnect && !this.metadata.bounded) {
+                        throw new SseServerCommentRetryError(message);
+                    }
+                    throw new SseProtocolError(message);
+                }
                 continue;
             }
+            if (output.kind === "id") {
+                this._lastEventId = output.id;
+                continue;
+            }
+            let extractedEventId: string | undefined;
+            const context: SseTransformContext = {
+                setEventId(id: string) {
+                    if (
+                        typeof id === "string" &&
+                        id.length > 0 &&
+                        !id.includes("\0")
+                    ) {
+                        extractedEventId = id;
+                    }
+                },
+            };
             let data: T;
             try {
-                data = this.transformer(output.message.data);
+                data = this.transformer(output.message.data, context);
             } catch (error) {
+                const effectiveFailureId = output.message.hasExplicitId
+                    ? output.message.id
+                    : extractedEventId;
                 const deserializationError = new SseDeserializationError(
                     "Failed to deserialize SSE event data",
-                    output.message.hasExplicitId
-                        ? output.message.id
-                        : undefined,
+                    effectiveFailureId,
                     output.message.event,
                     error,
                 );
@@ -968,22 +1067,28 @@ export class SseSubscription<T> implements AsyncIterable<T> {
                 ) {
                     throw deserializationError;
                 }
-                this._lastEventId = output.message.id;
+                if (output.message.hasExplicitId) {
+                    this._lastEventId = output.message.id;
+                } else if (extractedEventId !== undefined) {
+                    this._lastEventId = extractedEventId;
+                }
                 this._serverRetryMs = output.message.retry;
                 continue;
             }
+            const effectiveId = output.message.hasExplicitId
+                ? output.message.id
+                : extractedEventId ?? this._lastEventId;
             this.consecutiveEventFailures = 0;
-            this._lastEventId = output.message.id;
+            this._lastEventId = effectiveId;
             this._serverRetryMs = output.message.retry;
             yield {
                 data,
                 event: output.message.event,
-                id: output.message.id,
+                id: effectiveId,
                 retry: output.message.retry,
             };
         }
         if (this.controller.signal.aborted) return;
-        this._lastEventId = parser.lastEventId;
         this._serverRetryMs = parser.retryMs;
     }
 
@@ -1015,7 +1120,7 @@ export class SseSubscription<T> implements AsyncIterable<T> {
         });
     }
 
-    private async connect(): Promise<SseConnection> {
+    private async connect(isReconnect = false): Promise<SseConnection> {
         const connectionController = new AbortController();
         this.activeConnectionController = connectionController;
         const onAbort = (): void =>
@@ -1037,6 +1142,7 @@ export class SseSubscription<T> implements AsyncIterable<T> {
                 this.connector(
                     this._lastEventId,
                     connectionController.signal,
+                    isReconnect,
                 ),
                 connectionController.signal,
             );
