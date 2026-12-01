@@ -22,12 +22,19 @@ import type {
     SseOptions,
 } from "./sse";
 
-export {
+import {
+    requireSseJsonObject,
     SSEApiResponse,
     SseDeserializationError,
     SseProtocolError,
     SseSubscription,
 } from "./sse";
+export {
+    SSEApiResponse,
+    SseDeserializationError,
+    SseProtocolError,
+    SseSubscription,
+};
 export type {
     SseConnection,
     SseConnectionInfo,
@@ -1433,8 +1440,8 @@ export function mapValues(data: any, fn: (item: any) => any) {
 }
 
 /** Parse one completed SSE `data:` payload before generated model conversion. */
-export function parseSseJson(data: string): unknown {
-    return JSON.parse(data);
+export function parseSseJson(data: string): Record<string, unknown> {
+    return requireSseJsonObject(JSON.parse(data));
 }
 
 export function canConsumeForm(consumes: Consume[]): boolean {

@@ -226,6 +226,45 @@ describe('typed SSE subscription', () => {
         await expect(stream.closed).resolves.toEqual({ reason: 'eof' });
     });
 
+    it('swallows rejected promises returned by async onEventFailure hooks without awaiting them', async () => {
+        const unhandled: unknown[] = [];
+        const onUnhandled = (reason: unknown) => {
+            unhandled.push(reason);
+        };
+        process.on('unhandledRejection', onUnhandled);
+        try {
+            let releaseAsyncWrite!: () => void;
+            const asyncGate = new Promise<void>((resolve) => {
+                releaseAsyncWrite = resolve;
+            });
+            const raw = await SSEApiResponse.open(
+                async () => ({
+                    response: chunkedResponse([
+                        'id: poison\ndata: not-json\n\nid: good\ndata: {"ok":true}\n\n',
+                    ]),
+                    url: 'https://stream.example.test/events',
+                }),
+                (data) => JSON.parse(data) as { ok: boolean },
+                {
+                    reconnect: false,
+                    onEventFailure: async () => {
+                        await asyncGate;
+                        throw new Error('async persistence failed');
+                    },
+                },
+            );
+            const stream = await raw.value();
+
+            await expect(collect(stream)).resolves.toEqual([{ ok: true }]);
+            expect(stream.lastEventId).toBe('good');
+            releaseAsyncWrite();
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            expect(unhandled).toEqual([]);
+        } finally {
+            process.off('unhandledRejection', onUnhandled);
+        }
+    });
+
     it('stops immediately without advancing lastEventId when onEventFailure closes the subscription', async () => {
         let stream!: SseSubscription<{ n: number }>;
         const onEventFailure = vi.fn(() => {
@@ -2046,6 +2085,121 @@ describe('generated SSE operation metadata', () => {
         expect(failures[0]?.cause).toBeInstanceOf(TypeError);
         expect(failures[1]?.cause).toBeInstanceOf(TypeError);
         await expect(stream.closed).resolves.toEqual({ reason: 'eof' });
+    });
+
+    it('rejects null, array, and scalar JSON SSE payloads across trading and market-data streams instead of yielding null or partial models', async () => {
+        const tradingFailures: SseDeserializationError[] = [];
+        const validActivity = {
+            activity_type: 'TRD',
+            at: '2026-01-02T14:43:59Z',
+            currency: 'USD',
+            event_id: 'evt-valid',
+            executed_at: '2026-01-02T14:43:59Z',
+            ref_id: 'ref-1',
+            settle_date: '2026-01-05',
+            status: 'executed',
+            details: {
+                asset_id: 'asset-1',
+                cum_qty: '1',
+                execution_type: 'fill',
+                leaves_qty: '0',
+                order_id: 'order-1',
+                order_status: 'filled',
+                side: 'buy',
+                symbol: 'AAPL',
+            },
+        };
+        const tradingApi = new trading.EventsApi(
+            new trading.Configuration({
+                fetchApi: async () =>
+                    chunkedResponse([
+                        'id: evt-null\ndata: null\n\n' +
+                            'id: evt-array\ndata: []\n\n' +
+                            'id: evt-string\ndata: "ping"\n\n' +
+                            'id: evt-number\ndata: 123\n\n' +
+                            `id: evt-valid\ndata: ${JSON.stringify(validActivity)}\n\n`,
+                    ]),
+            }),
+        );
+
+        const activityStream = await tradingApi.subscribeToActivitiesSSE(
+            { untilId: 'evt-valid' },
+            {
+                onEventFailure: (error) => tradingFailures.push(error),
+            },
+        );
+        const activities = await collect(activityStream);
+        expect(activities).toHaveLength(1);
+        expect(activities[0]?.eventId).toBe('evt-valid');
+        expect(activityStream.lastEventId).toBe('evt-valid');
+        expect(tradingFailures.map((error) => error.eventId)).toEqual([
+            'evt-null',
+            'evt-array',
+            'evt-string',
+            'evt-number',
+        ]);
+        for (const failure of tradingFailures) {
+            expect(failure.cause).toBeInstanceOf(TypeError);
+        }
+
+        const marketDataFailures: SseDeserializationError[] = [];
+        const validCorporateAction = {
+            action: 'insert',
+            at: '2026-09-25T12:00:00Z',
+            event_id: '01K00000000000000000000010',
+            event_type: 'cash_dividend_corporateaction_event',
+            region: 'us',
+            ca: {
+                id: 'ca-id-1',
+                process_date: '2026-09-25',
+                cusip: '037833100',
+                ex_date: '2026-09-25',
+                foreign: false,
+                rate: '0.24',
+                special: false,
+                symbol: 'AAPL',
+            },
+        };
+        const corporateActionsApi = new marketData.CorporateActionsApi(
+            new marketData.Configuration({
+                fetchApi: async () =>
+                    chunkedResponse([
+                        'id: ca-null\ndata: null\n\n' +
+                            'id: ca-array\ndata: [1,2]\n\n' +
+                            `id: 01K00000000000000000000010\ndata: ${JSON.stringify(validCorporateAction)}\n\n`,
+                    ]),
+            }),
+        );
+
+        const caStream =
+            await corporateActionsApi.subscribeToCorporateActionsEventsSSE(
+                { untilId: '01K00000000000000000000010' },
+                {
+                    onEventFailure: (error) => marketDataFailures.push(error),
+                },
+            );
+        const actions = await collect(caStream);
+        expect(actions).toHaveLength(1);
+        expect(actions[0]?.eventId).toBe('01K00000000000000000000010');
+        expect(marketDataFailures.map((error) => error.eventId)).toEqual([
+            'ca-null',
+            'ca-array',
+        ]);
+        for (const failure of marketDataFailures) {
+            expect(failure.cause).toBeInstanceOf(TypeError);
+        }
+
+        const terminateStream =
+            await corporateActionsApi.subscribeToCorporateActionsEventsSSE(
+                { untilId: '01K00000000000000000000010' },
+                {
+                    deserializationFailure: 'terminate',
+                },
+            );
+        await expect(collect(terminateStream)).rejects.toBeInstanceOf(
+            SseDeserializationError,
+        );
+        expect(terminateStream.lastEventId).toBeUndefined();
     });
 
     it.each([

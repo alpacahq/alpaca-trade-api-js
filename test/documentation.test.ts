@@ -466,6 +466,7 @@ describe('canonical documentation', () => {
         expect(connect).toBeGreaterThan(subscribe);
         expect(streaming).toMatch(/curated.*Streaming API Reference/is);
         expect(streaming).toContain('onEventFailure');
+        expect(streaming).toContain('`onEventFailure` is synchronous and is not awaited');
         expect(streaming).toContain('deserializationFailure: "terminate"');
         expect(streaming).toContain('most recently delivered or skipped message');
         for (const file of [

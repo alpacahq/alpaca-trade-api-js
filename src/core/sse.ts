@@ -102,10 +102,13 @@ export interface SseOptions extends RequestInit {
     onComment?: (comment: string) => void;
     onReconnect?: (event: SseReconnectEvent) => void;
     /**
-     * Non-terminal hook invoked when an event fails deserialization under
-     * `deserializationFailure: "skip"` (the default). Thrown exceptions are
-     * swallowed so observability cannot break the stream; call `close()` to
-     * stop the subscription from inside the hook.
+     * Synchronous non-terminal hook invoked when an event fails
+     * deserialization under `deserializationFailure: "skip"` (the default).
+     * Returned promises are not awaited before `lastEventId` advances; thrown
+     * exceptions and rejected promises are swallowed so observability cannot
+     * break the stream. Call `close()` synchronously inside the hook (or pass
+     * `deserializationFailure: "terminate"`) to stop before `lastEventId`
+     * advances.
      */
     onEventFailure?: (error: SseDeserializationError) => void;
 }
@@ -131,6 +134,18 @@ export type SseConnector = (
 ) => Promise<SseConnection>;
 
 export type SseDataTransformer<T> = (data: string) => T;
+
+/**
+ * Ensure a parsed SSE `data:` JSON payload is a plain object before passing it
+ * to generated `*FromJSON` converters, which otherwise return `null` or partial
+ * records for non-object JSON tokens without throwing.
+ */
+export function requireSseJsonObject(parsed: unknown): Record<string, unknown> {
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+        throw new TypeError("SSE event data must be a JSON object");
+    }
+    return parsed as Record<string, unknown>;
+}
 
 const DEFAULT_MAX_LINE_BYTES = 1024 * 1024;
 const DEFAULT_MAX_EVENT_BYTES = 1024 * 1024;
@@ -361,10 +376,24 @@ class EventStreamParser {
     }
 }
 
+function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
+    return (
+        value !== null &&
+        (typeof value === "object" || typeof value === "function") &&
+        "then" in value &&
+        typeof value.then === "function"
+    );
+}
+
 function callback<T>(handler: ((value: T) => void) | undefined, value: T): void {
     if (!handler) return;
     try {
-        handler(value);
+        const result: unknown = handler(value);
+        if (isPromiseLike(result)) {
+            result.then(undefined, () => {
+                // Observability must never break transport.
+            });
+        }
     } catch {
         // Observability must never break transport.
     }
@@ -570,9 +599,10 @@ export class SseSubscription<T> implements AsyncIterable<T> {
      * Parser lookahead never advances this past queued messages, and under
      * `deserializationFailure: "terminate"` a failed message does not advance
      * it. Under the default `"skip"` policy, a failed event's ID is committed
-     * after `onEventFailure` runs (unless the callback aborts the
-     * subscription). A completed data-less `id:` block is committed after all
-     * earlier messages from the same input batch have been processed.
+     * synchronously when `onEventFailure` returns (unless the callback
+     * synchronously aborts the subscription). A completed data-less `id:`
+     * block is committed after all earlier messages from the same input batch
+     * have been processed.
      */
     get lastEventId(): string | undefined {
         return this._lastEventId;
