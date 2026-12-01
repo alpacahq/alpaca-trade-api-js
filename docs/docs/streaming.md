@@ -41,7 +41,11 @@ environment selection, and return the same single-consumer
 const controller = new AbortController();
 const activities = await alpaca.trading.subscribeActivities(
   {},
-  { signal: controller.signal },
+  {
+    signal: controller.signal,
+    onEventFailure: (err) =>
+      console.error("skipped SSE event:", err.eventId, err.cause),
+  },
 );
 
 try {
@@ -68,45 +72,18 @@ Account-activity SSE is not the Trading WebSocket `trade_updates` channel.
 Continue using `alpaca.trading.stream()` for real-time order status updates and
 workflows such as `submitAndWait`.
 
-Marked live subscriptions reconnect automatically until cancelled. Reconnects
-carry the latest event id in `Last-Event-ID` and honor the server's `retry:`
-field and HTTP `Retry-After`. Replay may be inclusive, so consumers that need
-exactly-once effects must deduplicate by event id. Pass `reconnect: false`, or a
-policy such as `{ maxAttempts: 5, maxElapsedMs: 60_000 }`, to bound retries.
-`subscription.lastEventId` is safe to persist after handling an event: it tracks
-the most recently delivered message rather than later messages already buffered
-in the same network chunk. A completed data-less `id:` block is applied only
-after all earlier buffered messages have been delivered.
-Queries with `until` or `untilId` are finite and end cleanly without reconnecting.
-Opening is bounded to two retries by default so the initial `await` cannot retry
-forever; set `maxInitialAttempts` explicitly (or `Infinity`) to change that
-limit. Once opened, live reconnects remain unlimited unless bounded by policy.
+Marked live subscriptions reconnect automatically until cancelled. Reconnects carry the latest event id in `Last-Event-ID` and honor the server's `retry:` field and HTTP `Retry-After`. Replay may be inclusive, so consumers that need exactly-once effects must deduplicate by event id. Pass `reconnect: false`, or a policy such as `{ maxAttempts: 5, maxElapsedMs: 60_000 }`, to bound retries. `subscription.lastEventId` is safe to persist after handling an event: it tracks the most recently delivered or skipped message rather than later messages already buffered in the same network chunk. A completed data-less `id:` block is applied only after all earlier buffered messages have been processed. Queries with `until` or `untilId` are finite and end cleanly without reconnecting. Opening is bounded to two retries by default so the initial `await` cannot retry forever; set `maxInitialAttempts` explicitly (or `Infinity`) to change that limit. Once opened, live reconnects remain unlimited unless bounded by policy.
 
 For a successful 200/204 SSE connection, the ordinary SDK `timeoutMs` ends after
 the response headers are validated; it never terminates a healthy body after 30
 seconds. For a non-2xx response, that same deadline remains active while the SDK
 reads the bounded error body used to construct a typed `ApiError`.
 `connectTimeoutMs` overrides the deadline per subscription, and `0` disables it.
-Other options include opt-in `idleTimeoutMs` / `maxDurationMs`, `basePath` /
-`serverIndex`, resource limits, and `onOpen`, `onComment`, and `onReconnect`
-diagnostics. Use `subscription.messages()` when you need the raw SSE envelope
-(`data`, `event`, `id`, and `retry`) rather than only typed data. Breaking
-iteration, `close()`, `abort()`, or aborting the caller signal releases
-the reader, drops any undelivered buffered events, and prevents further
-reconnects. A subscription has one consumer; if
-you open one but never begin iteration, call `close()` explicitly.
+Other options include opt-in `idleTimeoutMs` / `maxDurationMs`, `basePath` / `serverIndex`, resource limits, `deserializationFailure`, and `onOpen`, `onComment`, `onReconnect`, and `onEventFailure` diagnostics. Use `subscription.messages()` when you need the raw SSE envelope (`data`, `event`, `id`, and `retry`) rather than only typed data. Breaking iteration, `close()`, `abort()`, or aborting the caller signal releases the reader, drops any undelivered buffered events, and prevents further reconnects. A subscription has one consumer; if you open one but never begin iteration, call `close()` explicitly.
 
-`subscription.closed` distinguishes `{ reason: "eof" }`,
-`{ reason: "aborted" }`, and `{ reason: "error", error }`. Iteration still
-rejects with the terminal parser, deserialization, HTTP, or transport error.
-Malformed discriminated payloads and event types unknown to the installed SDK
-fail closed as `SseDeserializationError` instead of leaking wire-shaped JSON
-under an incompatible TypeScript type.
+`subscription.closed` distinguishes `{ reason: "eof" }`, `{ reason: "aborted" }`, and `{ reason: "error", error }`. Iteration rejects with terminal parser, HTTP, or transport errors. By default (`deserializationFailure: "skip"`), a malformed payload or an unknown discriminated event type is reported as an `SseDeserializationError` to `onEventFailure`, skipped instead of leaking wire-shaped JSON under an incompatible TypeScript type, and checkpointed in `subscription.lastEventId` after `onEventFailure` runs so the healthy connection continues with subsequent events. Applications that need strict gap-free event accounting should alert or persist the failure in `onEventFailure`, or pass `deserializationFailure: "terminate"` to fail closed and reject iteration with `SseDeserializationError` without advancing `lastEventId`.
 
-SSE uses middleware `pre` and `onError` hooks. It intentionally skips `post`
-hooks because those hooks receive a cloned response, and cloning a long-lived
-body can buffer or stall the stream. Use `onOpen` for response status/header
-observability and `onComment` / `onReconnect` for stream diagnostics.
+SSE uses middleware `pre` and `onError` hooks. It intentionally skips `post` hooks because those hooks receive a cloned response, and cloning a long-lived body can buffer or stall the stream. Use `onOpen` for response status/header observability and `onComment` / `onReconnect` / `onEventFailure` for stream diagnostics.
 
 ### Available SSE subscriptions
 

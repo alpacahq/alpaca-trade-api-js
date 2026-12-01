@@ -188,7 +188,11 @@ facade:
 const controller = new AbortController();
 const actions = await alpaca.marketData.subscribeCorporateActions(
   { region: "us" },
-  { signal: controller.signal },
+  {
+    signal: controller.signal,
+    onEventFailure: (err) =>
+      console.error("skipped SSE event:", err.eventId, err.cause),
+  },
 );
 
 for await (const event of actions) {

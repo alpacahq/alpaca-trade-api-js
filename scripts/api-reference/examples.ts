@@ -140,7 +140,7 @@ const trading: ApiReferenceExamples = {
     "trading.events.subscribeToActivitiesSSE": {
         description: "Typed async stream of account activities; reconnects with Last-Event-ID until closed.",
         example: [
-            'const events = await alpaca.trading.events.subscribeToActivitiesSSE({ sinceId: "20240101000000000::..." });',
+            'const events = await alpaca.trading.events.subscribeToActivitiesSSE({ sinceId: "20240101000000000::..." }, { onEventFailure: (err) => console.error("skipped SSE event:", err.eventId, err.cause) });',
             "try {",
             "  for await (const event of events) console.log(event.activityType, event.details);",
             "} finally {",
@@ -433,7 +433,7 @@ const marketData: ApiReferenceExamples = {
     "marketData.corporateActions.subscribeToCorporateActionsEventsSSE": {
         description: "Typed async stream of corporate-action mutations; close it or abort its signal when done.",
         example: [
-            'const events = await alpaca.marketData.corporateActions.subscribeToCorporateActionsEventsSSE({ region: "us" });',
+            'const events = await alpaca.marketData.corporateActions.subscribeToCorporateActionsEventsSSE({ region: "us" }, { onEventFailure: (err) => console.error("skipped SSE event:", err.eventId, err.cause) });',
             "try {",
             "  for await (const event of events) console.log(event.action, event.ca);",
             "} finally {",
@@ -576,8 +576,12 @@ const ergonomic: ApiReferenceExamples = {
         description: "Open a typed, resumable account-activity SSE subscription through the ergonomic facade.",
         example: [
             "const controller = new AbortController();",
-            'const activities = await alpaca.trading.subscribeActivities({}, { signal: controller.signal });',
-            "for await (const activity of activities) console.log(activity.activityType, activity.details);",
+            'const activities = await alpaca.trading.subscribeActivities({}, { signal: controller.signal, onEventFailure: (err) => console.error("skipped SSE event:", err.eventId, err.cause) });',
+            "try {",
+            "  for await (const activity of activities) console.log(activity.activityType, activity.details);",
+            "} finally {",
+            "  activities.close();",
+            "}",
         ].join("\n"),
     },
     "trading.iterateOptionsContracts": {
@@ -612,8 +616,12 @@ const ergonomic: ApiReferenceExamples = {
         description: "Open a typed, resumable corporate-action SSE subscription through the ergonomic facade.",
         example: [
             "const controller = new AbortController();",
-            'const actions = await alpaca.marketData.subscribeCorporateActions({ region: "us" }, { signal: controller.signal });',
-            "for await (const event of actions) console.log(event.action, event.ca);",
+            'const actions = await alpaca.marketData.subscribeCorporateActions({ region: "us" }, { signal: controller.signal, onEventFailure: (err) => console.error("skipped SSE event:", err.eventId, err.cause) });',
+            "try {",
+            "  for await (const event of actions) console.log(event.action, event.ca);",
+            "} finally {",
+            "  actions.close();",
+            "}",
         ].join("\n"),
     },
     "marketData.getStockBars": {

@@ -5,6 +5,8 @@ import {
     type Auction,
     type DailyAuctions,
     marketData,
+    type SseDeserializationError,
+    type SseDeserializationFailurePolicy,
     type SseOptions,
     type SseSubscription,
     TimeFrame,
@@ -21,7 +23,15 @@ const options: AlpacaClientOptions = {
 const oauthOptions: AlpacaClientOptions = { accessToken };
 const client = new Alpaca(options);
 const values: [Auction?, DailyAuctions?] = [];
-const sseOptions: SseOptions = { reconnect: false };
+const policy: SseDeserializationFailurePolicy = "skip";
+const sseOptions: SseOptions = {
+    reconnect: false,
+    deserializationFailure: policy,
+    onEventFailure: (error: SseDeserializationError) => {
+        const cause: unknown = error.cause;
+        void cause;
+    },
+};
 const events: Promise<SseSubscription<trading.ActivityEventV2>> =
     client.trading.events.subscribeToActivitiesSSE({}, sseOptions);
 const ergonomicEvents: Promise<SseSubscription<trading.ActivityEventV2>> =

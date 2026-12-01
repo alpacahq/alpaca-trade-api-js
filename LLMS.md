@@ -211,24 +211,18 @@ the short facade helpers:
 ```ts
 const events = await alpaca.trading.subscribeActivities(
   {},
-  { signal: controller.signal },
+  {
+    signal: controller.signal,
+    onEventFailure: (err) =>
+      console.error("skipped SSE event:", err.eventId, err.cause),
+  },
 );
 for await (const event of events) {
   console.log(event.activityType, event.details);
 }
 ```
 
-`subscribeActivities` and `subscribeCorporateActions` return single-consumer
-`SseSubscription<T>` async iterables. Live queries reconnect by default with
-`Last-Event-ID`; initial opening defaults to two retries while reconnects after
-opening remain unlimited. Pass `reconnect: false` or reconnect limits to
-override. Bounded `until` / `untilId` queries end without reconnecting. Replay
-may include the last event again, so deduplicate side effects by event id. Break
-iteration or call `close()` / `abort()` to release the connection; also close a
-subscription that was opened but never iterated. Use `.messages()` for the SSE
-envelope, `.closed` to distinguish EOF/abort/error, and callbacks such as
-`onComment` / `onReconnect` for diagnostics. SSE middleware runs `pre` and
-`onError`, but intentionally skips response-cloning `post` hooks.
+`subscribeActivities` and `subscribeCorporateActions` return single-consumer `SseSubscription<T>` async iterables. Live queries reconnect by default with `Last-Event-ID`; initial opening defaults to two retries while reconnects after opening remain unlimited. Pass `reconnect: false` or reconnect limits to override. Bounded `until` / `untilId` queries end without reconnecting. Replay may include the last event again, so deduplicate side effects by event id. By default (`deserializationFailure: "skip"`), malformed or unknown-variant events are reported as `SseDeserializationError` through `onEventFailure`, skipped, and checkpointed in `lastEventId` so the healthy connection continues; pass `deserializationFailure: "terminate"` to fail closed instead. Break iteration or call `close()` / `abort()` to release the connection; also close a subscription that was opened but never iterated. Use `.messages()` for the SSE envelope, `.closed` to distinguish EOF/abort/error, and callbacks such as `onComment` / `onReconnect` / `onEventFailure` for diagnostics. SSE middleware runs `pre` and `onError`, but intentionally skips response-cloning `post` hooks.
 
 The raw generated
 `trading.events.subscribeToActivitiesSSE` and

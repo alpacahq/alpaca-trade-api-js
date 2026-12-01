@@ -33,6 +33,7 @@ export type {
     SseConnectionInfo,
     SseClosedInfo,
     SseCloseReason,
+    SseDeserializationFailurePolicy,
     SseMessage,
     SseOperationMetadata,
     SseOptions,
@@ -315,9 +316,11 @@ const SSE_ONLY_OPTION_KEYS = [
     "maxLineBytes",
     "maxEventBytes",
     "maxErrorBodyBytes",
+    "deserializationFailure",
     "onOpen",
     "onComment",
     "onReconnect",
+    "onEventFailure",
 ] as const;
 
 function sseRequestInit(options: SseOptions): RequestInit {

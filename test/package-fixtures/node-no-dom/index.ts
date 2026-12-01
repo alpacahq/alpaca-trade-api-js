@@ -1,5 +1,8 @@
 import type {
     AlpacaClientOptions,
+    SseDeserializationError,
+    SseDeserializationFailurePolicy,
+    SseOptions,
     trading,
 } from "@alpacahq/alpaca-trade-api";
 
@@ -11,6 +14,15 @@ const configuration: trading.ConfigurationParameters = {
     credentials: "same-origin",
     redirect: "manual",
 };
+const policy: SseDeserializationFailurePolicy = "terminate";
+const sseOptions: SseOptions = {
+    deserializationFailure: policy,
+    onEventFailure: (error: SseDeserializationError) => {
+        const cause: unknown = error.cause;
+        void cause;
+    },
+};
 
 void options;
 void configuration;
+void sseOptions;

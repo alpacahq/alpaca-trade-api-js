@@ -52,7 +52,11 @@ activities:
 const controller = new AbortController();
 const activities = await paper.trading.subscribeActivities(
   { since: new Date("2026-01-01") },
-  { signal: controller.signal },
+  {
+    signal: controller.signal,
+    onEventFailure: (err) =>
+      console.error("skipped SSE event:", err.eventId, err.cause),
+  },
 );
 
 for await (const activity of activities) {

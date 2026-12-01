@@ -55,6 +55,7 @@ async function main(): Promise<void> {
         reconnect: false,
         connectTimeoutMs: 10_000,
         maxDurationMs: 30_000,
+        deserializationFailure: "terminate",
     } as const;
 
     await assertFirstEvent(

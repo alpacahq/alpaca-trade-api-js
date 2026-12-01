@@ -101,12 +101,170 @@ describe('typed SSE subscription', () => {
         await expect(collect(await raw.value())).resolves.toEqual(['cr-only']);
     });
 
-    it('turns JSON/model conversion failures into terminal typed errors', async () => {
-        const response = chunkedResponse(['data: not-json\n\n']);
-        const raw = await SSEApiResponse.open(
-            async () => ({ response, url: 'https://stream.example.test/events' }),
+    it('applies skip and terminate deserialization policies during trailing EOF flush', async () => {
+        const failures: SseDeserializationError[] = [];
+        const skipped = await SSEApiResponse.open(
+            async () => ({
+                response: chunkedResponse(['id: tail-bad\rdata: not-json\r\r']),
+                url: 'https://stream.example.test/events',
+            }),
             (data) => JSON.parse(data),
-            { reconnect: { initialDelayMs: 0, maxAttempts: 1 } },
+            {
+                reconnect: false,
+                onEventFailure: (error) => failures.push(error),
+            },
+        );
+        const skippedStream = await skipped.value();
+
+        await expect(collect(skippedStream)).resolves.toEqual([]);
+        await expect(skippedStream.closed).resolves.toEqual({ reason: 'eof' });
+        expect(skippedStream.lastEventId).toBe('tail-bad');
+        expect(failures.map((error) => error.eventId)).toEqual(['tail-bad']);
+
+        const terminated = await SSEApiResponse.open(
+            async () => ({
+                response: chunkedResponse(['id: tail-bad\rdata: not-json\r\r']),
+                url: 'https://stream.example.test/events',
+            }),
+            (data) => JSON.parse(data),
+            {
+                reconnect: false,
+                deserializationFailure: 'terminate',
+            },
+        );
+        const terminatedStream = await terminated.value();
+
+        await expect(collect(terminatedStream)).rejects.toBeInstanceOf(
+            SseDeserializationError,
+        );
+        expect(terminatedStream.lastEventId).toBeUndefined();
+    });
+
+    it('skips malformed events by default, reports via onEventFailure, commits the skipped id, and continues without reconnecting', async () => {
+        const failures: SseDeserializationError[] = [];
+        const cursorsDuringFailure: Array<string | undefined> = [];
+        let stream!: SseSubscription<{ n: number }>;
+        const connector = vi.fn(async () => ({
+            response: chunkedResponse([
+                'id: evt-1\ndata: {"n":1}\n\n' +
+                    'id: poison\nevent: malformed\ndata: not-json\n\n' +
+                    'id: evt-2\ndata: {"n":2}\n\n',
+            ]),
+            url: 'https://stream.example.test/events',
+        }));
+        const raw = await SSEApiResponse.open(
+            connector,
+            (data) => JSON.parse(data) as { n: number },
+            {
+                reconnect: { initialDelayMs: 0, maxAttempts: 1 },
+                onEventFailure: (error) => {
+                    cursorsDuringFailure.push(stream.lastEventId);
+                    failures.push(error);
+                },
+            },
+            { reconnect: true, bounded: true },
+        );
+        stream = await raw.value();
+
+        await expect(collect(stream)).resolves.toEqual([{ n: 1 }, { n: 2 }]);
+        await expect(stream.closed).resolves.toEqual({ reason: 'eof' });
+        expect(connector).toHaveBeenCalledOnce();
+        expect(stream.lastEventId).toBe('evt-2');
+        expect(cursorsDuringFailure).toEqual(['evt-1']);
+        expect(failures).toHaveLength(1);
+        expect(failures[0]).toBeInstanceOf(SseDeserializationError);
+        expect(failures[0]?.eventId).toBe('poison');
+        expect(failures[0]?.event).toBe('malformed');
+        expect(failures[0]?.cause).toBeInstanceOf(SyntaxError);
+        const withoutCause = new SseDeserializationError('msg', 'id', 'ev');
+        expect(
+            Object.getOwnPropertyDescriptor(withoutCause, 'cause'),
+        ).toBeUndefined();
+        const rootCause = new SyntaxError('bad json');
+        const withCause = new SseDeserializationError(
+            'msg',
+            'id',
+            'ev',
+            rootCause,
+        );
+        expect(
+            Object.getOwnPropertyDescriptor(withCause, 'cause')?.value,
+        ).toBe(rootCause);
+    });
+
+    it('isolates synchronous exceptions thrown by onEventFailure and commits the skipped id', async () => {
+        const seenEvents: string[] = [];
+        const raw = await SSEApiResponse.open(
+            async () => ({
+                response: chunkedResponse([
+                    'id: poison\ndata: not-json\n\nid: good\ndata: {"ok":true}\n\n',
+                ]),
+                url: 'https://stream.example.test/events',
+            }),
+            (data) => JSON.parse(data) as { ok: boolean },
+            {
+                reconnect: false,
+                onEventFailure: (error) => {
+                    seenEvents.push(error.eventId ?? 'none');
+                    throw new Error('observability hook failed');
+                },
+            },
+        );
+        const stream = await raw.value();
+        const iterator = stream.messages()[Symbol.asyncIterator]();
+
+        await expect(iterator.next()).resolves.toMatchObject({
+            value: { data: { ok: true }, id: 'good' },
+            done: false,
+        });
+        expect(seenEvents).toEqual(['poison']);
+        expect(stream.lastEventId).toBe('good');
+        await expect(iterator.next()).resolves.toEqual({
+            value: undefined,
+            done: true,
+        });
+        await expect(stream.closed).resolves.toEqual({ reason: 'eof' });
+    });
+
+    it('stops immediately without advancing lastEventId when onEventFailure closes the subscription', async () => {
+        let stream!: SseSubscription<{ n: number }>;
+        const onEventFailure = vi.fn(() => {
+            stream.close();
+        });
+        const raw = await SSEApiResponse.open(
+            async () => ({
+                response: chunkedResponse([
+                    'id: evt-1\ndata: {"n":1}\n\n' +
+                        'id: poison\ndata: not-json\n\n' +
+                        'id: evt-2\ndata: {"n":2}\n\n',
+                ]),
+                url: 'https://stream.example.test/events',
+            }),
+            (data) => JSON.parse(data) as { n: number },
+            { reconnect: false, onEventFailure },
+        );
+        stream = await raw.value();
+
+        await expect(collect(stream)).resolves.toEqual([{ n: 1 }]);
+        await expect(stream.closed).resolves.toEqual({ reason: 'aborted' });
+        expect(onEventFailure).toHaveBeenCalledOnce();
+        expect(stream.lastEventId).toBe('evt-1');
+    });
+
+    it('turns JSON/model conversion failures into terminal typed errors when deserializationFailure is terminate', async () => {
+        const onEventFailure = vi.fn();
+        const connector = vi.fn(async () => ({
+            response: chunkedResponse(['id: poison\ndata: not-json\n\n']),
+            url: 'https://stream.example.test/events',
+        }));
+        const raw = await SSEApiResponse.open(
+            connector,
+            (data) => JSON.parse(data),
+            {
+                deserializationFailure: 'terminate',
+                onEventFailure,
+                reconnect: { initialDelayMs: 0, maxAttempts: 1 },
+            },
             { reconnect: true },
         );
         const stream = await raw.value();
@@ -118,6 +276,28 @@ describe('typed SSE subscription', () => {
             reason: 'error',
             error: expect.any(SseDeserializationError),
         });
+        expect(onEventFailure).not.toHaveBeenCalled();
+        expect(connector).toHaveBeenCalledOnce();
+        expect(stream.lastEventId).toBeUndefined();
+    });
+
+    it('rejects invalid runtime deserializationFailure values before invoking the connector', async () => {
+        const connector = vi.fn(async () => ({
+            response: chunkedResponse([]),
+            url: 'https://stream.example.test/events',
+        }));
+
+        await expect(
+            SSEApiResponse.open(
+                connector,
+                (data) => data,
+                {
+                    deserializationFailure:
+                        'invalid' as trading.SseDeserializationFailurePolicy,
+                },
+            ),
+        ).rejects.toThrow(RangeError);
+        expect(connector).not.toHaveBeenCalled();
     });
 
     it('enforces event resource limits before transformation', async () => {
@@ -250,7 +430,8 @@ describe('typed SSE subscription', () => {
         await iterator.return?.();
     });
 
-    it('does not checkpoint an event that fails deserialization', async () => {
+    it('does not checkpoint an event that fails deserialization when deserializationFailure is terminate', async () => {
+        const onEventFailure = vi.fn();
         const raw = await SSEApiResponse.open(
             async () => ({
                 response: chunkedResponse([
@@ -259,7 +440,11 @@ describe('typed SSE subscription', () => {
                 url: 'https://stream.example.test/events',
             }),
             (data) => JSON.parse(data) as { n: number },
-            { reconnect: false },
+            {
+                reconnect: false,
+                deserializationFailure: 'terminate',
+                onEventFailure,
+            },
         );
         const stream = await raw.value();
         const iterator = stream.messages()[Symbol.asyncIterator]();
@@ -272,6 +457,96 @@ describe('typed SSE subscription', () => {
             SseDeserializationError,
         );
         expect(stream.lastEventId).toBe('evt-1');
+        expect(onEventFailure).not.toHaveBeenCalled();
+    });
+
+    it('reconnects with the skipped event id after a drop and bounds repeated poison-only reconnects', async () => {
+        const seenIds: Array<string | undefined> = [];
+        const failedIds: Array<string | undefined> = [];
+        let call = 0;
+        const raw = await SSEApiResponse.open(
+            async (lastEventId) => {
+                seenIds.push(lastEventId);
+                call += 1;
+                return {
+                    response: chunkedResponse([
+                        call === 1
+                            ? 'id: poison-1\ndata: not-json\n\n'
+                            : 'id: evt-2\ndata: {"n":2}\n\n',
+                    ]),
+                    url: 'https://stream.example.test/events',
+                };
+            },
+            (data) => JSON.parse(data) as { n: number },
+            {
+                reconnect: { initialDelayMs: 0, maxDelayMs: 0, maxAttempts: 2 },
+                onEventFailure: (error) => failedIds.push(error.eventId),
+            },
+            { reconnect: true },
+        );
+        const stream = await raw.value();
+        const iterator = stream[Symbol.asyncIterator]();
+
+        await expect(iterator.next()).resolves.toEqual({
+            value: { n: 2 },
+            done: false,
+        });
+        await iterator.return?.();
+
+        expect(seenIds).toEqual([undefined, 'poison-1']);
+        expect(failedIds).toEqual(['poison-1']);
+    });
+
+    it('enforces maxAttempts and maxElapsedMs when reconnected streams only replay undecodable events', async () => {
+        const onEventFailure = vi.fn();
+        const connector = vi.fn(async () => ({
+            response: chunkedResponse(['id: poison\ndata: not-json\n\n']),
+            url: 'https://stream.example.test/events',
+        }));
+
+        const boundedByAttempts = await SSEApiResponse.open(
+            connector,
+            (data) => JSON.parse(data),
+            {
+                reconnect: { initialDelayMs: 0, maxDelayMs: 0, maxAttempts: 2 },
+                onEventFailure,
+            },
+            { reconnect: true },
+        );
+
+        await expect(collect(await boundedByAttempts.value())).resolves.toEqual(
+            [],
+        );
+        expect(connector).toHaveBeenCalledTimes(3);
+        expect(onEventFailure).toHaveBeenCalledTimes(3);
+
+        vi.useFakeTimers();
+        try {
+            const elapsedFailures: SseDeserializationError[] = [];
+            const elapsedConnector = vi.fn(async () => ({
+                response: chunkedResponse([
+                    'retry: 20\nid: poison\ndata: not-json\n\n',
+                ]),
+                url: 'https://stream.example.test/events',
+            }));
+            const boundedByElapsed = await SSEApiResponse.open(
+                elapsedConnector,
+                (data) => JSON.parse(data),
+                {
+                    reconnect: { maxElapsedMs: 35 },
+                    onEventFailure: (error) => elapsedFailures.push(error),
+                },
+                { reconnect: true },
+            );
+
+            const collected = collect(await boundedByElapsed.value());
+            await vi.advanceTimersByTimeAsync(20);
+            await expect(collected).resolves.toEqual([]);
+            expect(elapsedConnector).toHaveBeenCalledTimes(2);
+            expect(elapsedFailures).toHaveLength(2);
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it('commits a data-less event id only after earlier batched messages drain', async () => {
@@ -1694,6 +1969,83 @@ describe('generated SSE operation metadata', () => {
                 }),
             }),
         ]);
+    });
+
+    it('strips SSE-only deserialization options from fetch RequestInit', async () => {
+        let seenInit: Record<string, unknown> | undefined;
+        const api = new trading.EventsApi(
+            new trading.Configuration({
+                fetchApi: async (_url, init) => {
+                    seenInit = init as Record<string, unknown>;
+                    return chunkedResponse([]);
+                },
+            }),
+        );
+
+        const stream = await api.subscribeToActivitiesSSE(
+            {},
+            {
+                deserializationFailure: 'skip',
+                onEventFailure: () => {},
+                reconnect: false,
+            },
+        );
+
+        expect(seenInit).toBeDefined();
+        expect('deserializationFailure' in seenInit!).toBe(false);
+        expect('onEventFailure' in seenInit!).toBe(false);
+        stream.close();
+    });
+
+    it('skips unknown or incomplete corporate-action discriminators and delivers following valid events on the same connection', async () => {
+        const failures: SseDeserializationError[] = [];
+        const validEvent = {
+            action: 'insert',
+            at: '2026-09-25T12:00:00Z',
+            event_id: '01K00000000000000000000003',
+            event_type: 'cash_dividend_corporateaction_event',
+            region: 'us',
+            ca: {
+                id: 'ca-id-1',
+                process_date: '2026-09-25',
+                cusip: '037833100',
+                ex_date: '2026-09-25',
+                foreign: false,
+                rate: '0.24',
+                special: false,
+                symbol: 'AAPL',
+            },
+        };
+        const fetchApi = vi.fn(async () =>
+            chunkedResponse([
+                'id: 01K00000000000000000000001\ndata: {"event_type":"future_corporateaction_event","ca":{}}\n\n' +
+                    'id: 01K00000000000000000000002\ndata: {"event_type":"cash_dividend_corporateaction_event"}\n\n' +
+                    `id: 01K00000000000000000000003\ndata: ${JSON.stringify(validEvent)}\n\n`,
+            ]),
+        );
+        const api = new marketData.CorporateActionsApi(
+            new marketData.Configuration({ fetchApi }),
+        );
+
+        const stream = await api.subscribeToCorporateActionsEventsSSE(
+            { untilId: '01K00000000000000000000003' },
+            {
+                onEventFailure: (error) => failures.push(error),
+            },
+        );
+
+        const events = await collect(stream);
+        expect(fetchApi).toHaveBeenCalledOnce();
+        expect(events).toHaveLength(1);
+        expect(events[0]?.eventType).toBe('cash_dividend_corporateaction_event');
+        expect(stream.lastEventId).toBe('01K00000000000000000000003');
+        expect(failures.map((error) => error.eventId)).toEqual([
+            '01K00000000000000000000001',
+            '01K00000000000000000000002',
+        ]);
+        expect(failures[0]?.cause).toBeInstanceOf(TypeError);
+        expect(failures[1]?.cause).toBeInstanceOf(TypeError);
+        await expect(stream.closed).resolves.toEqual({ reason: 'eof' });
     });
 
     it.each([

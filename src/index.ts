@@ -78,6 +78,7 @@ export {
 export type {
     SseMessage,
     SseOptions,
+    SseDeserializationFailurePolicy,
     SseReconnectOptions,
     SseReconnectEvent,
     SseConnectionInfo,

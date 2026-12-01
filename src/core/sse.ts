@@ -22,9 +22,14 @@ export interface SseConnectionInfo {
 
 export type SseCloseReason = "eof" | "aborted" | "error";
 
+export type SseDeserializationFailurePolicy = "skip" | "terminate";
+
 export interface SseClosedInfo {
     reason: SseCloseReason;
-    /** Terminal parser, deserialization, HTTP, or transport error. */
+    /**
+     * Terminal parser, HTTP, or transport error, or a deserialization error
+     * when `deserializationFailure` is `"terminate"`.
+     */
     error?: unknown;
 }
 
@@ -83,9 +88,26 @@ export interface SseOptions extends RequestInit {
     maxEventBytes?: number;
     /** Maximum non-2xx response body retained for typed errors. Default: 64 KiB. */
     maxErrorBodyBytes?: number;
+    /**
+     * How to handle an event whose JSON or model conversion fails.
+     *
+     * - `"skip"` (default): report the {@link SseDeserializationError} through
+     *   {@link onEventFailure}, advance `lastEventId` past the skipped event,
+     *   and keep the stream open for subsequent events.
+     * - `"terminate"`: fail the subscription immediately with
+     *   {@link SseDeserializationError} without advancing `lastEventId`.
+     */
+    deserializationFailure?: SseDeserializationFailurePolicy;
     onOpen?: (connection: SseConnectionInfo) => void;
     onComment?: (comment: string) => void;
     onReconnect?: (event: SseReconnectEvent) => void;
+    /**
+     * Non-terminal hook invoked when an event fails deserialization under
+     * `deserializationFailure: "skip"` (the default). Thrown exceptions are
+     * swallowed so observability cannot break the stream; call `close()` to
+     * stop the subscription from inside the hook.
+     */
+    onEventFailure?: (error: SseDeserializationError) => void;
 }
 
 export interface SseOperationMetadata {
@@ -139,8 +161,14 @@ export class SseProtocolError extends Error {
     override name = "SseProtocolError";
 }
 
+/**
+ * Error raised when a complete SSE message cannot be parsed or converted to its
+ * target model. Exposes the event metadata and underlying `cause`, without
+ * embedding raw wire payloads.
+ */
 export class SseDeserializationError extends Error {
     override name = "SseDeserializationError";
+    declare cause?: unknown;
 
     constructor(
         message: string,
@@ -150,7 +178,7 @@ export class SseDeserializationError extends Error {
     ) {
         super(message);
         if (cause !== undefined) {
-            (this as Error & { cause?: unknown }).cause = cause;
+            this.cause = cause;
         }
     }
 }
@@ -505,6 +533,15 @@ export class SseSubscription<T> implements AsyncIterable<T> {
                 "SSE methods no longer accept an InitOverrideFunction; pass SseOptions or RequestInit fields instead",
             );
         }
+        if (
+            options.deserializationFailure !== undefined &&
+            options.deserializationFailure !== "skip" &&
+            options.deserializationFailure !== "terminate"
+        ) {
+            throw new RangeError(
+                `Invalid SSE deserializationFailure policy: ${String(options.deserializationFailure)}`,
+            );
+        }
         const subscription = new SseSubscription(
             connector,
             transformer,
@@ -527,11 +564,15 @@ export class SseSubscription<T> implements AsyncIterable<T> {
     }
 
     /**
-     * Effective event ID through the most recently delivered message.
+     * Effective event ID through the most recently delivered or skipped
+     * message.
      *
-     * Parser lookahead never advances this past queued or failed messages.
-     * A completed data-less `id:` block is committed after all earlier
-     * messages from the same input batch have been delivered.
+     * Parser lookahead never advances this past queued messages, and under
+     * `deserializationFailure: "terminate"` a failed message does not advance
+     * it. Under the default `"skip"` policy, a failed event's ID is committed
+     * after `onEventFailure` runs (unless the callback aborts the
+     * subscription). A completed data-less `id:` block is committed after all
+     * earlier messages from the same input batch have been processed.
      */
     get lastEventId(): string | undefined {
         return this._lastEventId;
@@ -798,97 +839,17 @@ export class SseSubscription<T> implements AsyncIterable<T> {
                 const outputs = parser.feed(
                     decoder.decode(result.value, { stream: true }),
                 );
-                for (const output of outputs) {
-                    if (this.controller.signal.aborted) return;
-                    if (output.kind === "comment") {
-                        callback(this.options.onComment, output.comment);
-                        continue;
-                    }
-                    let data: T;
-                    try {
-                        data = this.transformer(output.message.data);
-                    } catch (error) {
-                        throw new SseDeserializationError(
-                            "Failed to deserialize SSE event data",
-                            output.message.id,
-                            output.message.event,
-                            error,
-                        );
-                    }
-                    this._lastEventId = output.message.id;
-                    this._serverRetryMs = output.message.retry;
-                    yield {
-                        data,
-                        event: output.message.event,
-                        id: output.message.id,
-                        retry: output.message.retry,
-                    };
-                }
-                this._lastEventId = parser.lastEventId;
-                this._serverRetryMs = parser.retryMs;
+                yield* this.processParserOutputs(outputs, parser);
+                if (this.controller.signal.aborted) return;
             }
             if (this.controller.signal.aborted) return;
             const final = decoder.decode();
             if (final) {
-                const outputs = parser.feed(final);
-                for (const output of outputs) {
-                    if (this.controller.signal.aborted) return;
-                    if (output.kind === "comment") {
-                        callback(this.options.onComment, output.comment);
-                    } else {
-                        try {
-                            const data = this.transformer(
-                                output.message.data,
-                            );
-                            this._lastEventId = output.message.id;
-                            this._serverRetryMs = output.message.retry;
-                            yield {
-                                data,
-                                event: output.message.event,
-                                id: output.message.id,
-                                retry: output.message.retry,
-                            };
-                        } catch (error) {
-                            throw new SseDeserializationError(
-                                "Failed to deserialize SSE event data",
-                                output.message.id,
-                                output.message.event,
-                                error,
-                            );
-                        }
-                    }
-                }
-                this._lastEventId = parser.lastEventId;
-                this._serverRetryMs = parser.retryMs;
-            }
-            const trailing = parser.finish();
-            for (const output of trailing) {
+                yield* this.processParserOutputs(parser.feed(final), parser);
                 if (this.controller.signal.aborted) return;
-                if (output.kind === "comment") {
-                    callback(this.options.onComment, output.comment);
-                    continue;
-                }
-                try {
-                    const data = this.transformer(output.message.data);
-                    this._lastEventId = output.message.id;
-                    this._serverRetryMs = output.message.retry;
-                    yield {
-                        data,
-                        event: output.message.event,
-                        id: output.message.id,
-                        retry: output.message.retry,
-                    };
-                } catch (error) {
-                    throw new SseDeserializationError(
-                        "Failed to deserialize SSE event data",
-                        output.message.id,
-                        output.message.event,
-                        error,
-                    );
-                }
             }
-            this._lastEventId = parser.lastEventId;
-            this._serverRetryMs = parser.retryMs;
+            yield* this.processParserOutputs(parser.finish(), parser);
+            if (this.controller.signal.aborted) return;
             completed = true;
         } finally {
             if (!completed) await this.cancelActiveReader();
@@ -901,6 +862,51 @@ export class SseSubscription<T> implements AsyncIterable<T> {
             }
             this.endConnectionSignal();
         }
+    }
+
+    private *processParserOutputs(
+        outputs: ParserOutput[],
+        parser: EventStreamParser,
+    ): Generator<SseMessage<T>> {
+        const terminate = this.options.deserializationFailure === "terminate";
+        for (const output of outputs) {
+            if (this.controller.signal.aborted) return;
+            if (output.kind === "comment") {
+                callback(this.options.onComment, output.comment);
+                if (this.controller.signal.aborted) return;
+                continue;
+            }
+            let data: T;
+            try {
+                data = this.transformer(output.message.data);
+            } catch (error) {
+                const deserializationError = new SseDeserializationError(
+                    "Failed to deserialize SSE event data",
+                    output.message.id,
+                    output.message.event,
+                    error,
+                );
+                if (terminate) {
+                    throw deserializationError;
+                }
+                callback(this.options.onEventFailure, deserializationError);
+                if (this.controller.signal.aborted) return;
+                this._lastEventId = output.message.id;
+                this._serverRetryMs = output.message.retry;
+                continue;
+            }
+            this._lastEventId = output.message.id;
+            this._serverRetryMs = output.message.retry;
+            yield {
+                data,
+                event: output.message.event,
+                id: output.message.id,
+                retry: output.message.retry,
+            };
+        }
+        if (this.controller.signal.aborted) return;
+        this._lastEventId = parser.lastEventId;
+        this._serverRetryMs = parser.retryMs;
     }
 
     private readWithIdleTimeout(
