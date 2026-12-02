@@ -465,6 +465,22 @@ describe('canonical documentation', () => {
         expect(subscribe).toBeGreaterThan(-1);
         expect(connect).toBeGreaterThan(subscribe);
         expect(streaming).toMatch(/curated.*Streaming API Reference/is);
+        expect(streaming).toContain('onEventFailure');
+        expect(streaming).toContain('`onEventFailure` is synchronous and is not awaited');
+        expect(streaming).toContain('deserializationFailure: "terminate"');
+        expect(streaming).toContain('maxConsecutiveEventFailures');
+        expect(streaming).toContain('most recently delivered or skipped message');
+        for (const file of [
+            'README.md',
+            'docs/docs/streaming.md',
+            'docs/docs/trading.md',
+            'docs/docs/market-data.md',
+            'skills/alpaca-trade-api-sdk/SKILL.md',
+        ]) {
+            expect(readFileSync(resolve(projectRoot, file), 'utf8'), file).toContain(
+                'onEventFailure',
+            );
+        }
     });
 
     it('keeps SDK skill guidance precise about trading streams and retry defaults', () => {
@@ -479,6 +495,8 @@ describe('canonical documentation', () => {
 
         expect(skill).toContain('order/trade updates');
         expect(skill).not.toContain('order/account updates');
+        expect(skill).toContain('onEventFailure');
+        expect(skill).toContain('deserializationFailure: "terminate"');
         expect(tradingStream.indexOf('updates.subscribeTradeUpdates();')).toBeGreaterThan(-1);
         expect(tradingStream.indexOf('updates.connect();')).toBeGreaterThan(
             tradingStream.indexOf('updates.subscribeTradeUpdates();'),

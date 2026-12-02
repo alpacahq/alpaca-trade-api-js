@@ -68,45 +68,13 @@ Account-activity SSE is not the Trading WebSocket `trade_updates` channel.
 Continue using `alpaca.trading.stream()` for real-time order status updates and
 workflows such as `submitAndWait`.
 
-Marked live subscriptions reconnect automatically until cancelled. Reconnects
-carry the latest event id in `Last-Event-ID` and honor the server's `retry:`
-field and HTTP `Retry-After`. Replay may be inclusive, so consumers that need
-exactly-once effects must deduplicate by event id. Pass `reconnect: false`, or a
-policy such as `{ maxAttempts: 5, maxElapsedMs: 60_000 }`, to bound retries.
-`subscription.lastEventId` is safe to persist after handling an event: it tracks
-the most recently delivered message rather than later messages already buffered
-in the same network chunk. A completed data-less `id:` block is applied only
-after all earlier buffered messages have been delivered.
-Queries with `until` or `untilId` are finite and end cleanly without reconnecting.
-Opening is bounded to two retries by default so the initial `await` cannot retry
-forever; set `maxInitialAttempts` explicitly (or `Infinity`) to change that
-limit. Once opened, live reconnects remain unlimited unless bounded by policy.
+Marked live subscriptions reconnect automatically until cancelled, and both `subscribeActivities()` and `subscribeCorporateActions()` accept a typed `lastEventId` request parameter alongside `since` / `sinceId`. Reconnects carry the latest event id in `Last-Event-ID` (falling back to the JSON `event_id` field when the server omits SSE `id:` lines), automatically strip initial `since` / `since_id` query parameters once `Last-Event-ID` is active on an unbounded stream, honor the server's `retry:` field on the first reconnect attempt and HTTP `Retry-After`, and escalate with jittered exponential backoff across consecutive failed reconnect attempts even when a server sends `retry: 0`. Replay may be inclusive, so consumers that need exactly-once effects must deduplicate by event id; reconnect retry counters reset after cursor progress past the resumed id or after a sustained quiet stream (`>= 5s` with keepalive comments and no deserialization failures or server error/drop comments), so long-lived idle connections survive periodic proxy recycles without bypassing rapid reconnect loops. Keep the `for await` loop body non-blocking (hand off slow I/O to a bounded queue or worker) so server buffers do not overflow: when the server emits a slow-consumer drop comment (`: you are reading too slowly, dropped <N> messages`), live reconnectable subscriptions automatically reconnect from the pre-gap cursor only when a replay cursor exists (`lastEventId`, `since`, or `sinceId`), while cursorless, bounded, or non-reconnecting streams fail closed with `SseProtocolError`. Server `: internal server error` comments likewise fail closed with `SseProtocolError` on bounded or non-reconnecting streams and trigger backoff reconnects on live streams. Pass `reconnect: false`, or a policy such as `{ maxAttempts: 5, maxElapsedMs: 60_000 }`, to bound retries (`maxElapsedMs` also clamps in-flight reconnect attempts). When an unbounded reconnectable stream exhausts `maxAttempts` or `maxElapsedMs` (including repeated clean HTTP 200 EOFs), iteration rejects with `SseProtocolError` (or the last transport error) and `subscription.closed` resolves `{ reason: "error", error }`; HTTP 204, bounded queries, and `reconnect: false` resolve `{ reason: "eof" }`. `subscription.lastEventId` is safe to persist after handling an event: it tracks the most recently delivered or skipped message rather than later messages already buffered in the same network chunk. A completed data-less `id:` block is applied only after all earlier buffered messages have been processed. Queries with `until` or `untilId` are finite and end cleanly without reconnecting. Opening is bounded to two retries by default so the initial `await` cannot retry forever; set `maxInitialAttempts` explicitly (or `Infinity`) to change that limit. Once opened, live reconnects remain unlimited unless bounded by policy.
 
-For a successful 200/204 SSE connection, the ordinary SDK `timeoutMs` ends after
-the response headers are validated; it never terminates a healthy body after 30
-seconds. For a non-2xx response, that same deadline remains active while the SDK
-reads the bounded error body used to construct a typed `ApiError`.
-`connectTimeoutMs` overrides the deadline per subscription, and `0` disables it.
-Other options include opt-in `idleTimeoutMs` / `maxDurationMs`, `basePath` /
-`serverIndex`, resource limits, and `onOpen`, `onComment`, and `onReconnect`
-diagnostics. Use `subscription.messages()` when you need the raw SSE envelope
-(`data`, `event`, `id`, and `retry`) rather than only typed data. Breaking
-iteration, `close()`, `abort()`, or aborting the caller signal releases
-the reader, drops any undelivered buffered events, and prevents further
-reconnects. A subscription has one consumer; if
-you open one but never begin iteration, call `close()` explicitly.
+For a successful 200/204 SSE connection, the ordinary SDK `timeoutMs` ends after the response headers are validated; it never terminates a healthy body after 30 seconds. For a non-2xx response, that same deadline remains active while the SDK reads the bounded error body used to construct a typed `ApiError`. `connectTimeoutMs` overrides the deadline per subscription, and `0` disables it. Generated Alpaca SSE operations default `idleTimeoutMs` to `45_000` ms (aligned with Alpaca's ~10s server heartbeats) so half-open silent sockets trigger a reconnect instead of hanging indefinitely; pass `idleTimeoutMs: 0` or `Infinity` to disable idle detection, or a custom positive millisecond value to tune it. Other options include opt-in `maxDurationMs`, `basePath` / `serverIndex`, resource limits, `deserializationFailure`, `maxConsecutiveEventFailures`, and `onOpen`, `onComment`, `onReconnect`, and `onEventFailure` diagnostics. Use `subscription.messages()` when you need the raw SSE envelope (`data`, `event`, `id`, and `retry`) rather than only typed data. Breaking iteration, `close()`, `abort()`, or aborting the caller signal releases the reader, drops any undelivered buffered events, and prevents further reconnects. A subscription has one consumer; if you open one but never begin iteration, call `close()` explicitly.
 
-`subscription.closed` distinguishes `{ reason: "eof" }`,
-`{ reason: "aborted" }`, and `{ reason: "error", error }`. Iteration still
-rejects with the terminal parser, deserialization, HTTP, or transport error.
-Malformed discriminated payloads and event types unknown to the installed SDK
-fail closed as `SseDeserializationError` instead of leaking wire-shaped JSON
-under an incompatible TypeScript type.
+`subscription.closed` distinguishes `{ reason: "eof" }`, `{ reason: "aborted" }`, and `{ reason: "error", error }`. Iteration rejects with terminal parser, HTTP, or transport errors (including `SseProtocolError` when an unbounded stream exhausts its reconnect policy on unexpected EOF). By default (`deserializationFailure: "skip"`), invalid JSON, non-object JSON payloads, and unrecognized discriminated union variants are reported as an `SseDeserializationError` to `onEventFailure`, skipped instead of leaking incompatible values, and checkpointed in `subscription.lastEventId` after `onEventFailure` returns so the healthy connection continues with subsequent events. Set `maxConsecutiveEventFailures` to terminate the subscription (without advancing `lastEventId` past the failing event) if a broken stream emits N consecutive undecodable events. `onEventFailure` is synchronous and is not awaited: with an async write inside the hook, `subscription.lastEventId` advances before that write settles (even if it later fails). Applications that need strict gap-free event accounting should pass `deserializationFailure: "terminate"` to fail closed and reject iteration with `SseDeserializationError` without advancing `lastEventId`, or call `subscription.close()` synchronously inside `onEventFailure` before persisting the failure asynchronously.
 
-SSE uses middleware `pre` and `onError` hooks. It intentionally skips `post`
-hooks because those hooks receive a cloned response, and cloning a long-lived
-body can buffer or stall the stream. Use `onOpen` for response status/header
-observability and `onComment` / `onReconnect` for stream diagnostics.
+SSE uses middleware `pre` and `onError` hooks. It intentionally skips `post` hooks because those hooks receive a cloned response, and cloning a long-lived body can buffer or stall the stream. Use `onOpen` for response status/header observability and `onComment` / `onReconnect` / `onEventFailure` for stream diagnostics.
 
 ### Available SSE subscriptions
 

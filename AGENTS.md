@@ -56,9 +56,7 @@ when editing:
   forked templates; (4) market-data `feed` enum tightening — market-data overlay;
   (5) binary logo response preservation — market-data overlay; (6) complete,
   lossless `oneOf` imports/type guards/conversion — forked
-  `templates/typescript-fetch/modelOneOf.mustache`; (7) typed SSE generation —
-  explicit overlay metadata + a fail-closed validator + forked
-  `templates/typescript-fetch/apis.mustache`; (8) valid Travel Rule destination
+  `templates/typescript-fetch/modelOneOf.mustache`; (7) typed SSE generation: explicit overlay metadata (including `x-typescript-fetch-sse-initial-cursor` and `x-typescript-fetch-sse-idle-timeout-ms`) + a fail-closed validator + forked `templates/typescript-fetch/apis.mustache`; (8) valid Travel Rule destination
   and identity combinations — `x-ts-travel-rule-info` (trading overlay) + forked
   generic model templates; (9) deadline-bounded generated REST authentication —
  forked API templates defer asynchronous credential resolution into the shared

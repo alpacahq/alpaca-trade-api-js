@@ -22,9 +22,15 @@ export interface SseConnectionInfo {
 
 export type SseCloseReason = "eof" | "aborted" | "error";
 
+export type SseDeserializationFailurePolicy = "skip" | "terminate";
+
 export interface SseClosedInfo {
     reason: SseCloseReason;
-    /** Terminal parser, deserialization, HTTP, or transport error. */
+    /**
+     * Terminal parser, HTTP, or transport error, or a deserialization error
+     * when `deserializationFailure` is `"terminate"` or
+     * `maxConsecutiveEventFailures` is reached.
+     */
     error?: unknown;
 }
 
@@ -67,7 +73,11 @@ export interface SseOptions extends RequestInit {
      * timeout; set to 0 to disable it.
      */
     connectTimeoutMs?: number;
-    /** Maximum time without response bytes; disabled by default. */
+    /**
+     * Maximum time without response bytes in milliseconds. Generated Alpaca SSE
+     * operations default to `45000` ms (matching Alpaca's 10s heartbeat cadence);
+     * set to `0` or `Infinity` to disable silence detection.
+     */
     idleTimeoutMs?: number;
     /** Maximum subscription lifetime; disabled by default. */
     maxDurationMs?: number;
@@ -83,9 +93,42 @@ export interface SseOptions extends RequestInit {
     maxEventBytes?: number;
     /** Maximum non-2xx response body retained for typed errors. Default: 64 KiB. */
     maxErrorBodyBytes?: number;
+    /**
+     * How to handle an event whose JSON or model conversion fails.
+     *
+     * - `"skip"` (default): report the {@link SseDeserializationError} through
+     *   {@link onEventFailure}, advance `lastEventId` past the skipped event,
+     *   and keep the stream open for subsequent events.
+     * - `"terminate"`: fail the subscription immediately with
+     *   {@link SseDeserializationError} without advancing `lastEventId`.
+     */
+    deserializationFailure?: SseDeserializationFailurePolicy;
+    /**
+     * Optional circuit breaker for consecutive deserialization failures under
+     * `deserializationFailure: "skip"`. When set to a positive integer `N`,
+     * the subscription still invokes {@link onEventFailure} on the `N`th
+     * consecutive failure, then terminates with that
+     * {@link SseDeserializationError} without advancing `lastEventId` past the
+     * `N`th failing event (unless `onEventFailure` synchronously closes the
+     * subscription). The counter persists across reconnects and resets to `0`
+     * when any valid event deserializes cleanly. Ignored when
+     * `deserializationFailure` is `"terminate"`. Set to `Infinity` or leave
+     * `undefined` for no consecutive-failure limit.
+     */
+    maxConsecutiveEventFailures?: number;
     onOpen?: (connection: SseConnectionInfo) => void;
     onComment?: (comment: string) => void;
     onReconnect?: (event: SseReconnectEvent) => void;
+    /**
+     * Synchronous non-terminal hook invoked when an event fails
+     * deserialization under `deserializationFailure: "skip"` (the default).
+     * Returned promises are not awaited before `lastEventId` advances; thrown
+     * exceptions and rejected promises are swallowed so observability cannot
+     * break the stream. Call `close()` synchronously inside the hook (or pass
+     * `deserializationFailure: "terminate"`) to stop before `lastEventId`
+     * advances.
+     */
+    onEventFailure?: (error: SseDeserializationError) => void;
 }
 
 export interface SseOperationMetadata {
@@ -96,6 +139,23 @@ export interface SseOperationMetadata {
     initialLastEventId?: string;
     /** Configured default header, below operation and per-call precedence. */
     configuredLastEventId?: string;
+    /**
+     * Wire query parameter names (for example `since`, `since_id`) that define
+     * an initial stream cursor and must be stripped on reconnects when
+     * `Last-Event-ID` resumes an unbounded stream.
+     */
+    initialCursorQueryParams?: readonly string[];
+    /**
+     * True when the initial request supplied at least one initial query cursor
+     * (such as `since` or `since_id`), allowing pre-first-event recovery from
+     * slow-consumer drops.
+     */
+    hasInitialQueryCursor?: boolean;
+    /**
+     * Operation-level default idle timeout in milliseconds when the caller
+     * does not specify `options.idleTimeoutMs` (`0` or `Infinity` disables it).
+     */
+    defaultIdleTimeoutMs?: number;
 }
 
 export interface SseConnection {
@@ -106,9 +166,100 @@ export interface SseConnection {
 export type SseConnector = (
     lastEventId: string | undefined,
     signal: AbortSignal,
+    isReconnect?: boolean,
+    stripInitialQueryCursor?: boolean,
 ) => Promise<SseConnection>;
 
-export type SseDataTransformer<T> = (data: string) => T;
+/** Per-message context passed to {@link SseDataTransformer} for single-parse cursor extraction. */
+export interface SseTransformContext {
+    /** Record a payload-derived event id (used when the SSE frame omits an `id:` line). */
+    setEventId(id: string): void;
+}
+
+export type SseDataTransformer<T> = (
+    data: string,
+    context?: SseTransformContext,
+) => T;
+
+/**
+ * Ensure a parsed SSE `data:` JSON payload is a plain object before passing it
+ * to generated `*FromJSON` converters, which otherwise return `null` or partial
+ * records for non-object JSON tokens without throwing.
+ */
+export function requireSseJsonObject(parsed: unknown): Record<string, unknown> {
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+        throw new TypeError("SSE event data must be a JSON object");
+    }
+    return parsed as Record<string, unknown>;
+}
+
+const MAX_TIMEOUT_MS = 0x7fffffff;
+const QUIET_STREAM_LIVENESS_MS = 5_000;
+
+function isHttpWhitespaceCode(code: number): boolean {
+    return code === 0x09 || code === 0x20;
+}
+
+function isHeaderSafeByteString(value: string): boolean {
+    for (let index = 0; index < value.length; index++) {
+        const code = value.charCodeAt(index);
+        if (
+            code !== 0x09 &&
+            (code < 0x20 || code === 0x7f || code > 0xff)
+        ) {
+            return false;
+        }
+    }
+    return true;
+}
+
+export function trimHttpWhitespace(value: string): string {
+    let start = 0;
+    let end = value.length;
+    while (start < end && isHttpWhitespaceCode(value.charCodeAt(start))) {
+        start += 1;
+    }
+    while (end > start && isHttpWhitespaceCode(value.charCodeAt(end - 1))) {
+        end -= 1;
+    }
+    return start === 0 && end === value.length
+        ? value
+        : value.slice(start, end);
+}
+
+function isValidExtractedEventId(value: unknown): value is string {
+    if (typeof value !== "string" || !isHeaderSafeByteString(value)) {
+        return false;
+    }
+    return trimHttpWhitespace(value).length > 0;
+}
+
+function normalizeExplicitLastEventId(value: string): string {
+    if (!isHeaderSafeByteString(value)) {
+        throw new TypeError(
+            "Invalid Last-Event-ID header value: must contain only printable Latin-1 characters",
+        );
+    }
+    const trimmed = trimHttpWhitespace(value);
+    return trimmed.length === 0 ? "" : trimmed;
+}
+
+/**
+ * Capture a header-safe, non-whitespace `event_id` string from a parsed SSE
+ * JSON payload into {@link SseTransformContext} before generated model
+ * conversion runs, enabling single-parse cursor tracking for servers that omit
+ * SSE `id:` lines without letting corrupt payloads poison `Last-Event-ID`.
+ */
+export function captureSseJsonEventId(
+    record: Record<string, unknown>,
+    context?: SseTransformContext,
+): Record<string, unknown> {
+    const eventId = record.event_id;
+    if (isValidExtractedEventId(eventId)) {
+        context?.setEventId(eventId);
+    }
+    return record;
+}
 
 const DEFAULT_MAX_LINE_BYTES = 1024 * 1024;
 const DEFAULT_MAX_EVENT_BYTES = 1024 * 1024;
@@ -121,26 +272,54 @@ function initialLastEventId(
     options: SseOptions,
     metadata: SseOperationMetadata,
 ): string | undefined {
-    if (metadata.initialLastEventId !== undefined) {
-        return metadata.initialLastEventId;
+    const nestedHeaders = new Headers(options.requestInit?.headers);
+    if (nestedHeaders.has("Last-Event-ID")) {
+        return normalizeExplicitLastEventId(
+            nestedHeaders.get("Last-Event-ID") ?? "",
+        );
     }
-    const headers = new Headers(options.headers);
-    new Headers(options.requestInit?.headers).forEach((value, name) => {
-        headers.set(name, value);
-    });
-    return (
-        headers.get("Last-Event-ID") ??
-        metadata.configuredLastEventId ??
-        undefined
-    );
+    const topLevelHeaders = new Headers(options.headers);
+    if (topLevelHeaders.has("Last-Event-ID")) {
+        return normalizeExplicitLastEventId(
+            topLevelHeaders.get("Last-Event-ID") ?? "",
+        );
+    }
+    if (metadata.initialLastEventId !== undefined) {
+        return normalizeExplicitLastEventId(metadata.initialLastEventId);
+    }
+    if (metadata.configuredLastEventId !== undefined) {
+        return normalizeExplicitLastEventId(metadata.configuredLastEventId);
+    }
+    return undefined;
 }
 
 export class SseProtocolError extends Error {
     override name = "SseProtocolError";
 }
 
+class SseServerCommentRetryError extends Error {
+    override name = "SseServerCommentRetryError";
+}
+
+const SLOW_CONSUMER_DROP_COMMENT_RE =
+    /^you are reading too slowly,\s*dropped (\d+) messages$/i;
+const INTERNAL_SERVER_ERROR_COMMENT_RE = /^internal server error$/i;
+
+function toTerminalSseError(error: unknown): unknown {
+    if (error instanceof SseServerCommentRetryError) {
+        return new SseProtocolError(error.message);
+    }
+    return error;
+}
+
+/**
+ * Error raised when a complete SSE message cannot be parsed or converted to its
+ * target model. Exposes the event metadata and underlying `cause`, without
+ * embedding raw wire payloads.
+ */
 export class SseDeserializationError extends Error {
     override name = "SseDeserializationError";
+    declare cause?: unknown;
 
     constructor(
         message: string,
@@ -150,7 +329,7 @@ export class SseDeserializationError extends Error {
     ) {
         super(message);
         if (cause !== undefined) {
-            (this as Error & { cause?: unknown }).cause = cause;
+            this.cause = cause;
         }
     }
 }
@@ -159,12 +338,25 @@ interface ParsedSseMessage {
     data: string;
     event?: string;
     id?: string;
+    hasExplicitId: boolean;
     retry?: number;
+}
+
+interface DeliveredSseMessage<T> {
+    message: SseMessage<T>;
+    hasOwnId: boolean;
+}
+
+interface ConnectionHealthState {
+    openedAt: number;
+    sawSustainedComment: boolean;
+    sawDeserializationFailure: boolean;
 }
 
 type ParserOutput =
     | { kind: "message"; message: ParsedSseMessage }
-    | { kind: "comment"; comment: string };
+    | { kind: "comment"; comment: string }
+    | { kind: "id"; id: string | undefined };
 
 /**
  * Incremental WHATWG event-stream parser.
@@ -182,6 +374,7 @@ class EventStreamParser {
     private eventBytes = 0;
     private _lastEventId: string | undefined;
     private pendingLastEventId: string | undefined;
+    private hasExplicitId = false;
     private _retryMs: number | undefined;
     private readonly encoder = new TextEncoder();
 
@@ -240,6 +433,7 @@ class EventStreamParser {
         this.hasData = false;
         this.eventType = "";
         this.eventBytes = 0;
+        this.hasExplicitId = false;
         return output;
     }
 
@@ -271,9 +465,13 @@ class EventStreamParser {
             // data-less `id:` blocks to update resumption state without letting
             // an interrupted event skip data that was never dispatched.
             this._lastEventId = this.pendingLastEventId;
+            const hasExplicitId = this.hasExplicitId;
+            this.hasExplicitId = false;
             if (!this.hasData) {
                 this.eventType = "";
-                return [];
+                return hasExplicitId
+                    ? [{ kind: "id", id: this._lastEventId }]
+                    : [];
             }
             const message: ParsedSseMessage = {
                 data: this.data.endsWith("\n")
@@ -281,6 +479,7 @@ class EventStreamParser {
                     : this.data,
                 event: this.eventType || undefined,
                 id: this._lastEventId,
+                hasExplicitId,
                 retry: this._retryMs,
             };
             this.data = "";
@@ -316,7 +515,14 @@ class EventStreamParser {
                 this.eventType = value;
                 break;
             case "id":
-                if (!value.includes("\0")) this.pendingLastEventId = value;
+                if (
+                    value === "" ||
+                    (isHeaderSafeByteString(value) &&
+                        trimHttpWhitespace(value).length > 0)
+                ) {
+                    this.pendingLastEventId = value;
+                    this.hasExplicitId = true;
+                }
                 break;
             case "retry":
                 if (/^\d+$/.test(value)) this._retryMs = Number(value);
@@ -333,10 +539,24 @@ class EventStreamParser {
     }
 }
 
+function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
+    return (
+        value !== null &&
+        (typeof value === "object" || typeof value === "function") &&
+        "then" in value &&
+        typeof value.then === "function"
+    );
+}
+
 function callback<T>(handler: ((value: T) => void) | undefined, value: T): void {
     if (!handler) return;
     try {
-        handler(value);
+        const result: unknown = handler(value);
+        if (isPromiseLike(result)) {
+            result.then(undefined, () => {
+                // Observability must never break transport.
+            });
+        }
     } catch {
         // Observability must never break transport.
     }
@@ -348,6 +568,9 @@ function abortReason(signal: AbortSignal): unknown {
 }
 
 function cancellableSleep(ms: number, signal: AbortSignal): Promise<void> {
+    const clampedMs = Number.isFinite(ms)
+        ? Math.min(Math.max(0, ms), MAX_TIMEOUT_MS)
+        : MAX_TIMEOUT_MS;
     return new Promise((resolve, reject) => {
         if (signal.aborted) {
             reject(abortReason(signal));
@@ -356,7 +579,7 @@ function cancellableSleep(ms: number, signal: AbortSignal): Promise<void> {
         const timer = setTimeout(() => {
             signal.removeEventListener("abort", onAbort);
             resolve();
-        }, ms);
+        }, clampedMs);
         const onAbort = (): void => {
             clearTimeout(timer);
             signal.removeEventListener("abort", onAbort);
@@ -364,6 +587,61 @@ function cancellableSleep(ms: number, signal: AbortSignal): Promise<void> {
         };
         signal.addEventListener("abort", onAbort, { once: true });
     });
+}
+
+function assertTimeoutOption(value: number | undefined, name: string): void {
+    if (
+        value !== undefined &&
+        value !== Number.POSITIVE_INFINITY &&
+        (
+            typeof value !== "number" ||
+            Number.isNaN(value) ||
+            value < 0 ||
+            value > MAX_TIMEOUT_MS
+        )
+    ) {
+        throw new RangeError(`Invalid SSE ${name}: ${String(value)}`);
+    }
+}
+
+function assertReconnectOptions(reconnect: SseOptions["reconnect"]): void {
+    if (reconnect === undefined || typeof reconnect === "boolean") return;
+    if (typeof reconnect !== "object" || reconnect === null || Array.isArray(reconnect)) {
+        throw new RangeError(`Invalid SSE reconnect policy: ${String(reconnect)}`);
+    }
+    for (const key of ["maxAttempts", "maxInitialAttempts"] as const) {
+        const value = reconnect[key];
+        if (
+            value !== undefined &&
+            value !== Number.POSITIVE_INFINITY &&
+            (!Number.isInteger(value) || value < 0)
+        ) {
+            throw new RangeError(`Invalid SSE reconnect.${key}: ${String(value)}`);
+        }
+    }
+    for (const key of ["maxElapsedMs", "maxDelayMs"] as const) {
+        const value = reconnect[key];
+        if (
+            value !== undefined &&
+            value !== Number.POSITIVE_INFINITY &&
+            (typeof value !== "number" || Number.isNaN(value) || value < 0)
+        ) {
+            throw new RangeError(`Invalid SSE reconnect.${key}: ${String(value)}`);
+        }
+    }
+    if (
+        reconnect.initialDelayMs !== undefined &&
+        (
+            typeof reconnect.initialDelayMs !== "number" ||
+            !Number.isFinite(reconnect.initialDelayMs) ||
+            reconnect.initialDelayMs < 0 ||
+            reconnect.initialDelayMs > MAX_TIMEOUT_MS
+        )
+    ) {
+        throw new RangeError(
+            `Invalid SSE reconnect.initialDelayMs: ${String(reconnect.initialDelayMs)}`,
+        );
+    }
 }
 
 function reconnectConfig(
@@ -382,10 +660,26 @@ function reconnectDelay(
     serverRetryMs: number | undefined,
     retryAfterMs: number | undefined,
 ): number {
-    const cap = config.maxDelayMs ?? DEFAULT_MAX_RECONNECT_DELAY_MS;
+    const cap = Math.min(
+        config.maxDelayMs ?? DEFAULT_MAX_RECONNECT_DELAY_MS,
+        MAX_TIMEOUT_MS,
+    );
     if (retryAfterMs !== undefined) return Math.min(Math.max(0, retryAfterMs), cap);
-    if (serverRetryMs !== undefined) return Math.min(Math.max(0, serverRetryMs), cap);
     const base = config.initialDelayMs ?? DEFAULT_RECONNECT_DELAY_MS;
+    if (serverRetryMs !== undefined) {
+        const sanitizedServerRetry = Math.max(0, serverRetryMs);
+        if (attempt <= 1) {
+            return Math.min(sanitizedServerRetry, cap);
+        }
+        const exponential =
+            sanitizedServerRetry >= base && sanitizedServerRetry > 0
+                ? Math.min(
+                      sanitizedServerRetry * 2 ** Math.max(0, attempt - 1),
+                      cap,
+                  )
+                : Math.min(base * 2 ** Math.max(0, attempt - 2), cap);
+        return Math.min(exponential * (0.8 + Math.random() * 0.4), cap);
+    }
     const exponential = Math.min(base * 2 ** Math.max(0, attempt - 1), cap);
     return Math.min(exponential * (0.8 + Math.random() * 0.4), cap);
 }
@@ -426,7 +720,9 @@ export class SseSubscription<T> implements AsyncIterable<T> {
     private initialConnection?: SseConnection;
     private _connection?: SseConnectionInfo;
     private _lastEventId?: string;
+    private initialQueryCursorActive: boolean;
     private _serverRetryMs?: number;
+    private consecutiveEventFailures = 0;
 
     private readonly closedResolve: (value: SseClosedInfo) => void;
     readonly closed: Promise<SseClosedInfo>;
@@ -438,6 +734,7 @@ export class SseSubscription<T> implements AsyncIterable<T> {
         private readonly metadata: SseOperationMetadata,
     ) {
         this._lastEventId = initialLastEventId(options, metadata);
+        this.initialQueryCursorActive = Boolean(metadata.hasInitialQueryCursor);
         let resolveClosed!: (value: SseClosedInfo) => void;
         this.closed = new Promise((resolve) => {
             resolveClosed = resolve;
@@ -478,7 +775,8 @@ export class SseSubscription<T> implements AsyncIterable<T> {
         }
         if (
             !this.finalized &&
-            options.maxDurationMs &&
+            options.maxDurationMs !== undefined &&
+            Number.isFinite(options.maxDurationMs) &&
             options.maxDurationMs > 0
         ) {
             this.durationTimer = setTimeout(
@@ -505,6 +803,30 @@ export class SseSubscription<T> implements AsyncIterable<T> {
                 "SSE methods no longer accept an InitOverrideFunction; pass SseOptions or RequestInit fields instead",
             );
         }
+        if (
+            options.deserializationFailure !== undefined &&
+            options.deserializationFailure !== "skip" &&
+            options.deserializationFailure !== "terminate"
+        ) {
+            throw new RangeError(
+                `Invalid SSE deserializationFailure policy: ${String(options.deserializationFailure)}`,
+            );
+        }
+        if (
+            options.maxConsecutiveEventFailures !== undefined &&
+            options.maxConsecutiveEventFailures !== Number.POSITIVE_INFINITY &&
+            (
+                !Number.isInteger(options.maxConsecutiveEventFailures) ||
+                options.maxConsecutiveEventFailures < 1
+            )
+        ) {
+            throw new RangeError(
+                `Invalid SSE maxConsecutiveEventFailures: ${String(options.maxConsecutiveEventFailures)}`,
+            );
+        }
+        assertTimeoutOption(options.idleTimeoutMs, "idleTimeoutMs");
+        assertTimeoutOption(options.maxDurationMs, "maxDurationMs");
+        assertReconnectOptions(options.reconnect);
         const subscription = new SseSubscription(
             connector,
             transformer,
@@ -527,11 +849,16 @@ export class SseSubscription<T> implements AsyncIterable<T> {
     }
 
     /**
-     * Effective event ID through the most recently delivered message.
+     * Effective event ID through the most recently delivered or skipped
+     * message.
      *
-     * Parser lookahead never advances this past queued or failed messages.
-     * A completed data-less `id:` block is committed after all earlier
-     * messages from the same input batch have been delivered.
+     * Parser lookahead never advances this past queued messages, and under
+     * `deserializationFailure: "terminate"` a failed message does not advance
+     * it. Under the default `"skip"` policy, a failed event's ID is committed
+     * synchronously when `onEventFailure` returns (unless the callback
+     * synchronously aborts the subscription). A completed data-less `id:`
+     * block is committed after all earlier messages from the same input batch
+     * have been processed.
      */
     get lastEventId(): string | undefined {
         return this._lastEventId;
@@ -614,18 +941,35 @@ export class SseSubscription<T> implements AsyncIterable<T> {
         this.initialConnection = undefined;
         let reconnectAttempt = 0;
         let reconnectStartedAt: number | undefined;
+        let resumeCursorId: string | undefined;
         let terminalError: unknown;
         let failed = false;
         try {
             while (connection) {
                 if (connection.response.status === 204) return;
-                let receivedEvent = false;
+                const health: ConnectionHealthState = {
+                    openedAt: Date.now(),
+                    sawSustainedComment: false,
+                    sawDeserializationFailure: false,
+                };
+                let madeDataProgress = false;
                 let failure: unknown;
                 try {
-                    for await (const message of this.readConnection(connection)) {
-                        receivedEvent = true;
-                        reconnectAttempt = 0;
-                        reconnectStartedAt = undefined;
+                    for await (const {
+                        message,
+                        hasOwnId,
+                    } of this.readConnection(connection, health)) {
+                        const madeProgress =
+                            resumeCursorId === undefined ||
+                            !hasOwnId ||
+                            message.id === undefined ||
+                            message.id !== resumeCursorId;
+                        if (madeProgress) {
+                            madeDataProgress = true;
+                            reconnectAttempt = 0;
+                            reconnectStartedAt = undefined;
+                            resumeCursorId = undefined;
+                        }
                         yield message;
                     }
                     if (this.controller.signal.aborted) return;
@@ -634,35 +978,50 @@ export class SseSubscription<T> implements AsyncIterable<T> {
                     if (this.controller.signal.aborted) return;
                     failure = error;
                     if (
+                        this.metadata.bounded ||
                         error instanceof SseProtocolError ||
                         error instanceof SseDeserializationError
                     ) {
-                        throw error;
+                        throw toTerminalSseError(error);
                     }
                 }
 
                 const reconnect = reconnectConfig(this.options, this.metadata);
                 if (!reconnect) {
-                    if (failure) throw failure;
+                    if (failure) throw toTerminalSseError(failure);
                     return;
                 }
 
-                if (!receivedEvent) reconnectAttempt += 1;
+                const quietStreamWasHealthy =
+                    !madeDataProgress &&
+                    !health.sawDeserializationFailure &&
+                    !(failure instanceof SseServerCommentRetryError) &&
+                    health.sawSustainedComment;
+                const receivedProgress =
+                    madeDataProgress || quietStreamWasHealthy;
+                if (quietStreamWasHealthy) {
+                    reconnectAttempt = 0;
+                    reconnectStartedAt = undefined;
+                }
+
+                const reconnectFailure =
+                    failure ??
+                    new SseProtocolError("SSE stream ended unexpectedly");
+
+                if (!receivedProgress) reconnectAttempt += 1;
                 else reconnectAttempt = 1;
                 reconnectStartedAt ??= Date.now();
                 if (
                     reconnect.maxAttempts !== undefined &&
                     reconnectAttempt > reconnect.maxAttempts
                 ) {
-                    if (failure) throw failure;
-                    return;
+                    throw toTerminalSseError(reconnectFailure);
                 }
                 if (
                     reconnect.maxElapsedMs !== undefined &&
                     Date.now() - reconnectStartedAt >= reconnect.maxElapsedMs
                 ) {
-                    if (failure) throw failure;
-                    return;
+                    throw toTerminalSseError(reconnectFailure);
                 }
 
                 let retryAfterMs: number | undefined;
@@ -679,20 +1038,35 @@ export class SseSubscription<T> implements AsyncIterable<T> {
                         reconnect.maxElapsedMs -
                             (Date.now() - reconnectStartedAt)
                 ) {
-                    if (failure) throw failure;
-                    return;
+                    throw toTerminalSseError(reconnectFailure);
                 }
                 callback(this.options.onReconnect, {
                     attempt: reconnectAttempt,
                     delayMs,
                     lastEventId: this._lastEventId,
-                    error: failure,
+                    error: toTerminalSseError(failure),
                 });
                 await cancellableSleep(delayMs, this.controller.signal);
 
+                resumeCursorId =
+                    this._lastEventId !== undefined && this._lastEventId !== ""
+                        ? this._lastEventId
+                        : undefined;
                 while (true) {
+                    const remainingElapsedMs =
+                        reconnect.maxElapsedMs !== undefined &&
+                        Number.isFinite(reconnect.maxElapsedMs)
+                            ? Math.max(
+                                  0,
+                                  reconnect.maxElapsedMs -
+                                      (Date.now() - reconnectStartedAt),
+                              )
+                            : undefined;
                     try {
-                        connection = await this.connect();
+                        connection = await this.connect(
+                            true,
+                            remainingElapsedMs,
+                        );
                         this.setConnection(connection);
                         break;
                     } catch (error) {
@@ -769,7 +1143,8 @@ export class SseSubscription<T> implements AsyncIterable<T> {
 
     private async *readConnection(
         connection: SseConnection,
-    ): AsyncGenerator<SseMessage<T>> {
+        health: ConnectionHealthState,
+    ): AsyncGenerator<DeliveredSseMessage<T>> {
         const body = connection.response.body;
         if (!body) {
             throw new SseProtocolError("SSE response did not include a body");
@@ -798,97 +1173,21 @@ export class SseSubscription<T> implements AsyncIterable<T> {
                 const outputs = parser.feed(
                     decoder.decode(result.value, { stream: true }),
                 );
-                for (const output of outputs) {
-                    if (this.controller.signal.aborted) return;
-                    if (output.kind === "comment") {
-                        callback(this.options.onComment, output.comment);
-                        continue;
-                    }
-                    let data: T;
-                    try {
-                        data = this.transformer(output.message.data);
-                    } catch (error) {
-                        throw new SseDeserializationError(
-                            "Failed to deserialize SSE event data",
-                            output.message.id,
-                            output.message.event,
-                            error,
-                        );
-                    }
-                    this._lastEventId = output.message.id;
-                    this._serverRetryMs = output.message.retry;
-                    yield {
-                        data,
-                        event: output.message.event,
-                        id: output.message.id,
-                        retry: output.message.retry,
-                    };
-                }
-                this._lastEventId = parser.lastEventId;
-                this._serverRetryMs = parser.retryMs;
+                yield* this.processParserOutputs(outputs, parser, health);
+                if (this.controller.signal.aborted) return;
             }
             if (this.controller.signal.aborted) return;
             const final = decoder.decode();
             if (final) {
-                const outputs = parser.feed(final);
-                for (const output of outputs) {
-                    if (this.controller.signal.aborted) return;
-                    if (output.kind === "comment") {
-                        callback(this.options.onComment, output.comment);
-                    } else {
-                        try {
-                            const data = this.transformer(
-                                output.message.data,
-                            );
-                            this._lastEventId = output.message.id;
-                            this._serverRetryMs = output.message.retry;
-                            yield {
-                                data,
-                                event: output.message.event,
-                                id: output.message.id,
-                                retry: output.message.retry,
-                            };
-                        } catch (error) {
-                            throw new SseDeserializationError(
-                                "Failed to deserialize SSE event data",
-                                output.message.id,
-                                output.message.event,
-                                error,
-                            );
-                        }
-                    }
-                }
-                this._lastEventId = parser.lastEventId;
-                this._serverRetryMs = parser.retryMs;
-            }
-            const trailing = parser.finish();
-            for (const output of trailing) {
+                yield* this.processParserOutputs(
+                    parser.feed(final),
+                    parser,
+                    health,
+                );
                 if (this.controller.signal.aborted) return;
-                if (output.kind === "comment") {
-                    callback(this.options.onComment, output.comment);
-                    continue;
-                }
-                try {
-                    const data = this.transformer(output.message.data);
-                    this._lastEventId = output.message.id;
-                    this._serverRetryMs = output.message.retry;
-                    yield {
-                        data,
-                        event: output.message.event,
-                        id: output.message.id,
-                        retry: output.message.retry,
-                    };
-                } catch (error) {
-                    throw new SseDeserializationError(
-                        "Failed to deserialize SSE event data",
-                        output.message.id,
-                        output.message.event,
-                        error,
-                    );
-                }
             }
-            this._lastEventId = parser.lastEventId;
-            this._serverRetryMs = parser.retryMs;
+            yield* this.processParserOutputs(parser.finish(), parser, health);
+            if (this.controller.signal.aborted) return;
             completed = true;
         } finally {
             if (!completed) await this.cancelActiveReader();
@@ -903,35 +1202,184 @@ export class SseSubscription<T> implements AsyncIterable<T> {
         }
     }
 
+    private *processParserOutputs(
+        outputs: ParserOutput[],
+        parser: EventStreamParser,
+        health: ConnectionHealthState,
+    ): Generator<DeliveredSseMessage<T>> {
+        const terminate = this.options.deserializationFailure === "terminate";
+        const maxConsecutiveEventFailures =
+            this.options.maxConsecutiveEventFailures;
+        const reconnect = reconnectConfig(this.options, this.metadata);
+        for (const output of outputs) {
+            if (this.controller.signal.aborted) return;
+            if (output.kind === "comment") {
+                callback(this.options.onComment, output.comment);
+                if (this.controller.signal.aborted) return;
+                if (SLOW_CONSUMER_DROP_COMMENT_RE.test(output.comment)) {
+                    const message = `SSE server reported dropped messages: ${output.comment}`;
+                    const hasReplayCursor =
+                        (this._lastEventId !== undefined &&
+                            this._lastEventId !== "") ||
+                        this.initialQueryCursorActive;
+                    if (
+                        reconnect &&
+                        !this.metadata.bounded &&
+                        hasReplayCursor
+                    ) {
+                        throw new SseServerCommentRetryError(message);
+                    }
+                    throw new SseProtocolError(message);
+                }
+                if (INTERNAL_SERVER_ERROR_COMMENT_RE.test(output.comment)) {
+                    const message = `SSE stream closed by server error comment: ${output.comment}`;
+                    if (reconnect && !this.metadata.bounded) {
+                        throw new SseServerCommentRetryError(message);
+                    }
+                    throw new SseProtocolError(message);
+                }
+                if (Date.now() - health.openedAt >= QUIET_STREAM_LIVENESS_MS) {
+                    health.sawSustainedComment = true;
+                }
+                continue;
+            }
+            if (output.kind === "id") {
+                this._lastEventId = output.id;
+                this.initialQueryCursorActive = false;
+                continue;
+            }
+            let extractedEventId: string | undefined;
+            const context: SseTransformContext = {
+                setEventId(id: string) {
+                    if (isValidExtractedEventId(id)) {
+                        extractedEventId = id;
+                    }
+                },
+            };
+            let data: T;
+            try {
+                data = this.transformer(output.message.data, context);
+            } catch (error) {
+                const effectiveFailureId = output.message.hasExplicitId
+                    ? output.message.id
+                    : extractedEventId;
+                const deserializationError = new SseDeserializationError(
+                    "Failed to deserialize SSE event data",
+                    effectiveFailureId,
+                    output.message.event,
+                    error,
+                );
+                if (terminate) {
+                    throw deserializationError;
+                }
+                health.sawDeserializationFailure = true;
+                this.consecutiveEventFailures += 1;
+                callback(this.options.onEventFailure, deserializationError);
+                if (this.controller.signal.aborted) return;
+                if (
+                    maxConsecutiveEventFailures !== undefined &&
+                    this.consecutiveEventFailures >= maxConsecutiveEventFailures
+                ) {
+                    throw deserializationError;
+                }
+                if (output.message.hasExplicitId) {
+                    this._lastEventId = output.message.id;
+                    this.initialQueryCursorActive = false;
+                } else if (extractedEventId !== undefined) {
+                    this._lastEventId = extractedEventId;
+                    this.initialQueryCursorActive = false;
+                }
+                this._serverRetryMs = output.message.retry;
+                continue;
+            }
+            const hasOwnId =
+                output.message.hasExplicitId || extractedEventId !== undefined;
+            const effectiveId = output.message.hasExplicitId
+                ? output.message.id
+                : extractedEventId ?? this._lastEventId;
+            this.consecutiveEventFailures = 0;
+            this._lastEventId = effectiveId;
+            if (hasOwnId) {
+                this.initialQueryCursorActive = false;
+            }
+            this._serverRetryMs = output.message.retry;
+            yield {
+                message: {
+                    data,
+                    event: output.message.event,
+                    id: effectiveId,
+                    retry: output.message.retry,
+                },
+                hasOwnId,
+            };
+        }
+        if (this.controller.signal.aborted) return;
+        this._serverRetryMs = parser.retryMs;
+    }
+
     private readWithIdleTimeout(
         reader: ReadableStreamDefaultReader<Uint8Array>,
     ): Promise<ReadableStreamReadResult<Uint8Array>> {
-        const idleTimeoutMs = this.options.idleTimeoutMs;
-        if (!idleTimeoutMs || idleTimeoutMs <= 0) return reader.read();
+        const idleTimeoutMs =
+            this.options.idleTimeoutMs ?? this.metadata.defaultIdleTimeoutMs;
+        if (
+            !idleTimeoutMs ||
+            !Number.isFinite(idleTimeoutMs) ||
+            idleTimeoutMs <= 0
+        ) {
+            return reader.read();
+        }
+        if (this.controller.signal.aborted) {
+            return Promise.reject(abortReason(this.controller.signal));
+        }
         return new Promise((resolve, reject) => {
+            let settled = false;
+            const cleanup = (): void => {
+                clearTimeout(timer);
+                this.controller.signal.removeEventListener("abort", onAbort);
+            };
+            const onAbort = (): void => {
+                if (settled) return;
+                settled = true;
+                cleanup();
+                reject(abortReason(this.controller.signal));
+            };
             const timer = setTimeout(() => {
-                const error = new DOMException(
+                if (settled) return;
+                settled = true;
+                cleanup();
+                const cause = new DOMException(
                     `SSE connection was idle for ${idleTimeoutMs} ms`,
                     "TimeoutError",
                 );
-                this.activeConnectionController?.abort(error);
-                void this.cancelActiveReader(error);
-                reject(error);
+                this.activeConnectionController?.abort(cause);
+                void this.cancelActiveReader(cause);
+                reject(new FetchError(cause, cause.message));
             }, idleTimeoutMs);
+            this.controller.signal.addEventListener("abort", onAbort, {
+                once: true,
+            });
             reader.read().then(
                 (value) => {
-                    clearTimeout(timer);
+                    if (settled) return;
+                    settled = true;
+                    cleanup();
                     resolve(value);
                 },
                 (error) => {
-                    clearTimeout(timer);
+                    if (settled) return;
+                    settled = true;
+                    cleanup();
                     reject(error);
                 },
             );
         });
     }
 
-    private async connect(): Promise<SseConnection> {
+    private async connect(
+        isReconnect = false,
+        maxConnectMs?: number,
+    ): Promise<SseConnection> {
         const connectionController = new AbortController();
         this.activeConnectionController = connectionController;
         const onAbort = (): void =>
@@ -948,17 +1396,74 @@ export class SseSubscription<T> implements AsyncIterable<T> {
             this.endConnectionSignal();
             throw reason;
         }
+        let budgetTimer: ReturnType<typeof setTimeout> | undefined;
+        let budgetTimedOut = false;
+        let budgetError: DOMException | undefined;
+        const effectiveBudgetMs =
+            maxConnectMs !== undefined && Number.isFinite(maxConnectMs)
+                ? Math.min(Math.max(0, maxConnectMs), MAX_TIMEOUT_MS)
+                : undefined;
+        if (effectiveBudgetMs !== undefined) {
+            if (effectiveBudgetMs === 0) {
+                budgetTimedOut = true;
+                budgetError = new DOMException(
+                    "SSE reconnect elapsed-time budget exceeded",
+                    "TimeoutError",
+                );
+                connectionController.abort(budgetError);
+                this.endConnectionSignal();
+                throw new FetchError(
+                    budgetError,
+                    "The request was aborted",
+                );
+            }
+            budgetTimer = setTimeout(() => {
+                budgetTimedOut = true;
+                budgetError = new DOMException(
+                    "SSE reconnect elapsed-time budget exceeded",
+                    "TimeoutError",
+                );
+                connectionController.abort(budgetError);
+            }, effectiveBudgetMs);
+        }
+        const stripInitialQueryCursor =
+            !this.initialQueryCursorActive ||
+            (this._lastEventId !== undefined && this._lastEventId !== "");
         try {
             const connection = await this.awaitConnection(
                 this.connector(
                     this._lastEventId,
                     connectionController.signal,
+                    isReconnect,
+                    stripInitialQueryCursor,
                 ),
                 connectionController.signal,
             );
+            if (budgetTimer !== undefined) {
+                clearTimeout(budgetTimer);
+                budgetTimer = undefined;
+            }
             return connection;
         } catch (error) {
+            if (budgetTimer !== undefined) {
+                clearTimeout(budgetTimer);
+                budgetTimer = undefined;
+            }
             this.endConnectionSignal();
+            if (
+                budgetTimedOut &&
+                !this.controller.signal.aborted &&
+                !(error instanceof FetchError)
+            ) {
+                throw new FetchError(
+                    budgetError ??
+                        new DOMException(
+                            "SSE reconnect elapsed-time budget exceeded",
+                            "TimeoutError",
+                        ),
+                    "The request was aborted",
+                );
+            }
             throw error;
         }
     }
@@ -1011,14 +1516,23 @@ export class SseSubscription<T> implements AsyncIterable<T> {
         if (!reconnect) return this.connect();
 
         let attempt = 0;
-        const startedAt = Date.now();
+        let startedAt: number | undefined;
         const maxInitialAttempts =
             reconnect.maxInitialAttempts ??
             reconnect.maxAttempts ??
             DEFAULT_MAX_INITIAL_RECONNECT_ATTEMPTS;
         while (true) {
+            const remainingElapsedMs =
+                startedAt !== undefined &&
+                reconnect.maxElapsedMs !== undefined &&
+                Number.isFinite(reconnect.maxElapsedMs)
+                    ? Math.max(
+                          0,
+                          reconnect.maxElapsedMs - (Date.now() - startedAt),
+                      )
+                    : undefined;
             try {
-                return await this.connect();
+                return await this.connect(false, remainingElapsedMs);
             } catch (error) {
                 if (this.controller.signal.aborted) {
                     throw abortReason(this.controller.signal);
@@ -1026,6 +1540,7 @@ export class SseSubscription<T> implements AsyncIterable<T> {
                 if (!retryable(error)) {
                     throw error;
                 }
+                startedAt ??= Date.now();
                 attempt += 1;
                 if (attempt > maxInitialAttempts) {
                     throw error;

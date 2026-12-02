@@ -172,15 +172,7 @@ behavior is reviewed and the pinned fingerprint is updated deliberately.
 
 ### 7. Typed Server-Sent Events — vendor extension + validator + forked template
 
-OpenAPI 3.0/3.1 can declare `text/event-stream` but cannot describe the schema of
-each independently framed `data:` item, and `typescript-fetch` otherwise buffers
-the body and calls `response.json()`. Approved operations carry
-`x-typescript-fetch-sse` in the target overlay; optional companion extensions
-declare reconnect behavior and the sandbox operation-server index. Terminal
-query parameters and the Last-Event-ID header are marked on their actual
-Parameter Objects, allowing the template to use OpenAPI Generator's resolved
-`paramName` rather than guessing wire-to-TypeScript names. The pinned upstream
-specs remain unchanged.
+OpenAPI 3.0/3.1 can declare `text/event-stream` but cannot describe the schema of each independently framed `data:` item, and `typescript-fetch` otherwise buffers the body and calls `response.json()`. Approved operations carry `x-typescript-fetch-sse` in the target overlay; optional companion extensions declare reconnect behavior, operation-level default idle timeouts (`x-typescript-fetch-sse-idle-timeout-ms`), initial cursor query parameters (`x-typescript-fetch-sse-initial-cursor`), and the sandbox operation-server index. Terminal query parameters, initial cursor query parameters, and the Last-Event-ID header are marked on their actual Parameter Objects, allowing the template to use OpenAPI Generator's resolved `paramName` and wire `baseName` rather than guessing wire-to-TypeScript names. The pinned upstream specs remain unchanged.
 
 `src/sseContract.ts` fails generation when an SSE response is unmarked, a marker
 is stale or malformed, path/response references are unresolved or cyclic,

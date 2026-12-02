@@ -452,6 +452,51 @@ describe("SSE generation contract", () => {
     expect(() => assertSseContracts(document(misplaced))).toThrowError(
       /only valid on query parameters/,
     );
+
+    const misplacedInitialCursor = operation({
+      "x-typescript-fetch-sse": true,
+      parameters: [
+        {
+          name: "since",
+          in: "header",
+          "x-typescript-fetch-sse-initial-cursor": true,
+        },
+      ],
+    });
+    expect(() =>
+      assertSseContracts(document(misplacedInitialCursor)),
+    ).toThrowError(/x-typescript-fetch-sse-initial-cursor.*only valid on query/);
+  });
+
+  it("validates x-typescript-fetch-sse-initial-cursor on query parameters and rejects it on non-SSE ops", () => {
+    const valid = operation({
+      "x-typescript-fetch-sse": true,
+      parameters: [
+        {
+          name: "since",
+          in: "query",
+          schema: { type: "string" },
+          "x-typescript-fetch-sse-initial-cursor": true,
+        },
+      ],
+    });
+    expect(() => assertSseContracts(document(valid))).not.toThrow();
+
+    const nonSse = {
+      ...operation(),
+      responses: { "200": { content: { "application/json": {} } } },
+      parameters: [
+        {
+          name: "since",
+          in: "query",
+          schema: { type: "string" },
+          "x-typescript-fetch-sse-initial-cursor": true,
+        },
+      ],
+    };
+    expect(() => assertSseContracts(document(nonSse))).toThrowError(
+      /SSE parameter extensions require x-typescript-fetch-sse: true/,
+    );
   });
 
   it("rejects unsafe server URL components", () => {
@@ -472,5 +517,40 @@ describe("SSE generation contract", () => {
         ),
       ).toThrowError(/must use a concrete HTTPS URL/);
     }
+  });
+
+  it("validates x-typescript-fetch-sse-idle-timeout-ms as a positive 32-bit integer on SSE operations", () => {
+    expect(() =>
+      assertSseContracts(
+        document(
+          operation({
+            "x-typescript-fetch-sse": true,
+            "x-typescript-fetch-sse-idle-timeout-ms": 45_000,
+          }),
+        ),
+      ),
+    ).not.toThrow();
+
+    for (const badValue of [0, -1, 1.5, 0x80000000, "45000"]) {
+      expect(() =>
+        assertSseContracts(
+          document(
+            operation({
+              "x-typescript-fetch-sse": true,
+              "x-typescript-fetch-sse-idle-timeout-ms": badValue,
+            }),
+          ),
+        ),
+      ).toThrowError(/x-typescript-fetch-sse-idle-timeout-ms must be a positive 32-bit integer/);
+    }
+
+    const nonSse = {
+      ...operation(),
+      responses: { "200": { content: { "application/json": {} } } },
+      "x-typescript-fetch-sse-idle-timeout-ms": 45_000,
+    };
+    expect(() => assertSseContracts(document(nonSse))).toThrowError(
+      /requires x-typescript-fetch-sse: true/,
+    );
   });
 });
