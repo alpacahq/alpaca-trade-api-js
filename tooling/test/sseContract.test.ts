@@ -585,6 +585,232 @@ describe("SSE generation contract", () => {
     expect(() => assertSseContracts(nestedOneOf)).not.toThrow();
   });
 
+  it("fails closed on unsupported strict SSE OpenAPI constructs", () => {
+    const withEventSchema = (eventSchema: Record<string, unknown>, extraSchemas?: Record<string, unknown>) => {
+      const doc = document(
+        operation({ "x-typescript-fetch-sse": true }),
+      ) as Record<string, any>;
+      doc.components.schemas = {
+        Event: eventSchema,
+        ...extraSchemas,
+      };
+      return doc;
+    };
+
+    // Schema-level and property-level anyOf
+    expect(() =>
+      assertSseContracts(
+        withEventSchema(
+          {
+            "x-ts-strict-sse-model": true,
+            anyOf: [{ $ref: "#/components/schemas/Leaf" }],
+          },
+          { Leaf: { type: "object", "x-ts-strict-sse-model": true } },
+        ),
+      ),
+    ).toThrowError(/unsupported anyOf union/);
+
+    expect(() =>
+      assertSseContracts(
+        withEventSchema(
+          {
+            type: "object",
+            "x-ts-strict-sse-model": true,
+            properties: {
+              payload: {
+                anyOf: [{ $ref: "#/components/schemas/Leaf" }],
+              },
+            },
+          },
+          { Leaf: { type: "object", "x-ts-strict-sse-model": true } },
+        ),
+      ),
+    ).toThrowError(/unsupported anyOf union/);
+
+    // additionalProperties: true and schema map fail closed, while false is permitted
+    expect(() =>
+      assertSseContracts(
+        withEventSchema({
+          type: "object",
+          "x-ts-strict-sse-model": true,
+          additionalProperties: true,
+        }),
+      ),
+    ).toThrowError(/unsupported additionalProperties/);
+
+    expect(() =>
+      assertSseContracts(
+        withEventSchema({
+          type: "object",
+          "x-ts-strict-sse-model": true,
+          properties: {
+            tags: {
+              type: "object",
+              additionalProperties: { type: "string" },
+            },
+          },
+        }),
+      ),
+    ).toThrowError(/unsupported additionalProperties/);
+
+    expect(() =>
+      assertSseContracts(
+        withEventSchema({
+          type: "object",
+          "x-ts-strict-sse-model": true,
+          additionalProperties: false,
+          properties: {
+            id: { type: "string" },
+          },
+        }),
+      ),
+    ).not.toThrow();
+
+    // Inline free-form object property fails closed
+    expect(() =>
+      assertSseContracts(
+        withEventSchema({
+          type: "object",
+          "x-ts-strict-sse-model": true,
+          properties: {
+            meta: { type: "object" },
+          },
+        }),
+      ),
+    ).toThrowError(/unsupported inline free-form object schema/);
+
+    // Unresolved property, allOf, and oneOf $refs fail closed
+    expect(() =>
+      assertSseContracts(
+        withEventSchema({
+          type: "object",
+          "x-ts-strict-sse-model": true,
+          properties: {
+            missing: { $ref: "#/components/schemas/DoesNotExist" },
+          },
+        }),
+      ),
+    ).toThrowError(/unresolved or cyclic/);
+
+    expect(() =>
+      assertSseContracts(
+        withEventSchema({
+          type: "object",
+          "x-ts-strict-sse-model": true,
+          allOf: [{ $ref: "#/components/schemas/DoesNotExist" }],
+        }),
+      ),
+    ).toThrowError(/unresolved or cyclic/);
+
+    expect(() =>
+      assertSseContracts(
+        withEventSchema({
+          "x-ts-strict-sse-model": true,
+          oneOf: [{ $ref: "#/components/schemas/DoesNotExist" }],
+        }),
+      ),
+    ).toThrowError(/unresolved or cyclic/);
+
+    // Non-composite oneOf variant fails closed
+    expect(() =>
+      assertSseContracts(
+        withEventSchema({
+          "x-ts-strict-sse-model": true,
+          oneOf: [{ type: "string" }],
+        }),
+      ),
+    ).toThrowError(/must be a composite object model/);
+
+    // uniqueItems: true (Set) fails closed
+    expect(() =>
+      assertSseContracts(
+        withEventSchema(
+          {
+            type: "object",
+            "x-ts-strict-sse-model": true,
+            properties: {
+              items: {
+                type: "array",
+                uniqueItems: true,
+                items: { $ref: "#/components/schemas/Leaf" },
+              },
+            },
+          },
+          { Leaf: { type: "object", "x-ts-strict-sse-model": true } },
+        ),
+      ),
+    ).toThrowError(/unsupported uniqueItems/);
+
+    // Non-composite and missing array items fail closed
+    expect(() =>
+      assertSseContracts(
+        withEventSchema({
+          type: "object",
+          "x-ts-strict-sse-model": true,
+          properties: {
+            labels: {
+              type: "array",
+              items: { type: "string" },
+            },
+          },
+        }),
+      ),
+    ).toThrowError(/unsupported non-composite items schema/);
+
+    expect(() =>
+      assertSseContracts(
+        withEventSchema({
+          type: "object",
+          "x-ts-strict-sse-model": true,
+          properties: {
+            untyped: {
+              type: "array",
+            },
+          },
+        }),
+      ),
+    ).toThrowError(/missing or unresolved items schema/);
+
+    // Required nullable properties fail closed; optional nullable properties remain allowed
+    expect(() =>
+      assertSseContracts(
+        withEventSchema({
+          type: "object",
+          "x-ts-strict-sse-model": true,
+          required: ["note"],
+          properties: {
+            note: { type: "string", nullable: true },
+          },
+        }),
+      ),
+    ).toThrowError(/required SSE property .* is nullable/);
+
+    expect(() =>
+      assertSseContracts(
+        withEventSchema({
+          type: "object",
+          "x-ts-strict-sse-model": true,
+          required: ["note"],
+          properties: {
+            note: { type: ["string", "null"] },
+          },
+        }),
+      ),
+    ).toThrowError(/required SSE property .* is nullable/);
+
+    expect(() =>
+      assertSseContracts(
+        withEventSchema({
+          type: "object",
+          "x-ts-strict-sse-model": true,
+          properties: {
+            note: { type: "string", nullable: true },
+          },
+        }),
+      ),
+    ).not.toThrow();
+  });
+
   it("rejects unsafe server URL components", () => {
     for (const url of [
       "https://user@example.com",

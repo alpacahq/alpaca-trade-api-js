@@ -350,7 +350,7 @@ interface DeliveredSseMessage<T> {
 interface ConnectionHealthState {
     openedAt: number;
     sawSustainedComment: boolean;
-    sawUnprogressedEvent: boolean;
+    sawDeserializationFailure: boolean;
 }
 
 type ParserOutput =
@@ -950,7 +950,7 @@ export class SseSubscription<T> implements AsyncIterable<T> {
                 const health: ConnectionHealthState = {
                     openedAt: Date.now(),
                     sawSustainedComment: false,
-                    sawUnprogressedEvent: false,
+                    sawDeserializationFailure: false,
                 };
                 let madeDataProgress = false;
                 let failure: unknown;
@@ -969,8 +969,6 @@ export class SseSubscription<T> implements AsyncIterable<T> {
                             reconnectAttempt = 0;
                             reconnectStartedAt = undefined;
                             resumeCursorId = undefined;
-                        } else {
-                            health.sawUnprogressedEvent = true;
                         }
                         yield message;
                     }
@@ -996,7 +994,8 @@ export class SseSubscription<T> implements AsyncIterable<T> {
 
                 const quietStreamWasHealthy =
                     !madeDataProgress &&
-                    !health.sawUnprogressedEvent &&
+                    !health.sawDeserializationFailure &&
+                    !(failure instanceof SseServerCommentRetryError) &&
                     health.sawSustainedComment;
                 const receivedProgress =
                     madeDataProgress || quietStreamWasHealthy;
@@ -1273,7 +1272,7 @@ export class SseSubscription<T> implements AsyncIterable<T> {
                 if (terminate) {
                     throw deserializationError;
                 }
-                health.sawUnprogressedEvent = true;
+                health.sawDeserializationFailure = true;
                 this.consecutiveEventFailures += 1;
                 callback(this.options.onEventFailure, deserializationError);
                 if (this.controller.signal.aborted) return;

@@ -136,7 +136,32 @@ function isCompositeSseModel(schema: JsonObject): boolean {
     schema.type === "object" ||
     object(schema.properties) !== undefined ||
     Array.isArray(schema.allOf) ||
-    Array.isArray(schema.oneOf)
+    Array.isArray(schema.oneOf) ||
+    Array.isArray(schema.anyOf)
+  );
+}
+
+function isInlineFreeFormObjectSchema(
+  rawSchema: unknown,
+  resolved: JsonObject,
+): boolean {
+  const ref = object(rawSchema)?.$ref;
+  return (
+    typeof ref !== "string" &&
+    resolved.type === "object" &&
+    object(resolved.properties) === undefined &&
+    !Array.isArray(resolved.allOf) &&
+    !Array.isArray(resolved.oneOf) &&
+    !Array.isArray(resolved.anyOf) &&
+    resolved[ACTIVITY_EVENT_V2_DETAILS] !== true
+  );
+}
+
+function isNullableSchema(rawSchema: unknown, resolved: JsonObject): boolean {
+  return (
+    resolved.nullable === true ||
+    object(rawSchema)?.nullable === true ||
+    (Array.isArray(resolved.type) && resolved.type.includes("null"))
   );
 }
 
@@ -153,6 +178,10 @@ function assertStrictSseSchema(
   }
   if (visited.has(schema)) return;
   visited.add(schema);
+
+  if (Array.isArray(schema.anyOf)) {
+    fail(label, `SSE schema ${schemaLabel} uses unsupported anyOf union`);
+  }
 
   const discriminator = object(schema.discriminator);
   const mapping = object(discriminator?.mapping);
@@ -179,19 +208,7 @@ function assertStrictSseSchema(
     fail(label, `SSE schema ${schemaLabel} is missing ${STRICT_SSE_MODEL}: true`);
   }
 
-  if (Array.isArray(schema.oneOf)) {
-    for (const [index, rawVariant] of schema.oneOf.entries()) {
-      const variant = resolveLocalRef(root, rawVariant);
-      if (variant && isCompositeSseModel(variant)) {
-        const refName =
-          object(rawVariant)?.$ref && typeof object(rawVariant)?.$ref === "string"
-            ? String(object(rawVariant)?.$ref)
-            : `${schemaLabel}.oneOf[${index}]`;
-        assertStrictSseSchema(root, label, variant, refName, visited);
-      }
-    }
-  }
-
+  const requiredProperties = collectObjectProperties(root, schema).required;
   const seenAncestors = new Set<JsonObject>();
   const walkProperties = (
     container: JsonObject,
@@ -199,34 +216,138 @@ function assertStrictSseSchema(
   ): void => {
     if (seenAncestors.has(container)) return;
     seenAncestors.add(container);
+
+    if (Array.isArray(container.anyOf)) {
+      fail(label, `SSE schema ${containerLabel} uses unsupported anyOf union`);
+    }
+    if (
+      container.additionalProperties === true ||
+      object(container.additionalProperties) !== undefined
+    ) {
+      fail(
+        label,
+        `SSE schema ${containerLabel} uses unsupported additionalProperties map/free-form schema`,
+      );
+    }
+
+    if (Array.isArray(container.oneOf)) {
+      for (const [index, rawVariant] of container.oneOf.entries()) {
+        const variantRef = object(rawVariant)?.$ref;
+        const refName =
+          typeof variantRef === "string"
+            ? variantRef
+            : `${containerLabel}.oneOf[${index}]`;
+        const variant = resolveLocalRef(root, rawVariant);
+        if (!variant) {
+          fail(label, `SSE schema ${refName} is unresolved or cyclic`);
+        }
+        if (!isCompositeSseModel(variant)) {
+          fail(
+            label,
+            `SSE schema ${refName} must be a composite object model for strict oneOf validation`,
+          );
+        }
+        assertStrictSseSchema(root, label, variant, refName, visited);
+      }
+    }
+
     const properties = object(container.properties);
     for (const [propName, rawProp] of Object.entries(properties ?? {})) {
-      const prop = resolveLocalRef(root, rawProp);
-      if (!prop) continue;
       const propRef = object(rawProp)?.$ref;
       const propLabel =
         typeof propRef === "string"
           ? propRef
           : `${containerLabel}.properties.${propName}`;
+      const prop = resolveLocalRef(root, rawProp);
+      if (!prop) {
+        fail(label, `SSE schema ${propLabel} is unresolved or cyclic`);
+      }
+      if (
+        requiredProperties.has(propName) &&
+        isNullableSchema(rawProp, prop)
+      ) {
+        fail(
+          label,
+          `required SSE property ${containerLabel}.properties.${propName} is nullable, which is not supported by strict SSE validation`,
+        );
+      }
+      if (prop.uniqueItems === true) {
+        fail(
+          label,
+          `SSE property ${propLabel} uses unsupported uniqueItems set schema`,
+        );
+      }
+      if (Array.isArray(prop.anyOf)) {
+        fail(label, `SSE schema ${propLabel} uses unsupported anyOf union`);
+      }
+      if (
+        prop.additionalProperties === true ||
+        object(prop.additionalProperties) !== undefined
+      ) {
+        fail(
+          label,
+          `SSE schema ${propLabel} uses unsupported additionalProperties map/free-form schema`,
+        );
+      }
+      if (isInlineFreeFormObjectSchema(rawProp, prop)) {
+        fail(
+          label,
+          `SSE property ${propLabel} uses unsupported inline free-form object schema`,
+        );
+      }
       if (isCompositeSseModel(prop)) {
         assertStrictSseSchema(root, label, prop, propLabel, visited);
       } else if (prop.type === "array") {
         const rawItems = prop.items;
+        const itemRef = object(rawItems)?.$ref;
+        const itemLabel =
+          typeof itemRef === "string" ? itemRef : `${propLabel}.items`;
         const item = resolveLocalRef(root, rawItems);
-        if (item && isCompositeSseModel(item)) {
-          const itemRef = object(rawItems)?.$ref;
-          const itemLabel =
-            typeof itemRef === "string" ? itemRef : `${propLabel}.items`;
-          assertStrictSseSchema(root, label, item, itemLabel, visited);
+        if (!item) {
+          fail(
+            label,
+            `SSE array property ${propLabel} has missing or unresolved items schema`,
+          );
         }
+        if (Array.isArray(item.anyOf)) {
+          fail(label, `SSE schema ${itemLabel} uses unsupported anyOf union`);
+        }
+        if (
+          item.additionalProperties === true ||
+          object(item.additionalProperties) !== undefined
+        ) {
+          fail(
+            label,
+            `SSE schema ${itemLabel} uses unsupported additionalProperties map/free-form schema`,
+          );
+        }
+        if (isInlineFreeFormObjectSchema(rawItems, item)) {
+          fail(
+            label,
+            `SSE array property ${propLabel} uses unsupported inline free-form object items schema`,
+          );
+        }
+        if (!isCompositeSseModel(item)) {
+          fail(
+            label,
+            `SSE array property ${propLabel} uses unsupported non-composite items schema`,
+          );
+        }
+        assertStrictSseSchema(root, label, item, itemLabel, visited);
       }
     }
     if (Array.isArray(container.allOf)) {
       for (const [index, rawBranch] of container.allOf.entries()) {
+        const branchRef = object(rawBranch)?.$ref;
+        const branchLabel =
+          typeof branchRef === "string"
+            ? branchRef
+            : `${containerLabel}.allOf[${index}]`;
         const branch = resolveLocalRef(root, rawBranch);
-        if (branch) {
-          walkProperties(branch, `${containerLabel}.allOf[${index}]`);
+        if (!branch) {
+          fail(label, `SSE schema ${branchLabel} is unresolved or cyclic`);
         }
+        walkProperties(branch, branchLabel);
       }
     }
   };

@@ -3465,6 +3465,171 @@ describe('generated SSE operation metadata', () => {
             await vi.advanceTimersByTimeAsync(20_000);
             await poisonRejected;
             expect(poisonConnector).toHaveBeenCalledTimes(3);
+
+            // Inclusive Last-Event-ID replay followed by >= 5s keepalive heartbeats
+            // and clean proxy EOF MUST still count as a healthy quiet recycle.
+            let replayCalls = 0;
+            const seenLastEventIds: Array<string | undefined> = [];
+            const replayQuietConnector = vi.fn(async (lastEventId?: string) => {
+                replayCalls += 1;
+                seenLastEventIds.push(lastEventId);
+                if (replayCalls <= 5) {
+                    const attemptNumber = replayCalls;
+                    return {
+                        response: new Response(
+                            new ReadableStream<Uint8Array>({
+                                start(controller) {
+                                    controller.enqueue(
+                                        encoder.encode(
+                                            `id: evt-1\ndata: {"seq":1,"attempt":${attemptNumber}}\n\n`,
+                                        ),
+                                    );
+                                    setTimeout(() => {
+                                        controller.enqueue(
+                                            encoder.encode(': heartbeat\n\n'),
+                                        );
+                                        controller.close();
+                                    }, 5_000);
+                                },
+                            }),
+                            { headers: { 'Content-Type': 'text/event-stream' } },
+                        ),
+                        url: 'https://stream.example.test/events',
+                    };
+                }
+                return {
+                    response: new Response(null, { status: 204 }),
+                    url: 'https://stream.example.test/events',
+                };
+            });
+            const replayQuietRaw = await SSEApiResponse.open(
+                replayQuietConnector,
+                (data) => JSON.parse(data) as { seq: number; attempt: number },
+                {
+                    reconnect: {
+                        initialDelayMs: 100,
+                        maxDelayMs: 100,
+                        maxAttempts: 2,
+                        maxElapsedMs: 500,
+                    },
+                },
+                { reconnect: true },
+            );
+            const replayQuietStream = await replayQuietRaw.value();
+            const replayQuietDone = collect(replayQuietStream);
+            await vi.advanceTimersByTimeAsync(35_000);
+            await expect(replayQuietDone).resolves.toEqual([
+                { seq: 1, attempt: 1 },
+                { seq: 1, attempt: 2 },
+                { seq: 1, attempt: 3 },
+                { seq: 1, attempt: 4 },
+                { seq: 1, attempt: 5 },
+            ]);
+            await expect(replayQuietStream.closed).resolves.toEqual({
+                reason: 'eof',
+            });
+            expect(replayQuietConnector).toHaveBeenCalledTimes(6);
+            expect(seenLastEventIds).toEqual([
+                undefined,
+                'evt-1',
+                'evt-1',
+                'evt-1',
+                'evt-1',
+                'evt-1',
+            ]);
+
+            // >= 5s keepalive heartbeats followed by a slow-consumer drop comment
+            // (with inclusive replay) must NOT reset maxAttempts.
+            let slowDropCalls = 0;
+            const slowDropConnector = vi.fn(async () => {
+                slowDropCalls += 1;
+                return {
+                    response: new Response(
+                        new ReadableStream<Uint8Array>({
+                            start(controller) {
+                                controller.enqueue(
+                                    encoder.encode(
+                                        'id: evt-1\ndata: {"seq":1}\n\n',
+                                    ),
+                                );
+                                setTimeout(() => {
+                                    controller.enqueue(
+                                        encoder.encode(
+                                            ': heartbeat\n\n: you are reading too slowly, dropped 3 messages\n\n',
+                                        ),
+                                    );
+                                    controller.close();
+                                }, 5_000);
+                            },
+                        }),
+                        { headers: { 'Content-Type': 'text/event-stream' } },
+                    ),
+                    url: 'https://stream.example.test/events',
+                };
+            });
+            const slowDropRaw = await SSEApiResponse.open(
+                slowDropConnector,
+                (data) => JSON.parse(data),
+                {
+                    reconnect: {
+                        initialDelayMs: 10,
+                        maxDelayMs: 10,
+                        maxAttempts: 2,
+                    },
+                },
+                { reconnect: true },
+            );
+            const slowDropStream = await slowDropRaw.value();
+            const slowDropRejected = expect(
+                collect(slowDropStream),
+            ).rejects.toBeInstanceOf(SseProtocolError);
+            await vi.advanceTimersByTimeAsync(30_000);
+            await slowDropRejected;
+            expect(slowDropCalls).toBe(3);
+
+            // >= 5s keepalive heartbeats followed by `: internal server error`
+            // must NOT reset maxAttempts.
+            let serverErrCalls = 0;
+            const serverErrConnector = vi.fn(async () => {
+                serverErrCalls += 1;
+                return {
+                    response: new Response(
+                        new ReadableStream<Uint8Array>({
+                            start(controller) {
+                                setTimeout(() => {
+                                    controller.enqueue(
+                                        encoder.encode(
+                                            ': heartbeat\n\n: internal server error\n\n',
+                                        ),
+                                    );
+                                    controller.close();
+                                }, 5_000);
+                            },
+                        }),
+                        { headers: { 'Content-Type': 'text/event-stream' } },
+                    ),
+                    url: 'https://stream.example.test/events',
+                };
+            });
+            const serverErrRaw = await SSEApiResponse.open(
+                serverErrConnector,
+                (data) => data,
+                {
+                    reconnect: {
+                        initialDelayMs: 10,
+                        maxDelayMs: 10,
+                        maxAttempts: 2,
+                    },
+                },
+                { reconnect: true },
+            );
+            const serverErrStream = await serverErrRaw.value();
+            const serverErrRejected = expect(
+                collect(serverErrStream),
+            ).rejects.toBeInstanceOf(SseProtocolError);
+            await vi.advanceTimersByTimeAsync(30_000);
+            await serverErrRejected;
+            expect(serverErrCalls).toBe(3);
         } finally {
             vi.useRealTimers();
         }
