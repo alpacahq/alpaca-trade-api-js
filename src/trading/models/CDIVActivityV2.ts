@@ -184,14 +184,14 @@ export function instanceOfCDIVActivityV2(value: object): value is CDIVActivityV2
     if (value['dueBillOnDate'] !== undefined && (!(value['dueBillOnDate'] instanceof Date) || Number.isNaN(value['dueBillOnDate'].getTime()))) return false;
     if (value['exDate'] !== undefined && (!(value['exDate'] instanceof Date) || Number.isNaN(value['exDate'].getTime()))) return false;
     if (!('foreign' in value) || value['foreign'] === undefined) return false;
-    if (typeof value['foreign'] !== 'string') return false;
+    if (!(Object.values(CDIVActivityV2ForeignEnum) as unknown[]).includes(value['foreign'])) return false;
     if (value['isin'] !== undefined && typeof value['isin'] !== 'string') return false;
     if (value['payableDate'] !== undefined && (!(value['payableDate'] instanceof Date) || Number.isNaN(value['payableDate'].getTime()))) return false;
     if (!('rate' in value) || value['rate'] === undefined) return false;
     if (typeof value['rate'] !== 'string') return false;
     if (value['recordDate'] !== undefined && (!(value['recordDate'] instanceof Date) || Number.isNaN(value['recordDate'].getTime()))) return false;
     if (!('special' in value) || value['special'] === undefined) return false;
-    if (typeof value['special'] !== 'string') return false;
+    if (!(Object.values(CDIVActivityV2SpecialEnum) as unknown[]).includes(value['special'])) return false;
     if (!('symbol' in value) || value['symbol'] === undefined) return false;
     if (typeof value['symbol'] !== 'string') return false;
     if (!('cashPayout' in value) || value['cashPayout'] === undefined) return false;

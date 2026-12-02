@@ -145,7 +145,7 @@ export function instanceOfActivityV2DetailTRD(value: object): value is ActivityV
     if (typeof value['cumQty'] !== 'string') return false;
     if (value['cusip'] !== undefined && typeof value['cusip'] !== 'string') return false;
     if (!('executionType' in value) || value['executionType'] === undefined) return false;
-    if (typeof value['executionType'] !== 'string') return false;
+    if (!(Object.values(ActivityV2DetailTRDExecutionTypeEnum) as unknown[]).includes(value['executionType'])) return false;
     if (!('leavesQty' in value) || value['leavesQty'] === undefined) return false;
     if (typeof value['leavesQty'] !== 'string') return false;
     if (!('orderId' in value) || value['orderId'] === undefined) return false;
@@ -154,7 +154,7 @@ export function instanceOfActivityV2DetailTRD(value: object): value is ActivityV
     if (typeof value['orderStatus'] !== 'string') return false;
     if (value['settlementCurrency'] !== undefined && typeof value['settlementCurrency'] !== 'string') return false;
     if (!('side' in value) || value['side'] === undefined) return false;
-    if (typeof value['side'] !== 'string') return false;
+    if (!(Object.values(ActivityV2DetailTRDSideEnum) as unknown[]).includes(value['side'])) return false;
     if (!('symbol' in value) || value['symbol'] === undefined) return false;
     if (typeof value['symbol'] !== 'string') return false;
     if (containsInvalidDate(value)) return false;

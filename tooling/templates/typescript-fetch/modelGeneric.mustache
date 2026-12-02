@@ -384,6 +384,14 @@ export function instanceOf{{classname}}(value: object): value is {{classname}} {
     {{/isDateTimeType}}
     {{^isDateType}}
     {{^isDateTimeType}}
+    {{#isEnum}}
+    {{^isArray}}
+    {{^isMap}}
+    if (!(Object.values({{classname}}{{enumName}}) as unknown[]).includes(value['{{name}}'])) return false;
+    {{/isMap}}
+    {{/isArray}}
+    {{/isEnum}}
+    {{^isEnum}}
     {{#isString}}
     {{^isEnumRef}}
     if (typeof value['{{name}}'] !== 'string') return false;
@@ -395,6 +403,7 @@ export function instanceOf{{classname}}(value: object): value is {{classname}} {
     {{#isNumeric}}
     if (typeof value['{{name}}'] !== 'number' || Number.isNaN(value['{{name}}'])) return false;
     {{/isNumeric}}
+    {{/isEnum}}
     {{^isPrimitiveType}}
     {{#isArray}}
     {{^uniqueItems}}
@@ -428,6 +437,14 @@ export function instanceOf{{classname}}(value: object): value is {{classname}} {
     {{/isDateTimeType}}
     {{^isDateType}}
     {{^isDateTimeType}}
+    {{#isEnum}}
+    {{^isArray}}
+    {{^isMap}}
+    if (value['{{name}}'] !== undefined{{#isNullable}} && value['{{name}}'] !== null{{/isNullable}} && !(Object.values({{classname}}{{enumName}}) as unknown[]).includes(value['{{name}}'])) return false;
+    {{/isMap}}
+    {{/isArray}}
+    {{/isEnum}}
+    {{^isEnum}}
     {{#isString}}
     {{^isEnumRef}}
     {{^vendorExtensions.x-ts-preserve-explicit-null}}
@@ -441,6 +458,7 @@ export function instanceOf{{classname}}(value: object): value is {{classname}} {
     {{#isNumeric}}
     if (value['{{name}}'] !== undefined && (typeof value['{{name}}'] !== 'number' || Number.isNaN(value['{{name}}']))) return false;
     {{/isNumeric}}
+    {{/isEnum}}
     {{^isPrimitiveType}}
     {{#isArray}}
     {{^uniqueItems}}

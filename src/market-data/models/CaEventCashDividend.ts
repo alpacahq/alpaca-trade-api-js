@@ -177,7 +177,7 @@ export function instanceOfCaEventCashDividend(value: object): value is CaEventCa
     if (value['recordDate'] !== undefined && (!(value['recordDate'] instanceof Date) || Number.isNaN(value['recordDate'].getTime()))) return false;
     if (!('special' in value) || value['special'] === undefined) return false;
     if (typeof value['special'] !== 'boolean') return false;
-    if (value['subType'] !== undefined && typeof value['subType'] !== 'string') return false;
+    if (value['subType'] !== undefined && !(Object.values(CaEventCashDividendSubTypeEnum) as unknown[]).includes(value['subType'])) return false;
     if (!('symbol' in value) || value['symbol'] === undefined) return false;
     if (typeof value['symbol'] !== 'string') return false;
     if (containsInvalidDate(value)) return false;

@@ -3086,6 +3086,170 @@ describe('generated SSE operation metadata', () => {
         ]);
     });
 
+    it('rejects invalid inline enum values on required and optional strict SSE model fields', async () => {
+        const baseActivity = {
+            at: '2026-01-02T14:43:59Z',
+            currency: 'USD',
+            executed_at: '2026-01-02T14:43:59Z',
+            ref_id: 'ref-enum',
+            settle_date: '2026-01-05',
+            status: 'executed',
+        };
+        const validFillDetails = {
+            asset_id: 'asset-1',
+            cum_qty: '1',
+            execution_type: 'fill',
+            leaves_qty: '0',
+            order_id: 'order-1',
+            order_status: 'filled',
+            side: 'buy',
+            symbol: 'AAPL',
+        };
+        const badSide = {
+            ...baseActivity,
+            activity_type: 'FILL',
+            event_id: '01J00000000000000000000201',
+            details: { ...validFillDetails, side: 'hold' },
+        };
+        const badExecutionType = {
+            ...baseActivity,
+            activity_type: 'FILL',
+            event_id: '01J00000000000000000000202',
+            details: { ...validFillDetails, execution_type: 'bogus' },
+        };
+        const badDividendForeign = {
+            ...baseActivity,
+            activity_type: 'DIV',
+            activity_subtype: 'CDIV',
+            event_id: '01J00000000000000000000203',
+            details: {
+                system_date: '2026-01-02',
+                position_date: '2026-01-02',
+                cusip: '037833100',
+                rate: '0.24',
+                foreign: 'banana',
+                special: 'false',
+                symbol: 'AAPL',
+                cash_payout: '24',
+                entitled_qty: '100',
+            },
+        };
+        const validFill = {
+            ...baseActivity,
+            activity_type: 'FILL',
+            event_id: '01J00000000000000000000204',
+            details: validFillDetails,
+        };
+
+        const tradingFailures: SseDeserializationError[] = [];
+        const tradingApi = new trading.EventsApi(
+            new trading.Configuration({
+                fetchApi: async () =>
+                    chunkedResponse([
+                        `data: ${JSON.stringify(badSide)}\n\n` +
+                            `data: ${JSON.stringify(badExecutionType)}\n\n` +
+                            `data: ${JSON.stringify(badDividendForeign)}\n\n` +
+                            `data: ${JSON.stringify(validFill)}\n\n`,
+                    ]),
+            }),
+        );
+        const activityStream = await tradingApi.subscribeToActivitiesSSE(
+            { untilId: '01J00000000000000000000204' },
+            { onEventFailure: (err) => tradingFailures.push(err) },
+        );
+        const activities = await collect(activityStream);
+        expect(activities.map((e) => e.eventId)).toEqual([
+            '01J00000000000000000000204',
+        ]);
+        expect(tradingFailures.map((f) => f.eventId)).toEqual([
+            '01J00000000000000000000201',
+            '01J00000000000000000000202',
+            '01J00000000000000000000203',
+        ]);
+
+        // Also rejects under deserializationFailure: "terminate".
+        const terminatingApi = new trading.EventsApi(
+            new trading.Configuration({
+                fetchApi: async () =>
+                    chunkedResponse([`data: ${JSON.stringify(badSide)}\n\n`]),
+            }),
+        );
+        const terminatingStream = await terminatingApi.subscribeToActivitiesSSE(
+            { untilId: '01J00000000000000000000204' },
+            { deserializationFailure: 'terminate' },
+        );
+        await expect(collect(terminatingStream)).rejects.toBeInstanceOf(
+            SseDeserializationError,
+        );
+
+        // Optional inline enums on Market Data corporate-action models (sub_type, lottery_type) and envelope eventType.
+        const validCaDividend = {
+            action: 'insert',
+            at: '2026-09-25T12:00:00Z',
+            event_id: '01K00000000000000000000210',
+            event_type: 'cash_dividend_corporateaction_event',
+            region: 'us',
+            ca: {
+                id: 'ca-id-1',
+                process_date: '2026-09-25',
+                cusip: '037833100',
+                ex_date: '2026-09-25',
+                foreign: false,
+                rate: '0.24',
+                special: false,
+                sub_type: 'interest',
+                symbol: 'AAPL',
+            },
+        };
+        const badCaSubType = {
+            ...validCaDividend,
+            event_id: '01K00000000000000000000208',
+            ca: { ...validCaDividend.ca, sub_type: 'bogus_sub_type' },
+        };
+        const badCaLotteryType = {
+            action: 'insert',
+            at: '2026-09-25T12:00:00Z',
+            event_id: '01K00000000000000000000209',
+            event_type: 'equity_partial_call_corporateaction_event',
+            region: 'us',
+            ca: {
+                id: 'pc-1',
+                process_date: '2026-09-25',
+                symbol: 'AAPL',
+                lottery_type: 'bogus_lottery',
+            },
+        };
+        const caFailures: SseDeserializationError[] = [];
+        const caApi = new marketData.CorporateActionsApi(
+            new marketData.Configuration({
+                fetchApi: async () =>
+                    chunkedResponse([
+                        `data: ${JSON.stringify(badCaSubType)}\n\n` +
+                            `data: ${JSON.stringify(badCaLotteryType)}\n\n` +
+                            `data: ${JSON.stringify(validCaDividend)}\n\n`,
+                    ]),
+            }),
+        );
+        const caStream = await caApi.subscribeToCorporateActionsEventsSSE(
+            { untilId: '01K00000000000000000000210' },
+            { onEventFailure: (err) => caFailures.push(err) },
+        );
+        const caEvents = await collect(caStream);
+        expect(caEvents.map((e) => e.eventId)).toEqual([
+            '01K00000000000000000000210',
+        ]);
+        expect(caFailures.map((f) => f.eventId)).toEqual([
+            '01K00000000000000000000208',
+            '01K00000000000000000000209',
+        ]);
+        expect(
+            marketData.instanceOfCorporateActionEventCashDividend({
+                ...caEvents[0]!,
+                eventType: 'wrong_corporateaction_event',
+            }),
+        ).toBe(false);
+    });
+
     it('rejects HTTP-header-unsafe or whitespace-only extracted JSON event_id values without poisoning reconnects', async () => {
         const seenRequests: Array<{
             since: string | null;

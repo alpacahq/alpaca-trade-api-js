@@ -135,7 +135,7 @@ export function instanceOfCorporateActionEventWorthlessRemoval(value: object): v
     if (!('ca' in value) || value['ca'] === undefined) return false;
     if (!isPlainObject(value['ca']) || !instanceOfCaEventWorthlessRemoval(value['ca'])) return false;
     if (!('eventType' in value) || value['eventType'] === undefined) return false;
-    if (typeof value['eventType'] !== 'string') return false;
+    if (!(Object.values(CorporateActionEventWorthlessRemovalEventTypeEnum) as unknown[]).includes(value['eventType'])) return false;
     if (containsInvalidDate(value)) return false;
     return true;
 }

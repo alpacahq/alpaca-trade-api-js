@@ -154,7 +154,7 @@ export function instanceOfCaEventEquityPartialCall(value: object): value is CaEv
     if (value['dividendRate'] !== undefined && typeof value['dividendRate'] !== 'string') return false;
     if (value['isin'] !== undefined && typeof value['isin'] !== 'string') return false;
     if (value['lotteryDate'] !== undefined && (!(value['lotteryDate'] instanceof Date) || Number.isNaN(value['lotteryDate'].getTime()))) return false;
-    if (value['lotteryType'] !== undefined && typeof value['lotteryType'] !== 'string') return false;
+    if (value['lotteryType'] !== undefined && !(Object.values(CaEventEquityPartialCallLotteryTypeEnum) as unknown[]).includes(value['lotteryType'])) return false;
     if (value['payableDate'] !== undefined && (!(value['payableDate'] instanceof Date) || Number.isNaN(value['payableDate'].getTime()))) return false;
     if (value['price'] !== undefined && typeof value['price'] !== 'string') return false;
     if (value['recordDate'] !== undefined && (!(value['recordDate'] instanceof Date) || Number.isNaN(value['recordDate'].getTime()))) return false;

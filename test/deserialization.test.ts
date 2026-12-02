@@ -578,12 +578,26 @@ describe('Trading dividend activity string flags', () => {
         ['CDIVActivityV2', CDIVActivityV2FromJSON],
         ['DIVSPDActivityV2', DIVSPDActivityV2FromJSON],
         ['OpcaCDIVActivityV2', OpcaCDIVActivityV2FromJSON],
-    ])('%s rejects non-string boolean flags on strict SSE dividend models', (_name, fromJSON) => {
+    ])('%s rejects non-string boolean flags and invalid inline enum strings on strict SSE dividend models', (_name, fromJSON) => {
         expect(() =>
             fromJSON({
                 ...baseDividendWire,
                 foreign: false,
                 special: true,
+            }),
+        ).toThrow(TypeError);
+        expect(() =>
+            fromJSON({
+                ...baseDividendWire,
+                foreign: 'banana',
+                special: 'true',
+            }),
+        ).toThrow(TypeError);
+        expect(() =>
+            fromJSON({
+                ...baseDividendWire,
+                foreign: 'false',
+                special: 'banana',
             }),
         ).toThrow(TypeError);
     });

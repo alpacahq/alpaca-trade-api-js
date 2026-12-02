@@ -135,7 +135,7 @@ export function instanceOfCorporateActionEventRedemption(value: object): value i
     if (!('ca' in value) || value['ca'] === undefined) return false;
     if (!isPlainObject(value['ca']) || !instanceOfCaEventRedemption(value['ca'])) return false;
     if (!('eventType' in value) || value['eventType'] === undefined) return false;
-    if (typeof value['eventType'] !== 'string') return false;
+    if (!(Object.values(CorporateActionEventRedemptionEventTypeEnum) as unknown[]).includes(value['eventType'])) return false;
     if (containsInvalidDate(value)) return false;
     return true;
 }
