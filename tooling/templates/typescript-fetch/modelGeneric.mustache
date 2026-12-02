@@ -1,4 +1,4 @@
-import { mapValues{{#vendorExtensions.x-ts-activity-event-v2}}, resolveActivityEventV2DetailVariant{{/vendorExtensions.x-ts-activity-event-v2}} } from '../runtime{{importFileExtension}}';
+import { mapValues } from '../runtime{{importFileExtension}}';
 {{#vendorExtensions.x-ts-activity-event-v2}}
 import {
     instanceOfActivityV2DetailTRD,
@@ -91,6 +91,224 @@ function containsInvalidDate(value: unknown): boolean {
     return false;
 }
 {{#vendorExtensions.x-ts-activity-event-v2}}
+
+type ActivityEventV2DetailResolution =
+    | { kind: 'trd' }
+    | { kind: 'nta-variant'; variant: string }
+    | { kind: 'nta' }
+    | { kind: 'invalid' };
+
+function resolveActivityEventV2DetailVariant(
+    activityType: unknown,
+    activitySubtype: unknown,
+): ActivityEventV2DetailResolution {
+    if (typeof activityType !== 'string' || activityType.length === 0) {
+        return { kind: 'invalid' };
+    }
+    if (
+        activitySubtype !== undefined &&
+        activitySubtype !== null &&
+        typeof activitySubtype !== 'string'
+    ) {
+        return { kind: 'invalid' };
+    }
+    const type = activityType.toUpperCase();
+    const subtype =
+        typeof activitySubtype === 'string'
+            ? activitySubtype.toUpperCase()
+            : '';
+
+    switch (type) {
+        case 'TRD':
+        case 'FILL':
+            return { kind: 'trd' };
+        case 'ACATC':
+            return { kind: 'nta-variant', variant: 'AcatcActivityV2' };
+        case 'ACATS':
+            return { kind: 'nta-variant', variant: 'AcatsActivityV2' };
+        case 'CGD':
+            if (subtype === 'LTCG' || subtype === 'STCG') {
+                return { kind: 'nta-variant', variant: 'CGDActivityV2' };
+            }
+            return { kind: 'nta' };
+        case 'CSW':
+            return { kind: 'nta-variant', variant: 'CSWActivityV2' };
+        case 'DIV':
+            switch (subtype) {
+                case 'CDIV':
+                case 'ROC':
+                    return { kind: 'nta-variant', variant: 'CDIVActivityV2' };
+                case 'SDIV':
+                    return { kind: 'nta-variant', variant: 'SDIVActivityV2' };
+                case 'SPD':
+                    return { kind: 'nta-variant', variant: 'DIVSPDActivityV2' };
+                default:
+                    return { kind: 'nta' };
+            }
+        case 'DIVNRA':
+            return { kind: 'nta-variant', variant: 'DIVNRAActivityV2' };
+        case 'DIVWH':
+            return { kind: 'nta-variant', variant: 'DIVWHActivityV2' };
+        case 'FEE':
+            return { kind: 'nta-variant', variant: 'FEEActivityV2' };
+        case 'FIMAT':
+            return {
+                kind: 'nta-variant',
+                variant: 'FixedIncomeRedemptionActivityV2',
+            };
+        case 'FOPT':
+            return { kind: 'nta-variant', variant: 'FOPTActivityV2' };
+        case 'FXTRD':
+            return { kind: 'nta-variant', variant: 'FXTRDActivityV2' };
+        case 'INT':
+            if (subtype === 'FI') {
+                return {
+                    kind: 'nta-variant',
+                    variant: 'FixedIncomeInterestActivityV2',
+                };
+            }
+            return { kind: 'nta' };
+        case 'JNLC':
+            return { kind: 'nta-variant', variant: 'JNLCActivityV2' };
+        case 'JNLS':
+            return { kind: 'nta-variant', variant: 'JNLSActivityV2' };
+        case 'MA':
+            return { kind: 'nta-variant', variant: 'MAActivityV2' };
+        case 'MEM':
+            return { kind: 'nta-variant', variant: 'MEMActivityV2' };
+        case 'NC':
+            return { kind: 'nta-variant', variant: 'NCActivityV2' };
+        case 'OCT':
+            return { kind: 'nta-variant', variant: 'OCTActivityV2' };
+        case 'OPASN':
+            return { kind: 'nta-variant', variant: 'OPASNActivityV2' };
+        case 'OPCA':
+            switch (subtype) {
+                case 'DIV.CDIV':
+                case 'DIV.ROC':
+                    return {
+                        kind: 'nta-variant',
+                        variant: 'OpcaCDIVActivityV2',
+                    };
+                case 'DIV.SDIV':
+                    return {
+                        kind: 'nta-variant',
+                        variant: 'OpcaSDIVActivityV2',
+                    };
+                case 'CGD.LTCG':
+                case 'CGD.STCG':
+                    return {
+                        kind: 'nta-variant',
+                        variant: 'OpcaCGDActivityV2',
+                    };
+                case 'MA.CMA':
+                case 'MA.SMA':
+                case 'MA.SCMA':
+                    return {
+                        kind: 'nta-variant',
+                        variant: 'OpcaMAActivityV2',
+                    };
+                case 'NC.CNC':
+                case 'NC.SNC':
+                case 'NC.SCNC':
+                    return {
+                        kind: 'nta-variant',
+                        variant: 'OpcaNCActivityV2',
+                    };
+                case 'SPIN':
+                    return {
+                        kind: 'nta-variant',
+                        variant: 'OpcaSPINActivityV2',
+                    };
+                case 'SPLIT.FSPLIT':
+                    return {
+                        kind: 'nta-variant',
+                        variant: 'OpcaFSPLITActivityV2',
+                    };
+                case 'SPLIT.RSPLIT':
+                    return {
+                        kind: 'nta-variant',
+                        variant: 'OpcaRSPLITActivityV2',
+                    };
+                case 'SPLIT.USPLIT':
+                    return {
+                        kind: 'nta-variant',
+                        variant: 'OpcaUSPLITActivityV2',
+                    };
+                default:
+                    return { kind: 'nta' };
+            }
+        case 'OPCSH':
+            return { kind: 'nta-variant', variant: 'OPCSHActivityV2' };
+        case 'OPEXC':
+            return { kind: 'nta-variant', variant: 'OPEXCActivityV2' };
+        case 'OPEXP':
+            return { kind: 'nta-variant', variant: 'OPEXPActivityV2' };
+        case 'OPTRD':
+            return { kind: 'nta-variant', variant: 'OPTRDActivityV2' };
+        case 'REO':
+            return { kind: 'nta-variant', variant: 'REOActivityV2' };
+        case 'REORG':
+            if (subtype === 'WRM') {
+                return { kind: 'nta-variant', variant: 'WRMActivityV2' };
+            }
+            return { kind: 'nta' };
+        case 'SPIN':
+            return { kind: 'nta-variant', variant: 'SpinoffActivityV2' };
+        case 'SPLIT':
+            switch (subtype) {
+                case 'FSPLIT':
+                    return {
+                        kind: 'nta-variant',
+                        variant: 'ForwardSplitActivityV2',
+                    };
+                case 'RSPLIT':
+                    return {
+                        kind: 'nta-variant',
+                        variant: 'ReverseSplitActivityV2',
+                    };
+                case 'USPLIT':
+                    return {
+                        kind: 'nta-variant',
+                        variant: 'UnitSplitActivityV2',
+                    };
+                default:
+                    return { kind: 'nta' };
+            }
+        case 'VOF':
+            switch (subtype) {
+                case 'VDST':
+                    return {
+                        kind: 'nta-variant',
+                        variant: 'RightsDistributionActivityV2',
+                    };
+                case 'VRGT':
+                    return {
+                        kind: 'nta-variant',
+                        variant: 'RightsSubscriptionElectionActivityV2',
+                    };
+                case 'VTND':
+                    return {
+                        kind: 'nta-variant',
+                        variant: 'TenderOfferActivityV2',
+                    };
+                case 'VEXH':
+                    return {
+                        kind: 'nta-variant',
+                        variant: 'ExchangeOfferActivityV2',
+                    };
+                case 'VWRT':
+                    return {
+                        kind: 'nta-variant',
+                        variant: 'WarrantExerciseElectionActivityV2',
+                    };
+                default:
+                    return { kind: 'nta' };
+            }
+        default:
+            return { kind: 'nta' };
+    }
+}
 
 function activityEventV2DetailsFromJSON(
     json: any,
@@ -190,7 +408,9 @@ export function instanceOf{{classname}}(value: object): value is {{classname}} {
     if (!instanceOf{{datatype}}(value['{{name}}'])) return false;
     {{/isEnumRef}}
     {{^isEnumRef}}
+    {{^vendorExtensions.x-ts-activity-event-v2-details}}
     if (!isPlainObject(value['{{name}}']) || !instanceOf{{datatype}}(value['{{name}}'])) return false;
+    {{/vendorExtensions.x-ts-activity-event-v2-details}}
     {{/isEnumRef}}
     {{/isFreeFormObject}}
     {{/isMap}}
@@ -234,7 +454,9 @@ export function instanceOf{{classname}}(value: object): value is {{classname}} {
     if (value['{{name}}'] !== undefined && !instanceOf{{datatype}}(value['{{name}}'])) return false;
     {{/isEnumRef}}
     {{^isEnumRef}}
+    {{^vendorExtensions.x-ts-activity-event-v2-details}}
     if (value['{{name}}'] !== undefined && (!isPlainObject(value['{{name}}']) || !instanceOf{{datatype}}(value['{{name}}']))) return false;
+    {{/vendorExtensions.x-ts-activity-event-v2-details}}
     {{/isEnumRef}}
     {{/isFreeFormObject}}
     {{/isMap}}

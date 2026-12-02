@@ -26,21 +26,19 @@ import type {
 import {
     captureSseJsonEventId,
     requireSseJsonObject,
-    resolveActivityEventV2DetailVariant,
     SSEApiResponse,
     SseDeserializationError,
     SseProtocolError,
     SseSubscription,
+    trimHttpWhitespace,
 } from "./sse";
 export {
-    resolveActivityEventV2DetailVariant,
     SSEApiResponse,
     SseDeserializationError,
     SseProtocolError,
     SseSubscription,
 };
 export type {
-    ActivityEventV2DetailResolution,
     SseConnection,
     SseConnectionInfo,
     SseClosedInfo,
@@ -586,6 +584,7 @@ export class BaseAPI {
             signal?: AbortSignal,
         ) => Promise<HTTPHeaders>,
         isReconnect = false,
+        stripInitialQueryCursor?: boolean,
     ): Promise<SseConnection> {
         const servers = metadata.servers ?? [];
         const defaultServerIndex =
@@ -635,15 +634,18 @@ export class BaseAPI {
             const effectiveLastEventId =
                 lastEventId === undefined
                     ? undefined
-                    : lastEventId.trim().length === 0
+                    : trimHttpWhitespace(lastEventId).length === 0
                       ? ""
                       : lastEventId;
+            const shouldStripInitialQueryCursor =
+                stripInitialQueryCursor ??
+                (effectiveLastEventId !== undefined &&
+                    effectiveLastEventId !== "");
             let attemptQuery = context.query;
             if (
                 isReconnect &&
                 !metadata.bounded &&
-                effectiveLastEventId !== undefined &&
-                effectiveLastEventId !== "" &&
+                shouldStripInitialQueryCursor &&
                 attemptQuery !== undefined &&
                 metadata.initialCursorQueryParams?.length
             ) {

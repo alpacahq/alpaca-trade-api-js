@@ -709,6 +709,7 @@ describe("SSE generation contract", () => {
       },
       ActivityV2DetailNTA: {
         "x-ts-strict-sse-model": true,
+        "x-ts-variant-dispatch-oneof": true,
         oneOf: [{ $ref: "#/components/schemas/FEEActivityV2" }],
       },
       FEEActivityV2: {
@@ -718,6 +719,22 @@ describe("SSE generation contract", () => {
     };
     expect(() => assertSseContracts(driftedNta, "trading")).toThrowError(
       /ActivityV2DetailNTA\.oneOf variants drifted/,
+    );
+
+    delete driftedNta.components.schemas.ActivityV2DetailNTA[
+      "x-ts-variant-dispatch-oneof"
+    ];
+    expect(() => assertSseContracts(driftedNta, "trading")).toThrowError(
+      /ActivityV2DetailNTA must remain a oneOf schema marked with x-ts-variant-dispatch-oneof: true/,
+    );
+
+    const misplacedDispatch = document(
+      operation({ "x-typescript-fetch-sse": true }),
+    ) as Record<string, any>;
+    misplacedDispatch.components.schemas.Event["x-ts-variant-dispatch-oneof"] =
+      true;
+    expect(() => assertSseContracts(misplacedDispatch, "trading")).toThrowError(
+      /x-ts-variant-dispatch-oneof is not allowed at Event/,
     );
   });
 });

@@ -351,7 +351,7 @@ export class {{classname}} extends runtime.BaseAPI {
             ],
         };
         return runtime.SSEApiResponse.open(
-            async (lastEventId, signal, isReconnect) => {
+            async (lastEventId, signal, isReconnect, stripInitialQueryCursor) => {
                 return this.requestSse({
                     path: urlPath,
                     method: '{{httpMethod}}',
@@ -431,7 +431,7 @@ export class {{classname}} extends runtime.BaseAPI {
                         }
                     }
                     return streamHeaders;
-                }, isReconnect);
+                }, isReconnect, stripInitialQueryCursor);
             },
             (data, context) => {{returnBaseType}}FromJSON(runtime.parseSseJson(data, context)),
             sseOptions,

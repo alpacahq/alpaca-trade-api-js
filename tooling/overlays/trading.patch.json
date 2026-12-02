@@ -16,6 +16,7 @@
   { "op": "add", "path": "/components/schemas/ActivityEventV2/allOf/1/properties/details/x-ts-activity-event-v2-details", "value": true },
   { "op": "add", "path": "/components/schemas/ActivityEventV2Asset/x-ts-strict-sse-model", "value": true },
   { "op": "add", "path": "/components/schemas/ActivityV2DetailNTA/x-ts-strict-sse-model", "value": true },
+  { "op": "add", "path": "/components/schemas/ActivityV2DetailNTA/x-ts-variant-dispatch-oneof", "value": true },
   { "op": "add", "path": "/components/schemas/ActivityV2DetailTRD/x-ts-strict-sse-model", "value": true },
   { "op": "add", "path": "/components/schemas/AcatcActivityV2/x-ts-strict-sse-model", "value": true },
   { "op": "add", "path": "/components/schemas/AcatsActivityV2/x-ts-strict-sse-model", "value": true },

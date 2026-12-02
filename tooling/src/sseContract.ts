@@ -20,6 +20,7 @@ const SSE_IDLE_TIMEOUT_MS = "x-typescript-fetch-sse-idle-timeout-ms";
 const STRICT_SSE_MODEL = "x-ts-strict-sse-model";
 const ACTIVITY_EVENT_V2 = "x-ts-activity-event-v2";
 const ACTIVITY_EVENT_V2_DETAILS = "x-ts-activity-event-v2-details";
+const VARIANT_DISPATCH_ONEOF = "x-ts-variant-dispatch-oneof";
 const MAX_TIMEOUT_MS = 0x7fffffff;
 const SSE_EXTENSIONS = [
   SSE_MARKER,
@@ -290,6 +291,15 @@ function assertActivityEventV2Contract(
         `${ACTIVITY_EVENT_V2_DETAILS} is not allowed at ${pathLabel}`,
       );
     }
+    if (
+      rec[VARIANT_DISPATCH_ONEOF] !== undefined &&
+      (target !== "trading" || pathLabel !== "ActivityV2DetailNTA")
+    ) {
+      fail(
+        "ActivityEventV2 contract",
+        `${VARIANT_DISPATCH_ONEOF} is not allowed at ${pathLabel}`,
+      );
+    }
     for (const [key, value] of Object.entries(rec)) {
       if (Array.isArray(value)) {
         value.forEach((item, index) =>
@@ -381,10 +391,10 @@ function assertActivityEventV2Contract(
   }
 
   const nta = object(schemas.ActivityV2DetailNTA);
-  if (!nta || !Array.isArray(nta.oneOf)) {
+  if (!nta || !Array.isArray(nta.oneOf) || nta[VARIANT_DISPATCH_ONEOF] !== true) {
     fail(
       "ActivityEventV2 contract",
-      "ActivityV2DetailNTA must remain a oneOf schema",
+      `ActivityV2DetailNTA must remain a oneOf schema marked with ${VARIANT_DISPATCH_ONEOF}: true`,
     );
   }
   const actualNtaVariants = new Set<string>();

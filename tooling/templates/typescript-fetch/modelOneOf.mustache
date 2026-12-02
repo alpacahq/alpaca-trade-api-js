@@ -149,7 +149,7 @@ export function {{classname}}FromJSON(json: any): {{classname}} {
     return {{classname}}FromJSONTyped(json, false);
 }
 {{^discriminator}}
-{{#vendorExtensions.x-ts-strict-sse-model}}
+{{#vendorExtensions.x-ts-variant-dispatch-oneof}}
 
 export function instanceOf{{classname}}ForVariant(value: object, variant: string): value is {{classname}} {
     switch (variant) {
@@ -183,7 +183,7 @@ export function {{classname}}FromJSONForVariant(json: any, variant: string): {{c
             throw new TypeError(`Unknown {{classname}} variant: ${variant}`);
     }
 }
-{{/vendorExtensions.x-ts-strict-sse-model}}
+{{/vendorExtensions.x-ts-variant-dispatch-oneof}}
 {{/discriminator}}
 
 export function {{classname}}FromJSONTyped(json: any, ignoreDiscriminator: boolean): {{classname}} {

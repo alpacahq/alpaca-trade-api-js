@@ -220,7 +220,7 @@ export class CorporateActionsApi extends runtime.BaseAPI {
             ],
         };
         return runtime.SSEApiResponse.open(
-            async (lastEventId, signal, isReconnect) => {
+            async (lastEventId, signal, isReconnect, stripInitialQueryCursor) => {
                 return this.requestSse({
                     path: urlPath,
                     method: 'GET',
@@ -245,7 +245,7 @@ export class CorporateActionsApi extends runtime.BaseAPI {
                         }
                     }
                     return streamHeaders;
-                }, isReconnect);
+                }, isReconnect, stripInitialQueryCursor);
             },
             (data, context) => CorporateActionEventFromJSON(runtime.parseSseJson(data, context)),
             sseOptions,

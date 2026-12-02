@@ -89,7 +89,7 @@ export class EventsApi extends runtime.BaseAPI {
             ],
         };
         return runtime.SSEApiResponse.open(
-            async (lastEventId, signal, isReconnect) => {
+            async (lastEventId, signal, isReconnect, stripInitialQueryCursor) => {
                 return this.requestSse({
                     path: urlPath,
                     method: 'GET',
@@ -111,7 +111,7 @@ export class EventsApi extends runtime.BaseAPI {
                         }
                     }
                     return streamHeaders;
-                }, isReconnect);
+                }, isReconnect, stripInitialQueryCursor);
             },
             (data, context) => ActivityEventV2FromJSON(runtime.parseSseJson(data, context)),
             sseOptions,

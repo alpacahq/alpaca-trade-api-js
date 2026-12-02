@@ -139,44 +139,6 @@ export function ActivityEventV2AllOfDetailsFromJSON(json: any): ActivityEventV2A
     return ActivityEventV2AllOfDetailsFromJSONTyped(json, false);
 }
 
-export function instanceOfActivityEventV2AllOfDetailsForVariant(value: object, variant: string): value is ActivityEventV2AllOfDetails {
-    switch (variant) {
-        case 'ActivityV2DetailNTA':
-            return instanceOfActivityV2DetailNTA(value);
-        case 'ActivityV2DetailTRD':
-            return instanceOfActivityV2DetailTRD(value);
-        default:
-            return false;
-    }
-}
-
-export function ActivityEventV2AllOfDetailsFromJSONForVariant(json: any, variant: string): ActivityEventV2AllOfDetails {
-    if (json == null) {
-        return json;
-    }
-    if (typeof json !== 'object' || Array.isArray(json)) {
-        throw new TypeError('Invalid ActivityEventV2AllOfDetails payload');
-    }
-    switch (variant) {
-        case 'ActivityV2DetailNTA': {
-            const value = ActivityV2DetailNTAFromJSONTyped(json, true);
-            if (value != null && typeof value === 'object' && instanceOfActivityV2DetailNTA(value) && !containsInvalidDate(value)) {
-                return value;
-            }
-            throw new TypeError('Invalid ActivityEventV2AllOfDetails payload for variant "ActivityV2DetailNTA"');
-        }
-        case 'ActivityV2DetailTRD': {
-            const value = ActivityV2DetailTRDFromJSONTyped(json, true);
-            if (value != null && typeof value === 'object' && instanceOfActivityV2DetailTRD(value) && !containsInvalidDate(value)) {
-                return value;
-            }
-            throw new TypeError('Invalid ActivityEventV2AllOfDetails payload for variant "ActivityV2DetailTRD"');
-        }
-        default:
-            throw new TypeError(`Unknown ActivityEventV2AllOfDetails variant: ${variant}`);
-    }
-}
-
 export function ActivityEventV2AllOfDetailsFromJSONTyped(json: any, ignoreDiscriminator: boolean): ActivityEventV2AllOfDetails {
     if (json == null) {
         return json;

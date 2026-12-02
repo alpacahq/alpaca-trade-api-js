@@ -4,7 +4,6 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
     FetchError,
-    resolveActivityEventV2DetailVariant,
     SSEApiResponse,
     SseDeserializationError,
     SseProtocolError,
@@ -3787,12 +3786,36 @@ describe('generated SSE operation metadata', () => {
             ['VOF', 'VEXH'],
             ['VOF', 'VWRT'],
         ];
+        expect('resolveActivityEventV2DetailVariant' in trading).toBe(false);
+        expect('resolveActivityEventV2DetailVariant' in marketData).toBe(false);
+        expect('instanceOfActivityEventV2AllOfDetailsForVariant' in trading).toBe(
+            false,
+        );
+        expect('ActivityEventV2AllOfDetailsFromJSONForVariant' in trading).toBe(
+            false,
+        );
+
         const resolvedVariants = new Set<string>();
         for (const [type, subtype] of samplePairs) {
-            const res = resolveActivityEventV2DetailVariant(type, subtype);
-            expect(res.kind).toBe('nta-variant');
-            if (res.kind === 'nta-variant') {
-                resolvedVariants.add(res.variant);
+            let caughtMessage = '';
+            try {
+                trading.ActivityEventV2FromJSON({
+                    ...baseEnvelope,
+                    activity_type: type,
+                    ...(subtype !== undefined ? { activity_subtype: subtype } : {}),
+                    event_id: '01J00000000000000000000999',
+                    details: {},
+                });
+            } catch (err) {
+                caughtMessage = err instanceof Error ? err.message : String(err);
+            }
+            const match =
+                /^Invalid ActivityV2DetailNTA payload for variant "([^"]+)"$/.exec(
+                    caughtMessage,
+                );
+            expect(match?.[1]).toBeDefined();
+            if (match?.[1]) {
+                resolvedVariants.add(match[1]);
             }
         }
         expect(resolvedVariants).toEqual(specVariants);
@@ -3857,6 +3880,35 @@ describe('generated SSE operation metadata', () => {
         await collect(s4);
         expect(seenHeaders[3]).toBeNull();
         expect(seenSince[3]).toBe(since.toISOString());
+
+        // HTAB (\t) is valid HTTP OWS and normalizes identically via lastEventId and headers.
+        const s5 = await api.subscribeToActivitiesSSE(
+            { lastEventId: '\tfrom-tab-param\t' },
+            { reconnect: false },
+        );
+        await collect(s5);
+        expect(seenHeaders[4]).toBe('from-tab-param');
+
+        // Non-HTTP Unicode whitespace (NBSP 0xA0) is preserved consistently on subscription and wire.
+        const s6 = await api.subscribeToActivitiesSSE(
+            { lastEventId: '\u00A0' },
+            { reconnect: false },
+        );
+        expect(s6.lastEventId).toBe('\u00A0');
+        await collect(s6);
+        expect(seenHeaders[5]).toBe('\u00A0');
+
+        // Linear-time HTTP whitespace trimming on long inputs (guards against polynomial ReDoS).
+        const startMs = performance.now();
+        const s7 = await api.subscribeToActivitiesSSE(
+            { lastEventId: `${' '.repeat(50_000)}cursor-tail` },
+            { reconnect: false },
+        );
+        const elapsedMs = performance.now() - startMs;
+        expect(s7.lastEventId).toBe('cursor-tail');
+        expect(elapsedMs).toBeLessThan(100);
+        await collect(s7);
+        expect(seenHeaders[6]).toBe('cursor-tail');
 
         // CTL or non-ByteString Last-Event-ID throws TypeError before fetch.
         for (const badId of ['bad\nid', 'bad\rid', 'bad\u0000id', 'emoji🚀']) {
@@ -4032,6 +4084,230 @@ describe('generated SSE operation metadata', () => {
         } finally {
             vi.useRealTimers();
         }
+    });
+
+    it('validates maxDurationMs and reconnect bounds, wraps terminal idle timeouts in FetchError, and cleans up idle timers on close()', async () => {
+        vi.useFakeTimers();
+        try {
+            const api = new trading.EventsApi(
+                new trading.Configuration({
+                    fetchApi: async () => new Response(null, { status: 204 }),
+                }),
+            );
+
+            for (const invalid of [-1, Number.NaN, 0x80000000]) {
+                await expect(
+                    api.subscribeToActivitiesSSE(
+                        {},
+                        { maxDurationMs: invalid },
+                    ),
+                ).rejects.toBeInstanceOf(RangeError);
+            }
+
+            for (const badReconnect of [
+                { maxAttempts: -1 },
+                { maxAttempts: 1.5 },
+                { maxAttempts: Number.NaN },
+                { maxInitialAttempts: -1 },
+                { maxElapsedMs: -1 },
+                { maxElapsedMs: Number.NaN },
+                { maxDelayMs: -1 },
+                { maxDelayMs: Number.NaN },
+                { initialDelayMs: -1 },
+                { initialDelayMs: Number.NaN },
+                { initialDelayMs: Number.POSITIVE_INFINITY },
+                { initialDelayMs: 0x80000000 },
+            ]) {
+                await expect(
+                    api.subscribeToActivitiesSSE(
+                        {},
+                        { reconnect: badReconnect },
+                    ),
+                ).rejects.toBeInstanceOf(RangeError);
+            }
+
+            // maxDurationMs: 0 and Infinity both disable duration timer without 1ms setTimeout overflow.
+            for (const disabled of [0, Number.POSITIVE_INFINITY]) {
+                let release!: () => void;
+                const longApi = new trading.EventsApi(
+                    new trading.Configuration({
+                        fetchApi: async () =>
+                            new Response(
+                                new ReadableStream<Uint8Array>({
+                                    start(controller) {
+                                        release = () => controller.close();
+                                    },
+                                }),
+                                {
+                                    headers: {
+                                        'Content-Type': 'text/event-stream',
+                                    },
+                                },
+                            ),
+                    }),
+                );
+                const sub = await longApi.subscribeToActivitiesSSE(
+                    {},
+                    {
+                        reconnect: false,
+                        idleTimeoutMs: 0,
+                        maxDurationMs: disabled,
+                    },
+                );
+                const done = collect(sub);
+                await vi.advanceTimersByTimeAsync(120_000);
+                release();
+                await expect(done).resolves.toEqual([]);
+            }
+
+            // Terminal idle timeout rejects with FetchError wrapping a TimeoutError DOMException.
+            const idleApi = new trading.EventsApi(
+                new trading.Configuration({
+                    fetchApi: async () =>
+                        new Response(
+                            new ReadableStream<Uint8Array>({
+                                start() {
+                                    // Never emits bytes.
+                                },
+                            }),
+                            { headers: { 'Content-Type': 'text/event-stream' } },
+                        ),
+                }),
+            );
+            const idleSub = await idleApi.subscribeToActivitiesSSE(
+                {
+                    since: new Date('2026-01-01T00:00:00Z'),
+                    until: new Date('2026-01-02T00:00:00Z'),
+                },
+                { idleTimeoutMs: 50 },
+            );
+            const idleRejected = expect(collect(idleSub)).rejects.toSatisfy(
+                (err: unknown) =>
+                    err instanceof FetchError &&
+                    err.cause instanceof DOMException &&
+                    err.cause.name === 'TimeoutError',
+            );
+            await vi.advanceTimersByTimeAsync(50);
+            await idleRejected;
+
+            // close() immediately clears the idle timer even while a custom stream's cancel() is still pending.
+            let resolveCancel!: () => void;
+            const delayedCancelStream = {
+                getReader() {
+                    return {
+                        read: () => new Promise<ReadableStreamReadResult<Uint8Array>>(() => {}),
+                        cancel: () =>
+                            new Promise<void>((resolve) => {
+                                resolveCancel = resolve;
+                            }),
+                        releaseLock() {},
+                    };
+                },
+            } as unknown as ReadableStream<Uint8Array>;
+            const customRaw = await SSEApiResponse.open(
+                async () => ({
+                    response: {
+                        body: delayedCancelStream,
+                        status: 200,
+                        headers: new Headers({
+                            'Content-Type': 'text/event-stream',
+                        }),
+                    } as unknown as Response,
+                    url: 'https://stream.example.test/events',
+                }),
+                (data) => data,
+                { reconnect: false, idleTimeoutMs: 45_000 },
+                {},
+            );
+            const customSub = await customRaw.value();
+            const iter = customSub[Symbol.asyncIterator]();
+            const pendingNext = iter.next();
+            expect(vi.getTimerCount()).toBe(1);
+            customSub.close();
+            expect(vi.getTimerCount()).toBe(0);
+            resolveCancel();
+            await expect(pendingNext).resolves.toEqual({
+                value: undefined,
+                done: true,
+            });
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('separates active initial query cursors from explicit empty Last-Event-ID and wire id: resets', async () => {
+        const since = new Date('2026-01-01T00:00:00.000Z');
+
+        // 1) Explicit empty Last-Event-ID header override suppressing global header still preserves since for pre-event slow-consumer drop recovery.
+        const seenDropUrls: string[] = [];
+        const seenDropHeaders: Array<string | null> = [];
+        let dropCall = 0;
+        const dropApi = new trading.EventsApi(
+            new trading.Configuration({
+                headers: { 'Last-Event-ID': 'stale-global-id' },
+                fetchApi: async (url, init) => {
+                    seenDropUrls.push(String(url));
+                    seenDropHeaders.push(
+                        new Headers(init?.headers).get('Last-Event-ID'),
+                    );
+                    dropCall += 1;
+                    if (dropCall === 1) {
+                        return chunkedResponse([
+                            ': you are reading too slowly, dropped 4 messages\n\n',
+                        ]);
+                    }
+                    return new Response(null, { status: 204 });
+                },
+            }),
+        );
+        const dropSub = await dropApi.subscribeToActivitiesSSE(
+            { since },
+            {
+                headers: { 'Last-Event-ID': '' },
+                reconnect: { initialDelayMs: 0, maxDelayMs: 0 },
+            },
+        );
+        await expect(collect(dropSub)).resolves.toEqual([]);
+        expect(seenDropHeaders).toEqual([null, null]);
+        expect(
+            seenDropUrls.map((u) => new URL(u).searchParams.get('since')),
+        ).toEqual([since.toISOString(), since.toISOString()]);
+
+        // 2) Wire `id:` reset after `{ since }` strips `since` on subsequent reconnects and fails closed on cursorless slow-consumer drops.
+        const seenResetUrls: string[] = [];
+        const seenResetHeaders: Array<string | null> = [];
+        let resetCall = 0;
+        const resetApi = new trading.EventsApi(
+            new trading.Configuration({
+                fetchApi: async (url, init) => {
+                    seenResetUrls.push(String(url));
+                    seenResetHeaders.push(
+                        new Headers(init?.headers).get('Last-Event-ID'),
+                    );
+                    resetCall += 1;
+                    if (resetCall === 1) {
+                        return chunkedResponse(['id:\n\n']);
+                    }
+                    if (resetCall === 2) {
+                        return chunkedResponse([
+                            ': you are reading too slowly, dropped 2 messages\n\n',
+                        ]);
+                    }
+                    return new Response(null, { status: 204 });
+                },
+            }),
+        );
+        const resetSub = await resetApi.subscribeToActivitiesSSE(
+            { since },
+            { reconnect: { initialDelayMs: 0, maxDelayMs: 0 } },
+        );
+        await expect(collect(resetSub)).rejects.toBeInstanceOf(
+            SseProtocolError,
+        );
+        expect(seenResetHeaders).toEqual([null, null]);
+        expect(
+            seenResetUrls.map((u) => new URL(u).searchParams.get('since')),
+        ).toEqual([since.toISOString(), null]);
     });
 });
 
