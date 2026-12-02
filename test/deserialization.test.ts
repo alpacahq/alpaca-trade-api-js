@@ -544,6 +544,18 @@ describe('oneOf conversion fidelity', () => {
 });
 
 describe('Trading dividend activity string flags', () => {
+    const baseDividendWire = {
+        system_date: '2026-09-25',
+        position_date: '2026-09-24',
+        cusip: '037833100',
+        rate: '0.24',
+        symbol: 'AAPL',
+        cash_payout: '24.00',
+        entitled_qty: '100',
+        new_contract_symbol: 'AAPL1260918C00200000',
+        old_contract_symbol: 'AAPL260918C00200000',
+    };
+
     it.each([
         ['CDIVActivityV2', CDIVActivityV2FromJSON],
         ['CommonCDIVActivityV2', CommonCDIVActivityV2FromJSON],
@@ -551,6 +563,7 @@ describe('Trading dividend activity string flags', () => {
         ['OpcaCDIVActivityV2', OpcaCDIVActivityV2FromJSON],
     ])('%s preserves wire string flags without boolean coercion', (_name, fromJSON) => {
         const model = fromJSON({
+            ...baseDividendWire,
             foreign: 'false',
             special: 'true',
         });
@@ -559,6 +572,20 @@ describe('Trading dividend activity string flags', () => {
         expect(model.special).toBe('true');
         expect(typeof model.foreign).toBe('string');
         expect(typeof model.special).toBe('string');
+    });
+
+    it.each([
+        ['CDIVActivityV2', CDIVActivityV2FromJSON],
+        ['DIVSPDActivityV2', DIVSPDActivityV2FromJSON],
+        ['OpcaCDIVActivityV2', OpcaCDIVActivityV2FromJSON],
+    ])('%s rejects non-string boolean flags on strict SSE dividend models', (_name, fromJSON) => {
+        expect(() =>
+            fromJSON({
+                ...baseDividendWire,
+                foreign: false,
+                special: true,
+            }),
+        ).toThrow(TypeError);
     });
 });
 

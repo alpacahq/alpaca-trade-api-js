@@ -483,290 +483,809 @@ export function ActivityV2DetailNTAFromJSON(json: any): ActivityV2DetailNTA {
     return ActivityV2DetailNTAFromJSONTyped(json, false);
 }
 
+export function instanceOfActivityV2DetailNTAForVariant(value: object, variant: string): value is ActivityV2DetailNTA {
+    switch (variant) {
+        case 'AcatcActivityV2':
+            return instanceOfAcatcActivityV2(value);
+        case 'AcatsActivityV2':
+            return instanceOfAcatsActivityV2(value);
+        case 'CDIVActivityV2':
+            return instanceOfCDIVActivityV2(value);
+        case 'CGDActivityV2':
+            return instanceOfCGDActivityV2(value);
+        case 'CSWActivityV2':
+            return instanceOfCSWActivityV2(value);
+        case 'DIVNRAActivityV2':
+            return instanceOfDIVNRAActivityV2(value);
+        case 'DIVSPDActivityV2':
+            return instanceOfDIVSPDActivityV2(value);
+        case 'DIVWHActivityV2':
+            return instanceOfDIVWHActivityV2(value);
+        case 'ExchangeOfferActivityV2':
+            return instanceOfExchangeOfferActivityV2(value);
+        case 'FEEActivityV2':
+            return instanceOfFEEActivityV2(value);
+        case 'FOPTActivityV2':
+            return instanceOfFOPTActivityV2(value);
+        case 'FXTRDActivityV2':
+            return instanceOfFXTRDActivityV2(value);
+        case 'FixedIncomeInterestActivityV2':
+            return instanceOfFixedIncomeInterestActivityV2(value);
+        case 'FixedIncomeRedemptionActivityV2':
+            return instanceOfFixedIncomeRedemptionActivityV2(value);
+        case 'ForwardSplitActivityV2':
+            return instanceOfForwardSplitActivityV2(value);
+        case 'JNLCActivityV2':
+            return instanceOfJNLCActivityV2(value);
+        case 'JNLSActivityV2':
+            return instanceOfJNLSActivityV2(value);
+        case 'MAActivityV2':
+            return instanceOfMAActivityV2(value);
+        case 'MEMActivityV2':
+            return instanceOfMEMActivityV2(value);
+        case 'NCActivityV2':
+            return instanceOfNCActivityV2(value);
+        case 'OCTActivityV2':
+            return instanceOfOCTActivityV2(value);
+        case 'OPASNActivityV2':
+            return instanceOfOPASNActivityV2(value);
+        case 'OPCSHActivityV2':
+            return instanceOfOPCSHActivityV2(value);
+        case 'OPEXCActivityV2':
+            return instanceOfOPEXCActivityV2(value);
+        case 'OPEXPActivityV2':
+            return instanceOfOPEXPActivityV2(value);
+        case 'OPTRDActivityV2':
+            return instanceOfOPTRDActivityV2(value);
+        case 'OpcaCDIVActivityV2':
+            return instanceOfOpcaCDIVActivityV2(value);
+        case 'OpcaCGDActivityV2':
+            return instanceOfOpcaCGDActivityV2(value);
+        case 'OpcaFSPLITActivityV2':
+            return instanceOfOpcaFSPLITActivityV2(value);
+        case 'OpcaMAActivityV2':
+            return instanceOfOpcaMAActivityV2(value);
+        case 'OpcaNCActivityV2':
+            return instanceOfOpcaNCActivityV2(value);
+        case 'OpcaRSPLITActivityV2':
+            return instanceOfOpcaRSPLITActivityV2(value);
+        case 'OpcaSDIVActivityV2':
+            return instanceOfOpcaSDIVActivityV2(value);
+        case 'OpcaSPINActivityV2':
+            return instanceOfOpcaSPINActivityV2(value);
+        case 'OpcaUSPLITActivityV2':
+            return instanceOfOpcaUSPLITActivityV2(value);
+        case 'REOActivityV2':
+            return instanceOfREOActivityV2(value);
+        case 'ReverseSplitActivityV2':
+            return instanceOfReverseSplitActivityV2(value);
+        case 'RightsDistributionActivityV2':
+            return instanceOfRightsDistributionActivityV2(value);
+        case 'RightsSubscriptionElectionActivityV2':
+            return instanceOfRightsSubscriptionElectionActivityV2(value);
+        case 'SDIVActivityV2':
+            return instanceOfSDIVActivityV2(value);
+        case 'SpinoffActivityV2':
+            return instanceOfSpinoffActivityV2(value);
+        case 'TenderOfferActivityV2':
+            return instanceOfTenderOfferActivityV2(value);
+        case 'UnitSplitActivityV2':
+            return instanceOfUnitSplitActivityV2(value);
+        case 'WRMActivityV2':
+            return instanceOfWRMActivityV2(value);
+        case 'WarrantExerciseElectionActivityV2':
+            return instanceOfWarrantExerciseElectionActivityV2(value);
+        default:
+            return false;
+    }
+}
+
+export function ActivityV2DetailNTAFromJSONForVariant(json: any, variant: string): ActivityV2DetailNTA {
+    if (json == null) {
+        return json;
+    }
+    if (typeof json !== 'object' || Array.isArray(json)) {
+        throw new TypeError('Invalid ActivityV2DetailNTA payload');
+    }
+    switch (variant) {
+        case 'AcatcActivityV2': {
+            const value = AcatcActivityV2FromJSONTyped(json, true);
+            if (value != null && typeof value === 'object' && instanceOfAcatcActivityV2(value) && !containsInvalidDate(value)) {
+                return value;
+            }
+            throw new TypeError('Invalid ActivityV2DetailNTA payload for variant "AcatcActivityV2"');
+        }
+        case 'AcatsActivityV2': {
+            const value = AcatsActivityV2FromJSONTyped(json, true);
+            if (value != null && typeof value === 'object' && instanceOfAcatsActivityV2(value) && !containsInvalidDate(value)) {
+                return value;
+            }
+            throw new TypeError('Invalid ActivityV2DetailNTA payload for variant "AcatsActivityV2"');
+        }
+        case 'CDIVActivityV2': {
+            const value = CDIVActivityV2FromJSONTyped(json, true);
+            if (value != null && typeof value === 'object' && instanceOfCDIVActivityV2(value) && !containsInvalidDate(value)) {
+                return value;
+            }
+            throw new TypeError('Invalid ActivityV2DetailNTA payload for variant "CDIVActivityV2"');
+        }
+        case 'CGDActivityV2': {
+            const value = CGDActivityV2FromJSONTyped(json, true);
+            if (value != null && typeof value === 'object' && instanceOfCGDActivityV2(value) && !containsInvalidDate(value)) {
+                return value;
+            }
+            throw new TypeError('Invalid ActivityV2DetailNTA payload for variant "CGDActivityV2"');
+        }
+        case 'CSWActivityV2': {
+            const value = CSWActivityV2FromJSONTyped(json, true);
+            if (value != null && typeof value === 'object' && instanceOfCSWActivityV2(value) && !containsInvalidDate(value)) {
+                return value;
+            }
+            throw new TypeError('Invalid ActivityV2DetailNTA payload for variant "CSWActivityV2"');
+        }
+        case 'DIVNRAActivityV2': {
+            const value = DIVNRAActivityV2FromJSONTyped(json, true);
+            if (value != null && typeof value === 'object' && instanceOfDIVNRAActivityV2(value) && !containsInvalidDate(value)) {
+                return value;
+            }
+            throw new TypeError('Invalid ActivityV2DetailNTA payload for variant "DIVNRAActivityV2"');
+        }
+        case 'DIVSPDActivityV2': {
+            const value = DIVSPDActivityV2FromJSONTyped(json, true);
+            if (value != null && typeof value === 'object' && instanceOfDIVSPDActivityV2(value) && !containsInvalidDate(value)) {
+                return value;
+            }
+            throw new TypeError('Invalid ActivityV2DetailNTA payload for variant "DIVSPDActivityV2"');
+        }
+        case 'DIVWHActivityV2': {
+            const value = DIVWHActivityV2FromJSONTyped(json, true);
+            if (value != null && typeof value === 'object' && instanceOfDIVWHActivityV2(value) && !containsInvalidDate(value)) {
+                return value;
+            }
+            throw new TypeError('Invalid ActivityV2DetailNTA payload for variant "DIVWHActivityV2"');
+        }
+        case 'ExchangeOfferActivityV2': {
+            const value = ExchangeOfferActivityV2FromJSONTyped(json, true);
+            if (value != null && typeof value === 'object' && instanceOfExchangeOfferActivityV2(value) && !containsInvalidDate(value)) {
+                return value;
+            }
+            throw new TypeError('Invalid ActivityV2DetailNTA payload for variant "ExchangeOfferActivityV2"');
+        }
+        case 'FEEActivityV2': {
+            const value = FEEActivityV2FromJSONTyped(json, true);
+            if (value != null && typeof value === 'object' && instanceOfFEEActivityV2(value) && !containsInvalidDate(value)) {
+                return value;
+            }
+            throw new TypeError('Invalid ActivityV2DetailNTA payload for variant "FEEActivityV2"');
+        }
+        case 'FOPTActivityV2': {
+            const value = FOPTActivityV2FromJSONTyped(json, true);
+            if (value != null && typeof value === 'object' && instanceOfFOPTActivityV2(value) && !containsInvalidDate(value)) {
+                return value;
+            }
+            throw new TypeError('Invalid ActivityV2DetailNTA payload for variant "FOPTActivityV2"');
+        }
+        case 'FXTRDActivityV2': {
+            const value = FXTRDActivityV2FromJSONTyped(json, true);
+            if (value != null && typeof value === 'object' && instanceOfFXTRDActivityV2(value) && !containsInvalidDate(value)) {
+                return value;
+            }
+            throw new TypeError('Invalid ActivityV2DetailNTA payload for variant "FXTRDActivityV2"');
+        }
+        case 'FixedIncomeInterestActivityV2': {
+            const value = FixedIncomeInterestActivityV2FromJSONTyped(json, true);
+            if (value != null && typeof value === 'object' && instanceOfFixedIncomeInterestActivityV2(value) && !containsInvalidDate(value)) {
+                return value;
+            }
+            throw new TypeError('Invalid ActivityV2DetailNTA payload for variant "FixedIncomeInterestActivityV2"');
+        }
+        case 'FixedIncomeRedemptionActivityV2': {
+            const value = FixedIncomeRedemptionActivityV2FromJSONTyped(json, true);
+            if (value != null && typeof value === 'object' && instanceOfFixedIncomeRedemptionActivityV2(value) && !containsInvalidDate(value)) {
+                return value;
+            }
+            throw new TypeError('Invalid ActivityV2DetailNTA payload for variant "FixedIncomeRedemptionActivityV2"');
+        }
+        case 'ForwardSplitActivityV2': {
+            const value = ForwardSplitActivityV2FromJSONTyped(json, true);
+            if (value != null && typeof value === 'object' && instanceOfForwardSplitActivityV2(value) && !containsInvalidDate(value)) {
+                return value;
+            }
+            throw new TypeError('Invalid ActivityV2DetailNTA payload for variant "ForwardSplitActivityV2"');
+        }
+        case 'JNLCActivityV2': {
+            const value = JNLCActivityV2FromJSONTyped(json, true);
+            if (value != null && typeof value === 'object' && instanceOfJNLCActivityV2(value) && !containsInvalidDate(value)) {
+                return value;
+            }
+            throw new TypeError('Invalid ActivityV2DetailNTA payload for variant "JNLCActivityV2"');
+        }
+        case 'JNLSActivityV2': {
+            const value = JNLSActivityV2FromJSONTyped(json, true);
+            if (value != null && typeof value === 'object' && instanceOfJNLSActivityV2(value) && !containsInvalidDate(value)) {
+                return value;
+            }
+            throw new TypeError('Invalid ActivityV2DetailNTA payload for variant "JNLSActivityV2"');
+        }
+        case 'MAActivityV2': {
+            const value = MAActivityV2FromJSONTyped(json, true);
+            if (value != null && typeof value === 'object' && instanceOfMAActivityV2(value) && !containsInvalidDate(value)) {
+                return value;
+            }
+            throw new TypeError('Invalid ActivityV2DetailNTA payload for variant "MAActivityV2"');
+        }
+        case 'MEMActivityV2': {
+            const value = MEMActivityV2FromJSONTyped(json, true);
+            if (value != null && typeof value === 'object' && instanceOfMEMActivityV2(value) && !containsInvalidDate(value)) {
+                return value;
+            }
+            throw new TypeError('Invalid ActivityV2DetailNTA payload for variant "MEMActivityV2"');
+        }
+        case 'NCActivityV2': {
+            const value = NCActivityV2FromJSONTyped(json, true);
+            if (value != null && typeof value === 'object' && instanceOfNCActivityV2(value) && !containsInvalidDate(value)) {
+                return value;
+            }
+            throw new TypeError('Invalid ActivityV2DetailNTA payload for variant "NCActivityV2"');
+        }
+        case 'OCTActivityV2': {
+            const value = OCTActivityV2FromJSONTyped(json, true);
+            if (value != null && typeof value === 'object' && instanceOfOCTActivityV2(value) && !containsInvalidDate(value)) {
+                return value;
+            }
+            throw new TypeError('Invalid ActivityV2DetailNTA payload for variant "OCTActivityV2"');
+        }
+        case 'OPASNActivityV2': {
+            const value = OPASNActivityV2FromJSONTyped(json, true);
+            if (value != null && typeof value === 'object' && instanceOfOPASNActivityV2(value) && !containsInvalidDate(value)) {
+                return value;
+            }
+            throw new TypeError('Invalid ActivityV2DetailNTA payload for variant "OPASNActivityV2"');
+        }
+        case 'OPCSHActivityV2': {
+            const value = OPCSHActivityV2FromJSONTyped(json, true);
+            if (value != null && typeof value === 'object' && instanceOfOPCSHActivityV2(value) && !containsInvalidDate(value)) {
+                return value;
+            }
+            throw new TypeError('Invalid ActivityV2DetailNTA payload for variant "OPCSHActivityV2"');
+        }
+        case 'OPEXCActivityV2': {
+            const value = OPEXCActivityV2FromJSONTyped(json, true);
+            if (value != null && typeof value === 'object' && instanceOfOPEXCActivityV2(value) && !containsInvalidDate(value)) {
+                return value;
+            }
+            throw new TypeError('Invalid ActivityV2DetailNTA payload for variant "OPEXCActivityV2"');
+        }
+        case 'OPEXPActivityV2': {
+            const value = OPEXPActivityV2FromJSONTyped(json, true);
+            if (value != null && typeof value === 'object' && instanceOfOPEXPActivityV2(value) && !containsInvalidDate(value)) {
+                return value;
+            }
+            throw new TypeError('Invalid ActivityV2DetailNTA payload for variant "OPEXPActivityV2"');
+        }
+        case 'OPTRDActivityV2': {
+            const value = OPTRDActivityV2FromJSONTyped(json, true);
+            if (value != null && typeof value === 'object' && instanceOfOPTRDActivityV2(value) && !containsInvalidDate(value)) {
+                return value;
+            }
+            throw new TypeError('Invalid ActivityV2DetailNTA payload for variant "OPTRDActivityV2"');
+        }
+        case 'OpcaCDIVActivityV2': {
+            const value = OpcaCDIVActivityV2FromJSONTyped(json, true);
+            if (value != null && typeof value === 'object' && instanceOfOpcaCDIVActivityV2(value) && !containsInvalidDate(value)) {
+                return value;
+            }
+            throw new TypeError('Invalid ActivityV2DetailNTA payload for variant "OpcaCDIVActivityV2"');
+        }
+        case 'OpcaCGDActivityV2': {
+            const value = OpcaCGDActivityV2FromJSONTyped(json, true);
+            if (value != null && typeof value === 'object' && instanceOfOpcaCGDActivityV2(value) && !containsInvalidDate(value)) {
+                return value;
+            }
+            throw new TypeError('Invalid ActivityV2DetailNTA payload for variant "OpcaCGDActivityV2"');
+        }
+        case 'OpcaFSPLITActivityV2': {
+            const value = OpcaFSPLITActivityV2FromJSONTyped(json, true);
+            if (value != null && typeof value === 'object' && instanceOfOpcaFSPLITActivityV2(value) && !containsInvalidDate(value)) {
+                return value;
+            }
+            throw new TypeError('Invalid ActivityV2DetailNTA payload for variant "OpcaFSPLITActivityV2"');
+        }
+        case 'OpcaMAActivityV2': {
+            const value = OpcaMAActivityV2FromJSONTyped(json, true);
+            if (value != null && typeof value === 'object' && instanceOfOpcaMAActivityV2(value) && !containsInvalidDate(value)) {
+                return value;
+            }
+            throw new TypeError('Invalid ActivityV2DetailNTA payload for variant "OpcaMAActivityV2"');
+        }
+        case 'OpcaNCActivityV2': {
+            const value = OpcaNCActivityV2FromJSONTyped(json, true);
+            if (value != null && typeof value === 'object' && instanceOfOpcaNCActivityV2(value) && !containsInvalidDate(value)) {
+                return value;
+            }
+            throw new TypeError('Invalid ActivityV2DetailNTA payload for variant "OpcaNCActivityV2"');
+        }
+        case 'OpcaRSPLITActivityV2': {
+            const value = OpcaRSPLITActivityV2FromJSONTyped(json, true);
+            if (value != null && typeof value === 'object' && instanceOfOpcaRSPLITActivityV2(value) && !containsInvalidDate(value)) {
+                return value;
+            }
+            throw new TypeError('Invalid ActivityV2DetailNTA payload for variant "OpcaRSPLITActivityV2"');
+        }
+        case 'OpcaSDIVActivityV2': {
+            const value = OpcaSDIVActivityV2FromJSONTyped(json, true);
+            if (value != null && typeof value === 'object' && instanceOfOpcaSDIVActivityV2(value) && !containsInvalidDate(value)) {
+                return value;
+            }
+            throw new TypeError('Invalid ActivityV2DetailNTA payload for variant "OpcaSDIVActivityV2"');
+        }
+        case 'OpcaSPINActivityV2': {
+            const value = OpcaSPINActivityV2FromJSONTyped(json, true);
+            if (value != null && typeof value === 'object' && instanceOfOpcaSPINActivityV2(value) && !containsInvalidDate(value)) {
+                return value;
+            }
+            throw new TypeError('Invalid ActivityV2DetailNTA payload for variant "OpcaSPINActivityV2"');
+        }
+        case 'OpcaUSPLITActivityV2': {
+            const value = OpcaUSPLITActivityV2FromJSONTyped(json, true);
+            if (value != null && typeof value === 'object' && instanceOfOpcaUSPLITActivityV2(value) && !containsInvalidDate(value)) {
+                return value;
+            }
+            throw new TypeError('Invalid ActivityV2DetailNTA payload for variant "OpcaUSPLITActivityV2"');
+        }
+        case 'REOActivityV2': {
+            const value = REOActivityV2FromJSONTyped(json, true);
+            if (value != null && typeof value === 'object' && instanceOfREOActivityV2(value) && !containsInvalidDate(value)) {
+                return value;
+            }
+            throw new TypeError('Invalid ActivityV2DetailNTA payload for variant "REOActivityV2"');
+        }
+        case 'ReverseSplitActivityV2': {
+            const value = ReverseSplitActivityV2FromJSONTyped(json, true);
+            if (value != null && typeof value === 'object' && instanceOfReverseSplitActivityV2(value) && !containsInvalidDate(value)) {
+                return value;
+            }
+            throw new TypeError('Invalid ActivityV2DetailNTA payload for variant "ReverseSplitActivityV2"');
+        }
+        case 'RightsDistributionActivityV2': {
+            const value = RightsDistributionActivityV2FromJSONTyped(json, true);
+            if (value != null && typeof value === 'object' && instanceOfRightsDistributionActivityV2(value) && !containsInvalidDate(value)) {
+                return value;
+            }
+            throw new TypeError('Invalid ActivityV2DetailNTA payload for variant "RightsDistributionActivityV2"');
+        }
+        case 'RightsSubscriptionElectionActivityV2': {
+            const value = RightsSubscriptionElectionActivityV2FromJSONTyped(json, true);
+            if (value != null && typeof value === 'object' && instanceOfRightsSubscriptionElectionActivityV2(value) && !containsInvalidDate(value)) {
+                return value;
+            }
+            throw new TypeError('Invalid ActivityV2DetailNTA payload for variant "RightsSubscriptionElectionActivityV2"');
+        }
+        case 'SDIVActivityV2': {
+            const value = SDIVActivityV2FromJSONTyped(json, true);
+            if (value != null && typeof value === 'object' && instanceOfSDIVActivityV2(value) && !containsInvalidDate(value)) {
+                return value;
+            }
+            throw new TypeError('Invalid ActivityV2DetailNTA payload for variant "SDIVActivityV2"');
+        }
+        case 'SpinoffActivityV2': {
+            const value = SpinoffActivityV2FromJSONTyped(json, true);
+            if (value != null && typeof value === 'object' && instanceOfSpinoffActivityV2(value) && !containsInvalidDate(value)) {
+                return value;
+            }
+            throw new TypeError('Invalid ActivityV2DetailNTA payload for variant "SpinoffActivityV2"');
+        }
+        case 'TenderOfferActivityV2': {
+            const value = TenderOfferActivityV2FromJSONTyped(json, true);
+            if (value != null && typeof value === 'object' && instanceOfTenderOfferActivityV2(value) && !containsInvalidDate(value)) {
+                return value;
+            }
+            throw new TypeError('Invalid ActivityV2DetailNTA payload for variant "TenderOfferActivityV2"');
+        }
+        case 'UnitSplitActivityV2': {
+            const value = UnitSplitActivityV2FromJSONTyped(json, true);
+            if (value != null && typeof value === 'object' && instanceOfUnitSplitActivityV2(value) && !containsInvalidDate(value)) {
+                return value;
+            }
+            throw new TypeError('Invalid ActivityV2DetailNTA payload for variant "UnitSplitActivityV2"');
+        }
+        case 'WRMActivityV2': {
+            const value = WRMActivityV2FromJSONTyped(json, true);
+            if (value != null && typeof value === 'object' && instanceOfWRMActivityV2(value) && !containsInvalidDate(value)) {
+                return value;
+            }
+            throw new TypeError('Invalid ActivityV2DetailNTA payload for variant "WRMActivityV2"');
+        }
+        case 'WarrantExerciseElectionActivityV2': {
+            const value = WarrantExerciseElectionActivityV2FromJSONTyped(json, true);
+            if (value != null && typeof value === 'object' && instanceOfWarrantExerciseElectionActivityV2(value) && !containsInvalidDate(value)) {
+                return value;
+            }
+            throw new TypeError('Invalid ActivityV2DetailNTA payload for variant "WarrantExerciseElectionActivityV2"');
+        }
+        default:
+            throw new TypeError(`Unknown ActivityV2DetailNTA variant: ${variant}`);
+    }
+}
+
 export function ActivityV2DetailNTAFromJSONTyped(json: any, ignoreDiscriminator: boolean): ActivityV2DetailNTA {
     if (json == null) {
         return json;
     }
     const candidates: any[] = [];
-    if (typeof json !== 'object') {
-        return json;
+    if (typeof json !== 'object' || Array.isArray(json)) {
+        throw new TypeError('Invalid ActivityV2DetailNTA payload');
     }
-    {
+    try {
         const value = AcatcActivityV2FromJSONTyped(json, true);
-        if (instanceOfAcatcActivityV2(value) && !containsInvalidDate(value)) {
+        if (value != null && typeof value === 'object' && instanceOfAcatcActivityV2(value) && !containsInvalidDate(value)) {
             candidates.push({ name: 'AcatcActivityV2', value });
         }
+    } catch {
+        // Variant conversion rejected this payload; continue trying remaining oneOf variants.
     }
-    {
+    try {
         const value = AcatsActivityV2FromJSONTyped(json, true);
-        if (instanceOfAcatsActivityV2(value) && !containsInvalidDate(value)) {
+        if (value != null && typeof value === 'object' && instanceOfAcatsActivityV2(value) && !containsInvalidDate(value)) {
             candidates.push({ name: 'AcatsActivityV2', value });
         }
+    } catch {
+        // Variant conversion rejected this payload; continue trying remaining oneOf variants.
     }
-    {
+    try {
         const value = CDIVActivityV2FromJSONTyped(json, true);
-        if (instanceOfCDIVActivityV2(value) && !containsInvalidDate(value)) {
+        if (value != null && typeof value === 'object' && instanceOfCDIVActivityV2(value) && !containsInvalidDate(value)) {
             candidates.push({ name: 'CDIVActivityV2', value });
         }
+    } catch {
+        // Variant conversion rejected this payload; continue trying remaining oneOf variants.
     }
-    {
+    try {
         const value = CGDActivityV2FromJSONTyped(json, true);
-        if (instanceOfCGDActivityV2(value) && !containsInvalidDate(value)) {
+        if (value != null && typeof value === 'object' && instanceOfCGDActivityV2(value) && !containsInvalidDate(value)) {
             candidates.push({ name: 'CGDActivityV2', value });
         }
+    } catch {
+        // Variant conversion rejected this payload; continue trying remaining oneOf variants.
     }
-    {
+    try {
         const value = CSWActivityV2FromJSONTyped(json, true);
-        if (instanceOfCSWActivityV2(value) && !containsInvalidDate(value)) {
+        if (value != null && typeof value === 'object' && instanceOfCSWActivityV2(value) && !containsInvalidDate(value)) {
             candidates.push({ name: 'CSWActivityV2', value });
         }
+    } catch {
+        // Variant conversion rejected this payload; continue trying remaining oneOf variants.
     }
-    {
+    try {
         const value = DIVNRAActivityV2FromJSONTyped(json, true);
-        if (instanceOfDIVNRAActivityV2(value) && !containsInvalidDate(value)) {
+        if (value != null && typeof value === 'object' && instanceOfDIVNRAActivityV2(value) && !containsInvalidDate(value)) {
             candidates.push({ name: 'DIVNRAActivityV2', value });
         }
+    } catch {
+        // Variant conversion rejected this payload; continue trying remaining oneOf variants.
     }
-    {
+    try {
         const value = DIVSPDActivityV2FromJSONTyped(json, true);
-        if (instanceOfDIVSPDActivityV2(value) && !containsInvalidDate(value)) {
+        if (value != null && typeof value === 'object' && instanceOfDIVSPDActivityV2(value) && !containsInvalidDate(value)) {
             candidates.push({ name: 'DIVSPDActivityV2', value });
         }
+    } catch {
+        // Variant conversion rejected this payload; continue trying remaining oneOf variants.
     }
-    {
+    try {
         const value = DIVWHActivityV2FromJSONTyped(json, true);
-        if (instanceOfDIVWHActivityV2(value) && !containsInvalidDate(value)) {
+        if (value != null && typeof value === 'object' && instanceOfDIVWHActivityV2(value) && !containsInvalidDate(value)) {
             candidates.push({ name: 'DIVWHActivityV2', value });
         }
+    } catch {
+        // Variant conversion rejected this payload; continue trying remaining oneOf variants.
     }
-    {
+    try {
         const value = ExchangeOfferActivityV2FromJSONTyped(json, true);
-        if (instanceOfExchangeOfferActivityV2(value) && !containsInvalidDate(value)) {
+        if (value != null && typeof value === 'object' && instanceOfExchangeOfferActivityV2(value) && !containsInvalidDate(value)) {
             candidates.push({ name: 'ExchangeOfferActivityV2', value });
         }
+    } catch {
+        // Variant conversion rejected this payload; continue trying remaining oneOf variants.
     }
-    {
+    try {
         const value = FEEActivityV2FromJSONTyped(json, true);
-        if (instanceOfFEEActivityV2(value) && !containsInvalidDate(value)) {
+        if (value != null && typeof value === 'object' && instanceOfFEEActivityV2(value) && !containsInvalidDate(value)) {
             candidates.push({ name: 'FEEActivityV2', value });
         }
+    } catch {
+        // Variant conversion rejected this payload; continue trying remaining oneOf variants.
     }
-    {
+    try {
         const value = FOPTActivityV2FromJSONTyped(json, true);
-        if (instanceOfFOPTActivityV2(value) && !containsInvalidDate(value)) {
+        if (value != null && typeof value === 'object' && instanceOfFOPTActivityV2(value) && !containsInvalidDate(value)) {
             candidates.push({ name: 'FOPTActivityV2', value });
         }
+    } catch {
+        // Variant conversion rejected this payload; continue trying remaining oneOf variants.
     }
-    {
+    try {
         const value = FXTRDActivityV2FromJSONTyped(json, true);
-        if (instanceOfFXTRDActivityV2(value) && !containsInvalidDate(value)) {
+        if (value != null && typeof value === 'object' && instanceOfFXTRDActivityV2(value) && !containsInvalidDate(value)) {
             candidates.push({ name: 'FXTRDActivityV2', value });
         }
+    } catch {
+        // Variant conversion rejected this payload; continue trying remaining oneOf variants.
     }
-    {
+    try {
         const value = FixedIncomeInterestActivityV2FromJSONTyped(json, true);
-        if (instanceOfFixedIncomeInterestActivityV2(value) && !containsInvalidDate(value)) {
+        if (value != null && typeof value === 'object' && instanceOfFixedIncomeInterestActivityV2(value) && !containsInvalidDate(value)) {
             candidates.push({ name: 'FixedIncomeInterestActivityV2', value });
         }
+    } catch {
+        // Variant conversion rejected this payload; continue trying remaining oneOf variants.
     }
-    {
+    try {
         const value = FixedIncomeRedemptionActivityV2FromJSONTyped(json, true);
-        if (instanceOfFixedIncomeRedemptionActivityV2(value) && !containsInvalidDate(value)) {
+        if (value != null && typeof value === 'object' && instanceOfFixedIncomeRedemptionActivityV2(value) && !containsInvalidDate(value)) {
             candidates.push({ name: 'FixedIncomeRedemptionActivityV2', value });
         }
+    } catch {
+        // Variant conversion rejected this payload; continue trying remaining oneOf variants.
     }
-    {
+    try {
         const value = ForwardSplitActivityV2FromJSONTyped(json, true);
-        if (instanceOfForwardSplitActivityV2(value) && !containsInvalidDate(value)) {
+        if (value != null && typeof value === 'object' && instanceOfForwardSplitActivityV2(value) && !containsInvalidDate(value)) {
             candidates.push({ name: 'ForwardSplitActivityV2', value });
         }
+    } catch {
+        // Variant conversion rejected this payload; continue trying remaining oneOf variants.
     }
-    {
+    try {
         const value = JNLCActivityV2FromJSONTyped(json, true);
-        if (instanceOfJNLCActivityV2(value) && !containsInvalidDate(value)) {
+        if (value != null && typeof value === 'object' && instanceOfJNLCActivityV2(value) && !containsInvalidDate(value)) {
             candidates.push({ name: 'JNLCActivityV2', value });
         }
+    } catch {
+        // Variant conversion rejected this payload; continue trying remaining oneOf variants.
     }
-    {
+    try {
         const value = JNLSActivityV2FromJSONTyped(json, true);
-        if (instanceOfJNLSActivityV2(value) && !containsInvalidDate(value)) {
+        if (value != null && typeof value === 'object' && instanceOfJNLSActivityV2(value) && !containsInvalidDate(value)) {
             candidates.push({ name: 'JNLSActivityV2', value });
         }
+    } catch {
+        // Variant conversion rejected this payload; continue trying remaining oneOf variants.
     }
-    {
+    try {
         const value = MAActivityV2FromJSONTyped(json, true);
-        if (instanceOfMAActivityV2(value) && !containsInvalidDate(value)) {
+        if (value != null && typeof value === 'object' && instanceOfMAActivityV2(value) && !containsInvalidDate(value)) {
             candidates.push({ name: 'MAActivityV2', value });
         }
+    } catch {
+        // Variant conversion rejected this payload; continue trying remaining oneOf variants.
     }
-    {
+    try {
         const value = MEMActivityV2FromJSONTyped(json, true);
-        if (instanceOfMEMActivityV2(value) && !containsInvalidDate(value)) {
+        if (value != null && typeof value === 'object' && instanceOfMEMActivityV2(value) && !containsInvalidDate(value)) {
             candidates.push({ name: 'MEMActivityV2', value });
         }
+    } catch {
+        // Variant conversion rejected this payload; continue trying remaining oneOf variants.
     }
-    {
+    try {
         const value = NCActivityV2FromJSONTyped(json, true);
-        if (instanceOfNCActivityV2(value) && !containsInvalidDate(value)) {
+        if (value != null && typeof value === 'object' && instanceOfNCActivityV2(value) && !containsInvalidDate(value)) {
             candidates.push({ name: 'NCActivityV2', value });
         }
+    } catch {
+        // Variant conversion rejected this payload; continue trying remaining oneOf variants.
     }
-    {
+    try {
         const value = OCTActivityV2FromJSONTyped(json, true);
-        if (instanceOfOCTActivityV2(value) && !containsInvalidDate(value)) {
+        if (value != null && typeof value === 'object' && instanceOfOCTActivityV2(value) && !containsInvalidDate(value)) {
             candidates.push({ name: 'OCTActivityV2', value });
         }
+    } catch {
+        // Variant conversion rejected this payload; continue trying remaining oneOf variants.
     }
-    {
+    try {
         const value = OPASNActivityV2FromJSONTyped(json, true);
-        if (instanceOfOPASNActivityV2(value) && !containsInvalidDate(value)) {
+        if (value != null && typeof value === 'object' && instanceOfOPASNActivityV2(value) && !containsInvalidDate(value)) {
             candidates.push({ name: 'OPASNActivityV2', value });
         }
+    } catch {
+        // Variant conversion rejected this payload; continue trying remaining oneOf variants.
     }
-    {
+    try {
         const value = OPCSHActivityV2FromJSONTyped(json, true);
-        if (instanceOfOPCSHActivityV2(value) && !containsInvalidDate(value)) {
+        if (value != null && typeof value === 'object' && instanceOfOPCSHActivityV2(value) && !containsInvalidDate(value)) {
             candidates.push({ name: 'OPCSHActivityV2', value });
         }
+    } catch {
+        // Variant conversion rejected this payload; continue trying remaining oneOf variants.
     }
-    {
+    try {
         const value = OPEXCActivityV2FromJSONTyped(json, true);
-        if (instanceOfOPEXCActivityV2(value) && !containsInvalidDate(value)) {
+        if (value != null && typeof value === 'object' && instanceOfOPEXCActivityV2(value) && !containsInvalidDate(value)) {
             candidates.push({ name: 'OPEXCActivityV2', value });
         }
+    } catch {
+        // Variant conversion rejected this payload; continue trying remaining oneOf variants.
     }
-    {
+    try {
         const value = OPEXPActivityV2FromJSONTyped(json, true);
-        if (instanceOfOPEXPActivityV2(value) && !containsInvalidDate(value)) {
+        if (value != null && typeof value === 'object' && instanceOfOPEXPActivityV2(value) && !containsInvalidDate(value)) {
             candidates.push({ name: 'OPEXPActivityV2', value });
         }
+    } catch {
+        // Variant conversion rejected this payload; continue trying remaining oneOf variants.
     }
-    {
+    try {
         const value = OPTRDActivityV2FromJSONTyped(json, true);
-        if (instanceOfOPTRDActivityV2(value) && !containsInvalidDate(value)) {
+        if (value != null && typeof value === 'object' && instanceOfOPTRDActivityV2(value) && !containsInvalidDate(value)) {
             candidates.push({ name: 'OPTRDActivityV2', value });
         }
+    } catch {
+        // Variant conversion rejected this payload; continue trying remaining oneOf variants.
     }
-    {
+    try {
         const value = OpcaCDIVActivityV2FromJSONTyped(json, true);
-        if (instanceOfOpcaCDIVActivityV2(value) && !containsInvalidDate(value)) {
+        if (value != null && typeof value === 'object' && instanceOfOpcaCDIVActivityV2(value) && !containsInvalidDate(value)) {
             candidates.push({ name: 'OpcaCDIVActivityV2', value });
         }
+    } catch {
+        // Variant conversion rejected this payload; continue trying remaining oneOf variants.
     }
-    {
+    try {
         const value = OpcaCGDActivityV2FromJSONTyped(json, true);
-        if (instanceOfOpcaCGDActivityV2(value) && !containsInvalidDate(value)) {
+        if (value != null && typeof value === 'object' && instanceOfOpcaCGDActivityV2(value) && !containsInvalidDate(value)) {
             candidates.push({ name: 'OpcaCGDActivityV2', value });
         }
+    } catch {
+        // Variant conversion rejected this payload; continue trying remaining oneOf variants.
     }
-    {
+    try {
         const value = OpcaFSPLITActivityV2FromJSONTyped(json, true);
-        if (instanceOfOpcaFSPLITActivityV2(value) && !containsInvalidDate(value)) {
+        if (value != null && typeof value === 'object' && instanceOfOpcaFSPLITActivityV2(value) && !containsInvalidDate(value)) {
             candidates.push({ name: 'OpcaFSPLITActivityV2', value });
         }
+    } catch {
+        // Variant conversion rejected this payload; continue trying remaining oneOf variants.
     }
-    {
+    try {
         const value = OpcaMAActivityV2FromJSONTyped(json, true);
-        if (instanceOfOpcaMAActivityV2(value) && !containsInvalidDate(value)) {
+        if (value != null && typeof value === 'object' && instanceOfOpcaMAActivityV2(value) && !containsInvalidDate(value)) {
             candidates.push({ name: 'OpcaMAActivityV2', value });
         }
+    } catch {
+        // Variant conversion rejected this payload; continue trying remaining oneOf variants.
     }
-    {
+    try {
         const value = OpcaNCActivityV2FromJSONTyped(json, true);
-        if (instanceOfOpcaNCActivityV2(value) && !containsInvalidDate(value)) {
+        if (value != null && typeof value === 'object' && instanceOfOpcaNCActivityV2(value) && !containsInvalidDate(value)) {
             candidates.push({ name: 'OpcaNCActivityV2', value });
         }
+    } catch {
+        // Variant conversion rejected this payload; continue trying remaining oneOf variants.
     }
-    {
+    try {
         const value = OpcaRSPLITActivityV2FromJSONTyped(json, true);
-        if (instanceOfOpcaRSPLITActivityV2(value) && !containsInvalidDate(value)) {
+        if (value != null && typeof value === 'object' && instanceOfOpcaRSPLITActivityV2(value) && !containsInvalidDate(value)) {
             candidates.push({ name: 'OpcaRSPLITActivityV2', value });
         }
+    } catch {
+        // Variant conversion rejected this payload; continue trying remaining oneOf variants.
     }
-    {
+    try {
         const value = OpcaSDIVActivityV2FromJSONTyped(json, true);
-        if (instanceOfOpcaSDIVActivityV2(value) && !containsInvalidDate(value)) {
+        if (value != null && typeof value === 'object' && instanceOfOpcaSDIVActivityV2(value) && !containsInvalidDate(value)) {
             candidates.push({ name: 'OpcaSDIVActivityV2', value });
         }
+    } catch {
+        // Variant conversion rejected this payload; continue trying remaining oneOf variants.
     }
-    {
+    try {
         const value = OpcaSPINActivityV2FromJSONTyped(json, true);
-        if (instanceOfOpcaSPINActivityV2(value) && !containsInvalidDate(value)) {
+        if (value != null && typeof value === 'object' && instanceOfOpcaSPINActivityV2(value) && !containsInvalidDate(value)) {
             candidates.push({ name: 'OpcaSPINActivityV2', value });
         }
+    } catch {
+        // Variant conversion rejected this payload; continue trying remaining oneOf variants.
     }
-    {
+    try {
         const value = OpcaUSPLITActivityV2FromJSONTyped(json, true);
-        if (instanceOfOpcaUSPLITActivityV2(value) && !containsInvalidDate(value)) {
+        if (value != null && typeof value === 'object' && instanceOfOpcaUSPLITActivityV2(value) && !containsInvalidDate(value)) {
             candidates.push({ name: 'OpcaUSPLITActivityV2', value });
         }
+    } catch {
+        // Variant conversion rejected this payload; continue trying remaining oneOf variants.
     }
-    {
+    try {
         const value = REOActivityV2FromJSONTyped(json, true);
-        if (instanceOfREOActivityV2(value) && !containsInvalidDate(value)) {
+        if (value != null && typeof value === 'object' && instanceOfREOActivityV2(value) && !containsInvalidDate(value)) {
             candidates.push({ name: 'REOActivityV2', value });
         }
+    } catch {
+        // Variant conversion rejected this payload; continue trying remaining oneOf variants.
     }
-    {
+    try {
         const value = ReverseSplitActivityV2FromJSONTyped(json, true);
-        if (instanceOfReverseSplitActivityV2(value) && !containsInvalidDate(value)) {
+        if (value != null && typeof value === 'object' && instanceOfReverseSplitActivityV2(value) && !containsInvalidDate(value)) {
             candidates.push({ name: 'ReverseSplitActivityV2', value });
         }
+    } catch {
+        // Variant conversion rejected this payload; continue trying remaining oneOf variants.
     }
-    {
+    try {
         const value = RightsDistributionActivityV2FromJSONTyped(json, true);
-        if (instanceOfRightsDistributionActivityV2(value) && !containsInvalidDate(value)) {
+        if (value != null && typeof value === 'object' && instanceOfRightsDistributionActivityV2(value) && !containsInvalidDate(value)) {
             candidates.push({ name: 'RightsDistributionActivityV2', value });
         }
+    } catch {
+        // Variant conversion rejected this payload; continue trying remaining oneOf variants.
     }
-    {
+    try {
         const value = RightsSubscriptionElectionActivityV2FromJSONTyped(json, true);
-        if (instanceOfRightsSubscriptionElectionActivityV2(value) && !containsInvalidDate(value)) {
+        if (value != null && typeof value === 'object' && instanceOfRightsSubscriptionElectionActivityV2(value) && !containsInvalidDate(value)) {
             candidates.push({ name: 'RightsSubscriptionElectionActivityV2', value });
         }
+    } catch {
+        // Variant conversion rejected this payload; continue trying remaining oneOf variants.
     }
-    {
+    try {
         const value = SDIVActivityV2FromJSONTyped(json, true);
-        if (instanceOfSDIVActivityV2(value) && !containsInvalidDate(value)) {
+        if (value != null && typeof value === 'object' && instanceOfSDIVActivityV2(value) && !containsInvalidDate(value)) {
             candidates.push({ name: 'SDIVActivityV2', value });
         }
+    } catch {
+        // Variant conversion rejected this payload; continue trying remaining oneOf variants.
     }
-    {
+    try {
         const value = SpinoffActivityV2FromJSONTyped(json, true);
-        if (instanceOfSpinoffActivityV2(value) && !containsInvalidDate(value)) {
+        if (value != null && typeof value === 'object' && instanceOfSpinoffActivityV2(value) && !containsInvalidDate(value)) {
             candidates.push({ name: 'SpinoffActivityV2', value });
         }
+    } catch {
+        // Variant conversion rejected this payload; continue trying remaining oneOf variants.
     }
-    {
+    try {
         const value = TenderOfferActivityV2FromJSONTyped(json, true);
-        if (instanceOfTenderOfferActivityV2(value) && !containsInvalidDate(value)) {
+        if (value != null && typeof value === 'object' && instanceOfTenderOfferActivityV2(value) && !containsInvalidDate(value)) {
             candidates.push({ name: 'TenderOfferActivityV2', value });
         }
+    } catch {
+        // Variant conversion rejected this payload; continue trying remaining oneOf variants.
     }
-    {
+    try {
         const value = UnitSplitActivityV2FromJSONTyped(json, true);
-        if (instanceOfUnitSplitActivityV2(value) && !containsInvalidDate(value)) {
+        if (value != null && typeof value === 'object' && instanceOfUnitSplitActivityV2(value) && !containsInvalidDate(value)) {
             candidates.push({ name: 'UnitSplitActivityV2', value });
         }
+    } catch {
+        // Variant conversion rejected this payload; continue trying remaining oneOf variants.
     }
-    {
+    try {
         const value = WRMActivityV2FromJSONTyped(json, true);
-        if (instanceOfWRMActivityV2(value) && !containsInvalidDate(value)) {
+        if (value != null && typeof value === 'object' && instanceOfWRMActivityV2(value) && !containsInvalidDate(value)) {
             candidates.push({ name: 'WRMActivityV2', value });
         }
+    } catch {
+        // Variant conversion rejected this payload; continue trying remaining oneOf variants.
     }
-    {
+    try {
         const value = WarrantExerciseElectionActivityV2FromJSONTyped(json, true);
-        if (instanceOfWarrantExerciseElectionActivityV2(value) && !containsInvalidDate(value)) {
+        if (value != null && typeof value === 'object' && instanceOfWarrantExerciseElectionActivityV2(value) && !containsInvalidDate(value)) {
             candidates.push({ name: 'WarrantExerciseElectionActivityV2', value });
         }
+    } catch {
+        // Variant conversion rejected this payload; continue trying remaining oneOf variants.
     }
 
-    return selectMostSpecific(candidates, new Set([
+    const selected = selectMostSpecific<ActivityV2DetailNTA>(candidates, new Set([
         'CDIVActivityV2',
         'CGDActivityV2',
         'DIVSPDActivityV2',
-    ])) ?? json;
+    ]));
+    if (selected === undefined) {
+        throw new TypeError('Invalid ActivityV2DetailNTA payload: no matching variant');
+    }
+    return selected;
 }
 
 export function ActivityV2DetailNTAToJSON(json: any): any {

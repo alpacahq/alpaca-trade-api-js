@@ -39,11 +39,33 @@ export interface CSWActivityV2 {
     bankTransactionId?: string;
 }
 
+function isPlainObject(value: unknown): value is Record<string, any> {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function containsInvalidDate(value: unknown): boolean {
+    if (value instanceof Date) {
+        return Number.isNaN(value.getTime());
+    }
+    if (Array.isArray(value)) {
+        return value.some(containsInvalidDate);
+    }
+    if (value !== null && typeof value === 'object') {
+        return Object.values(value).some(containsInvalidDate);
+    }
+    return false;
+}
+
 /**
  * Check if a given object implements the CSWActivityV2 interface.
  */
 export function instanceOfCSWActivityV2(value: object): value is CSWActivityV2 {
+    if (!isPlainObject(value)) return false;
+    if (value['groupId'] !== undefined && typeof value['groupId'] !== 'string') return false;
     if (!('systemDate' in value) || value['systemDate'] === undefined) return false;
+    if (!(value['systemDate'] instanceof Date) || Number.isNaN(value['systemDate'].getTime())) return false;
+    if (value['bankTransactionId'] !== undefined && typeof value['bankTransactionId'] !== 'string') return false;
+    if (containsInvalidDate(value)) return false;
     return true;
 }
 
@@ -55,12 +77,19 @@ export function CSWActivityV2FromJSONTyped(json: any, ignoreDiscriminator: boole
     if (json == null) {
         return json;
     }
-    return {
+    if (!isPlainObject(json)) {
+        throw new TypeError('Invalid CSWActivityV2 payload');
+    }
+    const result = {
         
         'groupId': json['group_id'] == null ? undefined : json['group_id'],
-        'systemDate': (new Date(json['system_date'])),
+        'systemDate': (typeof json['system_date'] === 'string' ? new Date(json['system_date']) : new Date(NaN)),
         'bankTransactionId': json['bank_transaction_id'] == null ? undefined : json['bank_transaction_id'],
     };
+    if (!ignoreDiscriminator && !instanceOfCSWActivityV2(result)) {
+        throw new TypeError('Invalid CSWActivityV2 payload');
+    }
+    return result;
 }
 
 export function CSWActivityV2ToJSON(json: any): CSWActivityV2 {

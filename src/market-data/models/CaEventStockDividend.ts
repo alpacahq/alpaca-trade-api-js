@@ -92,16 +92,45 @@ export interface CaEventStockDividend {
     symbol: string;
 }
 
+function isPlainObject(value: unknown): value is Record<string, any> {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function containsInvalidDate(value: unknown): boolean {
+    if (value instanceof Date) {
+        return Number.isNaN(value.getTime());
+    }
+    if (Array.isArray(value)) {
+        return value.some(containsInvalidDate);
+    }
+    if (value !== null && typeof value === 'object') {
+        return Object.values(value).some(containsInvalidDate);
+    }
+    return false;
+}
+
 /**
  * Check if a given object implements the CaEventStockDividend interface.
  */
 export function instanceOfCaEventStockDividend(value: object): value is CaEventStockDividend {
+    if (!isPlainObject(value)) return false;
     if (!('id' in value) || value['id'] === undefined) return false;
+    if (typeof value['id'] !== 'string') return false;
     if (!('processDate' in value) || value['processDate'] === undefined) return false;
+    if (!(value['processDate'] instanceof Date) || Number.isNaN(value['processDate'].getTime())) return false;
+    if (value['currency'] !== undefined && typeof value['currency'] !== 'string') return false;
     if (!('cusip' in value) || value['cusip'] === undefined) return false;
+    if (typeof value['cusip'] !== 'string') return false;
     if (!('exDate' in value) || value['exDate'] === undefined) return false;
+    if (!(value['exDate'] instanceof Date) || Number.isNaN(value['exDate'].getTime())) return false;
+    if (value['isin'] !== undefined && typeof value['isin'] !== 'string') return false;
+    if (value['payableDate'] !== undefined && (!(value['payableDate'] instanceof Date) || Number.isNaN(value['payableDate'].getTime()))) return false;
     if (!('rate' in value) || value['rate'] === undefined) return false;
+    if (typeof value['rate'] !== 'string') return false;
+    if (value['recordDate'] !== undefined && (!(value['recordDate'] instanceof Date) || Number.isNaN(value['recordDate'].getTime()))) return false;
     if (!('symbol' in value) || value['symbol'] === undefined) return false;
+    if (typeof value['symbol'] !== 'string') return false;
+    if (containsInvalidDate(value)) return false;
     return true;
 }
 
@@ -113,19 +142,26 @@ export function CaEventStockDividendFromJSONTyped(json: any, ignoreDiscriminator
     if (json == null) {
         return json;
     }
-    return {
+    if (!isPlainObject(json)) {
+        throw new TypeError('Invalid CaEventStockDividend payload');
+    }
+    const result = {
         
         'id': json['id'],
-        'processDate': (new Date(json['process_date'])),
+        'processDate': (typeof json['process_date'] === 'string' ? new Date(json['process_date']) : new Date(NaN)),
         'currency': json['currency'] == null ? undefined : json['currency'],
         'cusip': json['cusip'],
-        'exDate': (new Date(json['ex_date'])),
+        'exDate': (typeof json['ex_date'] === 'string' ? new Date(json['ex_date']) : new Date(NaN)),
         'isin': json['isin'] == null ? undefined : json['isin'],
-        'payableDate': json['payable_date'] == null ? undefined : (new Date(json['payable_date'])),
+        'payableDate': json['payable_date'] == null ? undefined : (typeof json['payable_date'] === 'string' ? new Date(json['payable_date']) : new Date(NaN)),
         'rate': json['rate'],
-        'recordDate': json['record_date'] == null ? undefined : (new Date(json['record_date'])),
+        'recordDate': json['record_date'] == null ? undefined : (typeof json['record_date'] === 'string' ? new Date(json['record_date']) : new Date(NaN)),
         'symbol': json['symbol'],
     };
+    if (!ignoreDiscriminator && !instanceOfCaEventStockDividend(result)) {
+        throw new TypeError('Invalid CaEventStockDividend payload');
+    }
+    return result;
 }
 
 export function CaEventStockDividendToJSON(json: any): CaEventStockDividend {

@@ -65,14 +65,40 @@ export interface DIVNRAActivityV2 {
     taxRate?: string;
 }
 
+function isPlainObject(value: unknown): value is Record<string, any> {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function containsInvalidDate(value: unknown): boolean {
+    if (value instanceof Date) {
+        return Number.isNaN(value.getTime());
+    }
+    if (Array.isArray(value)) {
+        return value.some(containsInvalidDate);
+    }
+    if (value !== null && typeof value === 'object') {
+        return Object.values(value).some(containsInvalidDate);
+    }
+    return false;
+}
+
 /**
  * Check if a given object implements the DIVNRAActivityV2 interface.
  */
 export function instanceOfDIVNRAActivityV2(value: object): value is DIVNRAActivityV2 {
+    if (!isPlainObject(value)) return false;
+    if (value['groupId'] !== undefined && typeof value['groupId'] !== 'string') return false;
     if (!('systemDate' in value) || value['systemDate'] === undefined) return false;
+    if (!(value['systemDate'] instanceof Date) || Number.isNaN(value['systemDate'].getTime())) return false;
     if (!('cusip' in value) || value['cusip'] === undefined) return false;
+    if (typeof value['cusip'] !== 'string') return false;
     if (!('parentId' in value) || value['parentId'] === undefined) return false;
+    if (typeof value['parentId'] !== 'string') return false;
     if (!('symbol' in value) || value['symbol'] === undefined) return false;
+    if (typeof value['symbol'] !== 'string') return false;
+    if (value['taxCountry'] !== undefined && typeof value['taxCountry'] !== 'string') return false;
+    if (value['taxRate'] !== undefined && typeof value['taxRate'] !== 'string') return false;
+    if (containsInvalidDate(value)) return false;
     return true;
 }
 
@@ -84,16 +110,23 @@ export function DIVNRAActivityV2FromJSONTyped(json: any, ignoreDiscriminator: bo
     if (json == null) {
         return json;
     }
-    return {
+    if (!isPlainObject(json)) {
+        throw new TypeError('Invalid DIVNRAActivityV2 payload');
+    }
+    const result = {
         
         'groupId': json['group_id'] == null ? undefined : json['group_id'],
-        'systemDate': (new Date(json['system_date'])),
+        'systemDate': (typeof json['system_date'] === 'string' ? new Date(json['system_date']) : new Date(NaN)),
         'cusip': json['cusip'],
         'parentId': json['parent_id'],
         'symbol': json['symbol'],
         'taxCountry': json['tax_country'] == null ? undefined : json['tax_country'],
         'taxRate': json['tax_rate'] == null ? undefined : json['tax_rate'],
     };
+    if (!ignoreDiscriminator && !instanceOfDIVNRAActivityV2(result)) {
+        throw new TypeError('Invalid DIVNRAActivityV2 payload');
+    }
+    return result;
 }
 
 export function DIVNRAActivityV2ToJSON(json: any): DIVNRAActivityV2 {

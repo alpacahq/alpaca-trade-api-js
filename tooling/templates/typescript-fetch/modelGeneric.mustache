@@ -1,5 +1,30 @@
 import { mapValues } from '../runtime{{importFileExtension}}';
+{{#vendorExtensions.x-ts-activity-event-v2}}
+import {
+    instanceOfActivityV2DetailTRD,
+    ActivityV2DetailTRDFromJSON,
+} from './ActivityV2DetailTRD{{importFileExtension}}';
+import {
+    instanceOfActivityV2DetailNTA,
+    instanceOfActivityV2DetailNTAForVariant,
+    ActivityV2DetailNTAFromJSON,
+    ActivityV2DetailNTAFromJSONForVariant,
+} from './ActivityV2DetailNTA{{importFileExtension}}';
+{{/vendorExtensions.x-ts-activity-event-v2}}
 {{#hasImports}}
+{{#vendorExtensions.x-ts-strict-sse-model}}
+{{#tsImports}}
+import type { {{{classname}}} } from './{{filename}}{{importFileExtension}}';
+import {
+    instanceOf{{classname}},
+    {{classname}}FromJSON,
+    {{classname}}FromJSONTyped,
+    {{classname}}ToJSON,
+    {{classname}}ToJSONTyped,
+} from './{{filename}}{{importFileExtension}}';
+{{/tsImports}}
+{{/vendorExtensions.x-ts-strict-sse-model}}
+{{^vendorExtensions.x-ts-strict-sse-model}}
 {{#tsImports}}
 import type { {{{classname}}} } from './{{filename}}{{importFileExtension}}';
 import {
@@ -9,6 +34,7 @@ import {
     {{classname}}ToJSONTyped,
 } from './{{filename}}{{importFileExtension}}';
 {{/tsImports}}
+{{/vendorExtensions.x-ts-strict-sse-model}}
 
 {{/hasImports}}
 {{#discriminator}}
@@ -47,6 +73,296 @@ function isValid{{classname}}(value: Record<string, unknown>): boolean {
 }
 
 {{/vendorExtensions.x-ts-travel-rule-info}}
+{{#vendorExtensions.x-ts-strict-sse-model}}
+function isPlainObject(value: unknown): value is Record<string, any> {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function containsInvalidDate(value: unknown): boolean {
+    if (value instanceof Date) {
+        return Number.isNaN(value.getTime());
+    }
+    if (Array.isArray(value)) {
+        return value.some(containsInvalidDate);
+    }
+    if (value !== null && typeof value === 'object') {
+        return Object.values(value).some(containsInvalidDate);
+    }
+    return false;
+}
+{{#vendorExtensions.x-ts-activity-event-v2}}
+
+type ActivityEventV2DetailResolution =
+    | { kind: 'trd' }
+    | { kind: 'nta-variant'; variant: string }
+    | { kind: 'nta' }
+    | { kind: 'invalid' };
+
+function resolveActivityEventV2DetailVariant(
+    activityType: unknown,
+    activitySubtype: unknown,
+): ActivityEventV2DetailResolution {
+    if (typeof activityType !== 'string' || activityType.length === 0) {
+        return { kind: 'invalid' };
+    }
+    if (
+        activitySubtype !== undefined &&
+        activitySubtype !== null &&
+        typeof activitySubtype !== 'string'
+    ) {
+        return { kind: 'invalid' };
+    }
+    const type = activityType.toUpperCase();
+    const subtype =
+        typeof activitySubtype === 'string'
+            ? activitySubtype.toUpperCase()
+            : '';
+
+    switch (type) {
+        case 'TRD':
+        case 'FILL':
+            return { kind: 'trd' };
+        case 'ACATC':
+            return { kind: 'nta-variant', variant: 'AcatcActivityV2' };
+        case 'ACATS':
+            return { kind: 'nta-variant', variant: 'AcatsActivityV2' };
+        case 'CGD':
+            if (subtype === 'LTCG' || subtype === 'STCG') {
+                return { kind: 'nta-variant', variant: 'CGDActivityV2' };
+            }
+            return { kind: 'nta' };
+        case 'CSW':
+            return { kind: 'nta-variant', variant: 'CSWActivityV2' };
+        case 'DIV':
+            switch (subtype) {
+                case 'CDIV':
+                case 'ROC':
+                    return { kind: 'nta-variant', variant: 'CDIVActivityV2' };
+                case 'SDIV':
+                    return { kind: 'nta-variant', variant: 'SDIVActivityV2' };
+                case 'SPD':
+                    return { kind: 'nta-variant', variant: 'DIVSPDActivityV2' };
+                default:
+                    return { kind: 'nta' };
+            }
+        case 'DIVNRA':
+            return { kind: 'nta-variant', variant: 'DIVNRAActivityV2' };
+        case 'DIVWH':
+            return { kind: 'nta-variant', variant: 'DIVWHActivityV2' };
+        case 'FEE':
+            return { kind: 'nta-variant', variant: 'FEEActivityV2' };
+        case 'FIMAT':
+            return {
+                kind: 'nta-variant',
+                variant: 'FixedIncomeRedemptionActivityV2',
+            };
+        case 'FOPT':
+            return { kind: 'nta-variant', variant: 'FOPTActivityV2' };
+        case 'FXTRD':
+            return { kind: 'nta-variant', variant: 'FXTRDActivityV2' };
+        case 'INT':
+            if (subtype === 'FI') {
+                return {
+                    kind: 'nta-variant',
+                    variant: 'FixedIncomeInterestActivityV2',
+                };
+            }
+            return { kind: 'nta' };
+        case 'JNLC':
+            return { kind: 'nta-variant', variant: 'JNLCActivityV2' };
+        case 'JNLS':
+            return { kind: 'nta-variant', variant: 'JNLSActivityV2' };
+        case 'MA':
+            return { kind: 'nta-variant', variant: 'MAActivityV2' };
+        case 'MEM':
+            return { kind: 'nta-variant', variant: 'MEMActivityV2' };
+        case 'NC':
+            return { kind: 'nta-variant', variant: 'NCActivityV2' };
+        case 'OCT':
+            return { kind: 'nta-variant', variant: 'OCTActivityV2' };
+        case 'OPASN':
+            return { kind: 'nta-variant', variant: 'OPASNActivityV2' };
+        case 'OPCA':
+            switch (subtype) {
+                case 'DIV.CDIV':
+                case 'DIV.ROC':
+                    return {
+                        kind: 'nta-variant',
+                        variant: 'OpcaCDIVActivityV2',
+                    };
+                case 'DIV.SDIV':
+                    return {
+                        kind: 'nta-variant',
+                        variant: 'OpcaSDIVActivityV2',
+                    };
+                case 'CGD.LTCG':
+                case 'CGD.STCG':
+                    return {
+                        kind: 'nta-variant',
+                        variant: 'OpcaCGDActivityV2',
+                    };
+                case 'MA.CMA':
+                case 'MA.SMA':
+                case 'MA.SCMA':
+                    return {
+                        kind: 'nta-variant',
+                        variant: 'OpcaMAActivityV2',
+                    };
+                case 'NC.CNC':
+                case 'NC.SNC':
+                case 'NC.SCNC':
+                    return {
+                        kind: 'nta-variant',
+                        variant: 'OpcaNCActivityV2',
+                    };
+                case 'SPIN':
+                    return {
+                        kind: 'nta-variant',
+                        variant: 'OpcaSPINActivityV2',
+                    };
+                case 'SPLIT.FSPLIT':
+                    return {
+                        kind: 'nta-variant',
+                        variant: 'OpcaFSPLITActivityV2',
+                    };
+                case 'SPLIT.RSPLIT':
+                    return {
+                        kind: 'nta-variant',
+                        variant: 'OpcaRSPLITActivityV2',
+                    };
+                case 'SPLIT.USPLIT':
+                    return {
+                        kind: 'nta-variant',
+                        variant: 'OpcaUSPLITActivityV2',
+                    };
+                default:
+                    return { kind: 'nta' };
+            }
+        case 'OPCSH':
+            return { kind: 'nta-variant', variant: 'OPCSHActivityV2' };
+        case 'OPEXC':
+            return { kind: 'nta-variant', variant: 'OPEXCActivityV2' };
+        case 'OPEXP':
+            return { kind: 'nta-variant', variant: 'OPEXPActivityV2' };
+        case 'OPTRD':
+            return { kind: 'nta-variant', variant: 'OPTRDActivityV2' };
+        case 'REO':
+            return { kind: 'nta-variant', variant: 'REOActivityV2' };
+        case 'REORG':
+            if (subtype === 'WRM') {
+                return { kind: 'nta-variant', variant: 'WRMActivityV2' };
+            }
+            return { kind: 'nta' };
+        case 'SPIN':
+            return { kind: 'nta-variant', variant: 'SpinoffActivityV2' };
+        case 'SPLIT':
+            switch (subtype) {
+                case 'FSPLIT':
+                    return {
+                        kind: 'nta-variant',
+                        variant: 'ForwardSplitActivityV2',
+                    };
+                case 'RSPLIT':
+                    return {
+                        kind: 'nta-variant',
+                        variant: 'ReverseSplitActivityV2',
+                    };
+                case 'USPLIT':
+                    return {
+                        kind: 'nta-variant',
+                        variant: 'UnitSplitActivityV2',
+                    };
+                default:
+                    return { kind: 'nta' };
+            }
+        case 'VOF':
+            switch (subtype) {
+                case 'VDST':
+                    return {
+                        kind: 'nta-variant',
+                        variant: 'RightsDistributionActivityV2',
+                    };
+                case 'VRGT':
+                    return {
+                        kind: 'nta-variant',
+                        variant: 'RightsSubscriptionElectionActivityV2',
+                    };
+                case 'VTND':
+                    return {
+                        kind: 'nta-variant',
+                        variant: 'TenderOfferActivityV2',
+                    };
+                case 'VEXH':
+                    return {
+                        kind: 'nta-variant',
+                        variant: 'ExchangeOfferActivityV2',
+                    };
+                case 'VWRT':
+                    return {
+                        kind: 'nta-variant',
+                        variant: 'WarrantExerciseElectionActivityV2',
+                    };
+                default:
+                    return { kind: 'nta' };
+            }
+        default:
+            return { kind: 'nta' };
+    }
+}
+
+function activityEventV2DetailsFromJSON(
+    json: any,
+    activityType: unknown,
+    activitySubtype: unknown,
+): any {
+    if (!isPlainObject(json)) {
+        return json;
+    }
+    const resolution = resolveActivityEventV2DetailVariant(
+        activityType,
+        activitySubtype,
+    );
+    switch (resolution.kind) {
+        case 'trd':
+            return ActivityV2DetailTRDFromJSON(json);
+        case 'nta-variant':
+            return ActivityV2DetailNTAFromJSONForVariant(
+                json,
+                resolution.variant,
+            );
+        case 'nta':
+            return ActivityV2DetailNTAFromJSON(json);
+        case 'invalid':
+            throw new TypeError('Invalid ActivityEventV2 payload');
+    }
+}
+
+function isValidActivityEventV2Details(value: Record<string, any>): boolean {
+    const details = value['details'];
+    if (!isPlainObject(details)) {
+        return false;
+    }
+    const resolution = resolveActivityEventV2DetailVariant(
+        value['activityType'],
+        value['activitySubtype'],
+    );
+    switch (resolution.kind) {
+        case 'trd':
+            return instanceOfActivityV2DetailTRD(details);
+        case 'nta-variant':
+            return instanceOfActivityV2DetailNTAForVariant(
+                details,
+                resolution.variant,
+            );
+        case 'nta':
+            return instanceOfActivityV2DetailNTA(details);
+        case 'invalid':
+            return false;
+    }
+}
+{{/vendorExtensions.x-ts-activity-event-v2}}
+
+{{/vendorExtensions.x-ts-strict-sse-model}}
 /**
  * Check if a given object implements the {{classname}} interface.
  */
@@ -55,12 +371,115 @@ export function instanceOf{{classname}}(value: object): value is {{classname}} {
     return isValid{{classname}}(value as Record<string, unknown>);
     {{/vendorExtensions.x-ts-travel-rule-info}}
     {{^vendorExtensions.x-ts-travel-rule-info}}
+    {{#vendorExtensions.x-ts-strict-sse-model}}
+    if (!isPlainObject(value)) return false;
+    {{#vars}}
+    {{#required}}
+    if (!('{{name}}' in value) || value['{{name}}'] === undefined) return false;
+    {{#isDateType}}
+    if (!(value['{{name}}'] instanceof Date) || Number.isNaN(value['{{name}}'].getTime())) return false;
+    {{/isDateType}}
+    {{#isDateTimeType}}
+    if (!(value['{{name}}'] instanceof Date) || Number.isNaN(value['{{name}}'].getTime())) return false;
+    {{/isDateTimeType}}
+    {{^isDateType}}
+    {{^isDateTimeType}}
+    {{#isString}}
+    {{^isEnumRef}}
+    if (typeof value['{{name}}'] !== 'string') return false;
+    {{/isEnumRef}}
+    {{/isString}}
+    {{#isBoolean}}
+    if (typeof value['{{name}}'] !== 'boolean') return false;
+    {{/isBoolean}}
+    {{#isNumeric}}
+    if (typeof value['{{name}}'] !== 'number' || Number.isNaN(value['{{name}}'])) return false;
+    {{/isNumeric}}
+    {{^isPrimitiveType}}
+    {{#isArray}}
+    {{^uniqueItems}}
+    if (!Array.isArray(value['{{name}}']) || !value['{{name}}'].every((item) => isPlainObject(item) && instanceOf{{#items}}{{datatype}}{{/items}}(item))) return false;
+    {{/uniqueItems}}
+    {{/isArray}}
+    {{^isArray}}
+    {{^isMap}}
+    {{^isFreeFormObject}}
+    {{#isEnumRef}}
+    if (!instanceOf{{datatype}}(value['{{name}}'])) return false;
+    {{/isEnumRef}}
+    {{^isEnumRef}}
+    {{^vendorExtensions.x-ts-activity-event-v2-details}}
+    if (!isPlainObject(value['{{name}}']) || !instanceOf{{datatype}}(value['{{name}}'])) return false;
+    {{/vendorExtensions.x-ts-activity-event-v2-details}}
+    {{/isEnumRef}}
+    {{/isFreeFormObject}}
+    {{/isMap}}
+    {{/isArray}}
+    {{/isPrimitiveType}}
+    {{/isDateTimeType}}
+    {{/isDateType}}
+    {{/required}}
+    {{^required}}
+    {{#isDateType}}
+    if (value['{{name}}'] !== undefined && (!(value['{{name}}'] instanceof Date) || Number.isNaN(value['{{name}}'].getTime()))) return false;
+    {{/isDateType}}
+    {{#isDateTimeType}}
+    if (value['{{name}}'] !== undefined && (!(value['{{name}}'] instanceof Date) || Number.isNaN(value['{{name}}'].getTime()))) return false;
+    {{/isDateTimeType}}
+    {{^isDateType}}
+    {{^isDateTimeType}}
+    {{#isString}}
+    {{^isEnumRef}}
+    {{^vendorExtensions.x-ts-preserve-explicit-null}}
+    if (value['{{name}}'] !== undefined && typeof value['{{name}}'] !== 'string') return false;
+    {{/vendorExtensions.x-ts-preserve-explicit-null}}
+    {{/isEnumRef}}
+    {{/isString}}
+    {{#isBoolean}}
+    if (value['{{name}}'] !== undefined && typeof value['{{name}}'] !== 'boolean') return false;
+    {{/isBoolean}}
+    {{#isNumeric}}
+    if (value['{{name}}'] !== undefined && (typeof value['{{name}}'] !== 'number' || Number.isNaN(value['{{name}}']))) return false;
+    {{/isNumeric}}
+    {{^isPrimitiveType}}
+    {{#isArray}}
+    {{^uniqueItems}}
+    if (value['{{name}}'] !== undefined && (!Array.isArray(value['{{name}}']) || !value['{{name}}'].every((item) => isPlainObject(item) && instanceOf{{#items}}{{datatype}}{{/items}}(item)))) return false;
+    {{/uniqueItems}}
+    {{/isArray}}
+    {{^isArray}}
+    {{^isMap}}
+    {{^isFreeFormObject}}
+    {{#isEnumRef}}
+    if (value['{{name}}'] !== undefined && !instanceOf{{datatype}}(value['{{name}}'])) return false;
+    {{/isEnumRef}}
+    {{^isEnumRef}}
+    {{^vendorExtensions.x-ts-activity-event-v2-details}}
+    if (value['{{name}}'] !== undefined && (!isPlainObject(value['{{name}}']) || !instanceOf{{datatype}}(value['{{name}}']))) return false;
+    {{/vendorExtensions.x-ts-activity-event-v2-details}}
+    {{/isEnumRef}}
+    {{/isFreeFormObject}}
+    {{/isMap}}
+    {{/isArray}}
+    {{/isPrimitiveType}}
+    {{/isDateTimeType}}
+    {{/isDateType}}
+    {{/required}}
+    {{/vars}}
+    {{#vendorExtensions.x-ts-activity-event-v2}}
+    if (!isValidActivityEventV2Details(value)) return false;
+    {{/vendorExtensions.x-ts-activity-event-v2}}
+    if (containsInvalidDate(value)) return false;
+    return true;
+    {{/vendorExtensions.x-ts-strict-sse-model}}
+    {{^vendorExtensions.x-ts-strict-sse-model}}
     {{#vars}}
     {{#required}}
     if (!('{{name}}' in value) || value['{{name}}'] === undefined) return false;
     {{/required}}
     {{/vars}}
     return true;
+    {{/vendorExtensions.x-ts-strict-sse-model}}
     {{/vendorExtensions.x-ts-travel-rule-info}}
 }
 
@@ -82,6 +501,93 @@ export function {{classname}}FromJSONTyped(json: any, ignoreDiscriminator: boole
 {{/discriminator.mappedModels}}
     }
 {{/discriminator}}
+    {{#vendorExtensions.x-ts-strict-sse-model}}
+    if (!isPlainObject(json)) {
+        throw new TypeError('Invalid {{classname}} payload');
+    }
+    const result = {
+{{#vendorExtensions.x-ts-passthrough}}
+        ...json,
+{{/vendorExtensions.x-ts-passthrough}}
+        {{#parent}}...{{{.}}}FromJSONTyped(json, true),{{/parent}}
+        {{#additionalPropertiesType}}
+            ...json,
+        {{/additionalPropertiesType}}
+        {{#vars}}
+        {{#isPrimitiveType}}
+        {{#isArray}}
+        {{#uniqueItems}}
+        '{{name}}': {{^required}}json['{{baseName}}'] == null ? undefined : {{/required}}{{#required}}{{#isNullable}}json['{{baseName}}'] == null ? null : {{/isNullable}}{{/required}}new Set({{#required}}{{^isNullable}}json['{{baseName}}'] == null ? [] : {{/isNullable}}{{/required}}json['{{baseName}}']),
+        {{/uniqueItems}}
+        {{^uniqueItems}}
+        '{{name}}': {{^required}}json['{{baseName}}'] == null ? undefined : {{/required}}{{#required}}{{#isNullable}}json['{{baseName}}'] == null ? null : {{/isNullable}}{{^isNullable}}json['{{baseName}}'] == null ? [] : {{/isNullable}}{{/required}}json['{{baseName}}'],
+        {{/uniqueItems}}
+        {{/isArray}}
+        {{^isArray}}
+        {{#isDateType}}
+        '{{name}}': {{^required}}json['{{baseName}}'] == null ? undefined : {{/required}}({{#required}}{{#isNullable}}json['{{baseName}}'] == null ? null : {{/isNullable}}{{/required}}typeof json['{{baseName}}'] === 'string' ? new Date(json['{{baseName}}']) : new Date(NaN)),
+        {{/isDateType}}
+        {{#isDateTimeType}}
+        '{{name}}': {{^required}}json['{{baseName}}'] == null ? undefined : {{/required}}({{#required}}{{#isNullable}}json['{{baseName}}'] == null ? null : {{/isNullable}}{{/required}}typeof json['{{baseName}}'] === 'string' ? new Date(json['{{baseName}}']) : new Date(NaN)),
+        {{/isDateTimeType}}
+        {{^isDateType}}
+        {{^isDateTimeType}}
+        {{#vendorExtensions.x-ts-preserve-explicit-null}}
+        '{{name}}': json['{{baseName}}'] === undefined ? undefined : json['{{baseName}}'],
+        {{/vendorExtensions.x-ts-preserve-explicit-null}}
+        {{^vendorExtensions.x-ts-preserve-explicit-null}}
+        {{#vendorExtensions.x-ts-map-array-model}}
+        '{{name}}': {{^required}}json['{{baseName}}'] == null ? undefined : {{/required}}{{#required}}json['{{baseName}}'] == null ? {} : {{/required}}mapValues(json['{{baseName}}'], (items) => (items as Array<any>).map({{vendorExtensions.x-ts-map-array-model}}FromJSON)),
+        {{/vendorExtensions.x-ts-map-array-model}}
+        {{^vendorExtensions.x-ts-map-array-model}}
+        '{{name}}': {{^required}}json['{{baseName}}'] == null ? undefined : {{/required}}{{#required}}{{^isNullable}}{{#isMap}}json['{{baseName}}'] == null ? {} : {{/isMap}}{{^isMap}}{{#isFreeFormObject}}json['{{baseName}}'] == null ? {} : {{/isFreeFormObject}}{{/isMap}}{{/isNullable}}{{/required}}json['{{baseName}}'],
+        {{/vendorExtensions.x-ts-map-array-model}}
+        {{/vendorExtensions.x-ts-preserve-explicit-null}}
+        {{/isDateTimeType}}
+        {{/isDateType}}
+        {{/isArray}}
+        {{/isPrimitiveType}}
+        {{^isPrimitiveType}}
+        {{#isArray}}
+        {{#uniqueItems}}
+        '{{name}}': {{^required}}json['{{baseName}}'] == null ? undefined : {{/required}}({{#required}}{{#isNullable}}json['{{baseName}}'] == null ? null : {{/isNullable}}{{/required}}new Set({{#required}}{{^isNullable}}json['{{baseName}}'] == null ? [] : {{/isNullable}}{{/required}}(json['{{baseName}}'] as Array<any>).map({{#items}}{{datatype}}{{/items}}FromJSON))),
+        {{/uniqueItems}}
+        {{^uniqueItems}}
+        '{{name}}': {{^required}}json['{{baseName}}'] == null ? undefined : {{/required}}({{#required}}{{#isNullable}}json['{{baseName}}'] == null ? null : {{/isNullable}}{{/required}}(Array.isArray(json['{{baseName}}']) ? (json['{{baseName}}'] as Array<any>).map({{#items}}{{datatype}}{{/items}}FromJSON) : (json['{{baseName}}'] as any))),
+        {{/uniqueItems}}
+        {{/isArray}}
+        {{#isMap}}
+        '{{name}}': {{^required}}json['{{baseName}}'] == null ? undefined : {{/required}}({{#required}}{{#isNullable}}json['{{baseName}}'] == null ? null : {{/isNullable}}{{^isNullable}}json['{{baseName}}'] == null ? {} : {{/isNullable}}{{/required}}mapValues(json['{{baseName}}'], {{#items}}{{datatype}}{{/items}}FromJSON)),
+        {{/isMap}}
+        {{^isArray}}
+        {{^isMap}}
+        {{^isFreeFormObject}}
+        {{#isEnumRef}}
+        '{{name}}': {{^required}}json['{{baseName}}'] == null ? undefined : {{/required}}{{datatype}}FromJSON(json['{{baseName}}']),
+        {{/isEnumRef}}
+        {{^isEnumRef}}
+        {{#vendorExtensions.x-ts-activity-event-v2-details}}
+        '{{name}}': {{^required}}json['{{baseName}}'] == null ? undefined : {{/required}}activityEventV2DetailsFromJSON(json['{{baseName}}'], json['activity_type'], json['activity_subtype']),
+        {{/vendorExtensions.x-ts-activity-event-v2-details}}
+        {{^vendorExtensions.x-ts-activity-event-v2-details}}
+        '{{name}}': {{^required}}json['{{baseName}}'] == null ? undefined : {{/required}}(isPlainObject(json['{{baseName}}']) ? {{datatype}}FromJSON(json['{{baseName}}']) : (json['{{baseName}}'] as any)),
+        {{/vendorExtensions.x-ts-activity-event-v2-details}}
+        {{/isEnumRef}}
+        {{/isFreeFormObject}}
+        {{#isFreeFormObject}}
+        '{{name}}': {{^required}}json['{{baseName}}'] == null ? undefined : {{/required}}{{#required}}{{^isNullable}}json['{{baseName}}'] == null ? {} : {{/isNullable}}{{/required}}json['{{baseName}}'],
+        {{/isFreeFormObject}}
+        {{/isMap}}
+        {{/isArray}}
+        {{/isPrimitiveType}}
+        {{/vars}}
+    };
+    if (!ignoreDiscriminator && !instanceOf{{classname}}(result)) {
+        throw new TypeError('Invalid {{classname}} payload');
+    }
+    return result;
+    {{/vendorExtensions.x-ts-strict-sse-model}}
+    {{^vendorExtensions.x-ts-strict-sse-model}}
     return {
 {{#vendorExtensions.x-ts-passthrough}}
         ...json,
@@ -149,6 +655,7 @@ export function {{classname}}FromJSONTyped(json: any, ignoreDiscriminator: boole
         {{/isPrimitiveType}}
         {{/vars}}
     };
+    {{/vendorExtensions.x-ts-strict-sse-model}}
     {{/hasVars}}
     {{^hasVars}}
     return json;

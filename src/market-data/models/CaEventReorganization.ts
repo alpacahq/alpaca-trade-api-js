@@ -15,6 +15,7 @@
 import { mapValues } from '../runtime';
 import type { CaEventReorganizationStockMovement } from './CaEventReorganizationStockMovement';
 import {
+    instanceOfCaEventReorganizationStockMovement,
     CaEventReorganizationStockMovementFromJSON,
     CaEventReorganizationStockMovementFromJSONTyped,
     CaEventReorganizationStockMovementToJSON,
@@ -103,15 +104,44 @@ export interface CaEventReorganization {
     symbol: string;
 }
 
+function isPlainObject(value: unknown): value is Record<string, any> {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function containsInvalidDate(value: unknown): boolean {
+    if (value instanceof Date) {
+        return Number.isNaN(value.getTime());
+    }
+    if (Array.isArray(value)) {
+        return value.some(containsInvalidDate);
+    }
+    if (value !== null && typeof value === 'object') {
+        return Object.values(value).some(containsInvalidDate);
+    }
+    return false;
+}
+
 /**
  * Check if a given object implements the CaEventReorganization interface.
  */
 export function instanceOfCaEventReorganization(value: object): value is CaEventReorganization {
+    if (!isPlainObject(value)) return false;
     if (!('id' in value) || value['id'] === undefined) return false;
+    if (typeof value['id'] !== 'string') return false;
     if (!('processDate' in value) || value['processDate'] === undefined) return false;
+    if (!(value['processDate'] instanceof Date) || Number.isNaN(value['processDate'].getTime())) return false;
+    if (value['cashRate'] !== undefined && typeof value['cashRate'] !== 'string') return false;
+    if (value['currency'] !== undefined && typeof value['currency'] !== 'string') return false;
     if (!('cusip' in value) || value['cusip'] === undefined) return false;
+    if (typeof value['cusip'] !== 'string') return false;
     if (!('effectiveDate' in value) || value['effectiveDate'] === undefined) return false;
+    if (!(value['effectiveDate'] instanceof Date) || Number.isNaN(value['effectiveDate'].getTime())) return false;
+    if (value['isin'] !== undefined && typeof value['isin'] !== 'string') return false;
+    if (value['payableDate'] !== undefined && (!(value['payableDate'] instanceof Date) || Number.isNaN(value['payableDate'].getTime()))) return false;
+    if (value['stockMovements'] !== undefined && (!Array.isArray(value['stockMovements']) || !value['stockMovements'].every((item) => isPlainObject(item) && instanceOfCaEventReorganizationStockMovement(item)))) return false;
     if (!('symbol' in value) || value['symbol'] === undefined) return false;
+    if (typeof value['symbol'] !== 'string') return false;
+    if (containsInvalidDate(value)) return false;
     return true;
 }
 
@@ -123,19 +153,26 @@ export function CaEventReorganizationFromJSONTyped(json: any, ignoreDiscriminato
     if (json == null) {
         return json;
     }
-    return {
+    if (!isPlainObject(json)) {
+        throw new TypeError('Invalid CaEventReorganization payload');
+    }
+    const result = {
         
         'id': json['id'],
-        'processDate': (new Date(json['process_date'])),
+        'processDate': (typeof json['process_date'] === 'string' ? new Date(json['process_date']) : new Date(NaN)),
         'cashRate': json['cash_rate'] == null ? undefined : json['cash_rate'],
         'currency': json['currency'] == null ? undefined : json['currency'],
         'cusip': json['cusip'],
-        'effectiveDate': (new Date(json['effective_date'])),
+        'effectiveDate': (typeof json['effective_date'] === 'string' ? new Date(json['effective_date']) : new Date(NaN)),
         'isin': json['isin'] == null ? undefined : json['isin'],
-        'payableDate': json['payable_date'] == null ? undefined : (new Date(json['payable_date'])),
-        'stockMovements': json['stock_movements'] == null ? undefined : ((json['stock_movements'] as Array<any>).map(CaEventReorganizationStockMovementFromJSON)),
+        'payableDate': json['payable_date'] == null ? undefined : (typeof json['payable_date'] === 'string' ? new Date(json['payable_date']) : new Date(NaN)),
+        'stockMovements': json['stock_movements'] == null ? undefined : ((Array.isArray(json['stock_movements']) ? (json['stock_movements'] as Array<any>).map(CaEventReorganizationStockMovementFromJSON) : (json['stock_movements'] as any))),
         'symbol': json['symbol'],
     };
+    if (!ignoreDiscriminator && !instanceOfCaEventReorganization(result)) {
+        throw new TypeError('Invalid CaEventReorganization payload');
+    }
+    return result;
 }
 
 export function CaEventReorganizationToJSON(json: any): CaEventReorganization {

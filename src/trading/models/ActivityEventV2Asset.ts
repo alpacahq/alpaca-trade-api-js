@@ -45,10 +45,33 @@ export interface ActivityEventV2Asset {
     symbol?: string;
 }
 
+function isPlainObject(value: unknown): value is Record<string, any> {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function containsInvalidDate(value: unknown): boolean {
+    if (value instanceof Date) {
+        return Number.isNaN(value.getTime());
+    }
+    if (Array.isArray(value)) {
+        return value.some(containsInvalidDate);
+    }
+    if (value !== null && typeof value === 'object') {
+        return Object.values(value).some(containsInvalidDate);
+    }
+    return false;
+}
+
 /**
  * Check if a given object implements the ActivityEventV2Asset interface.
  */
 export function instanceOfActivityEventV2Asset(value: object): value is ActivityEventV2Asset {
+    if (!isPlainObject(value)) return false;
+    if (value['cusip'] !== undefined && typeof value['cusip'] !== 'string') return false;
+    if (value['id'] !== undefined && typeof value['id'] !== 'string') return false;
+    if (value['isin'] !== undefined && typeof value['isin'] !== 'string') return false;
+    if (value['symbol'] !== undefined && typeof value['symbol'] !== 'string') return false;
+    if (containsInvalidDate(value)) return false;
     return true;
 }
 
@@ -60,13 +83,20 @@ export function ActivityEventV2AssetFromJSONTyped(json: any, ignoreDiscriminator
     if (json == null) {
         return json;
     }
-    return {
+    if (!isPlainObject(json)) {
+        throw new TypeError('Invalid ActivityEventV2Asset payload');
+    }
+    const result = {
         
         'cusip': json['cusip'] == null ? undefined : json['cusip'],
         'id': json['id'] == null ? undefined : json['id'],
         'isin': json['isin'] == null ? undefined : json['isin'],
         'symbol': json['symbol'] == null ? undefined : json['symbol'],
     };
+    if (!ignoreDiscriminator && !instanceOfActivityEventV2Asset(result)) {
+        throw new TypeError('Invalid ActivityEventV2Asset payload');
+    }
+    return result;
 }
 
 export function ActivityEventV2AssetToJSON(json: any): ActivityEventV2Asset {

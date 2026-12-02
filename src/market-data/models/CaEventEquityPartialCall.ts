@@ -123,13 +123,45 @@ export const CaEventEquityPartialCallLotteryTypeEnum = {
 export type CaEventEquityPartialCallLotteryTypeEnum = typeof CaEventEquityPartialCallLotteryTypeEnum[keyof typeof CaEventEquityPartialCallLotteryTypeEnum];
 
 
+function isPlainObject(value: unknown): value is Record<string, any> {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function containsInvalidDate(value: unknown): boolean {
+    if (value instanceof Date) {
+        return Number.isNaN(value.getTime());
+    }
+    if (Array.isArray(value)) {
+        return value.some(containsInvalidDate);
+    }
+    if (value !== null && typeof value === 'object') {
+        return Object.values(value).some(containsInvalidDate);
+    }
+    return false;
+}
+
 /**
  * Check if a given object implements the CaEventEquityPartialCall interface.
  */
 export function instanceOfCaEventEquityPartialCall(value: object): value is CaEventEquityPartialCall {
+    if (!isPlainObject(value)) return false;
     if (!('id' in value) || value['id'] === undefined) return false;
+    if (typeof value['id'] !== 'string') return false;
     if (!('processDate' in value) || value['processDate'] === undefined) return false;
+    if (!(value['processDate'] instanceof Date) || Number.isNaN(value['processDate'].getTime())) return false;
+    if (value['currency'] !== undefined && typeof value['currency'] !== 'string') return false;
+    if (value['cusip'] !== undefined && typeof value['cusip'] !== 'string') return false;
+    if (value['dividendRate'] !== undefined && typeof value['dividendRate'] !== 'string') return false;
+    if (value['isin'] !== undefined && typeof value['isin'] !== 'string') return false;
+    if (value['lotteryDate'] !== undefined && (!(value['lotteryDate'] instanceof Date) || Number.isNaN(value['lotteryDate'].getTime()))) return false;
+    if (value['lotteryType'] !== undefined && typeof value['lotteryType'] !== 'string') return false;
+    if (value['payableDate'] !== undefined && (!(value['payableDate'] instanceof Date) || Number.isNaN(value['payableDate'].getTime()))) return false;
+    if (value['price'] !== undefined && typeof value['price'] !== 'string') return false;
+    if (value['recordDate'] !== undefined && (!(value['recordDate'] instanceof Date) || Number.isNaN(value['recordDate'].getTime()))) return false;
+    if (value['resultsPublicationDate'] !== undefined && (!(value['resultsPublicationDate'] instanceof Date) || Number.isNaN(value['resultsPublicationDate'].getTime()))) return false;
     if (!('symbol' in value) || value['symbol'] === undefined) return false;
+    if (typeof value['symbol'] !== 'string') return false;
+    if (containsInvalidDate(value)) return false;
     return true;
 }
 
@@ -141,22 +173,29 @@ export function CaEventEquityPartialCallFromJSONTyped(json: any, ignoreDiscrimin
     if (json == null) {
         return json;
     }
-    return {
+    if (!isPlainObject(json)) {
+        throw new TypeError('Invalid CaEventEquityPartialCall payload');
+    }
+    const result = {
         
         'id': json['id'],
-        'processDate': (new Date(json['process_date'])),
+        'processDate': (typeof json['process_date'] === 'string' ? new Date(json['process_date']) : new Date(NaN)),
         'currency': json['currency'] == null ? undefined : json['currency'],
         'cusip': json['cusip'] == null ? undefined : json['cusip'],
         'dividendRate': json['dividend_rate'] == null ? undefined : json['dividend_rate'],
         'isin': json['isin'] == null ? undefined : json['isin'],
-        'lotteryDate': json['lottery_date'] == null ? undefined : (new Date(json['lottery_date'])),
+        'lotteryDate': json['lottery_date'] == null ? undefined : (typeof json['lottery_date'] === 'string' ? new Date(json['lottery_date']) : new Date(NaN)),
         'lotteryType': json['lottery_type'] == null ? undefined : json['lottery_type'],
-        'payableDate': json['payable_date'] == null ? undefined : (new Date(json['payable_date'])),
+        'payableDate': json['payable_date'] == null ? undefined : (typeof json['payable_date'] === 'string' ? new Date(json['payable_date']) : new Date(NaN)),
         'price': json['price'] == null ? undefined : json['price'],
-        'recordDate': json['record_date'] == null ? undefined : (new Date(json['record_date'])),
-        'resultsPublicationDate': json['results_publication_date'] == null ? undefined : (new Date(json['results_publication_date'])),
+        'recordDate': json['record_date'] == null ? undefined : (typeof json['record_date'] === 'string' ? new Date(json['record_date']) : new Date(NaN)),
+        'resultsPublicationDate': json['results_publication_date'] == null ? undefined : (typeof json['results_publication_date'] === 'string' ? new Date(json['results_publication_date']) : new Date(NaN)),
         'symbol': json['symbol'],
     };
+    if (!ignoreDiscriminator && !instanceOfCaEventEquityPartialCall(result)) {
+        throw new TypeError('Invalid CaEventEquityPartialCall payload');
+    }
+    return result;
 }
 
 export function CaEventEquityPartialCallToJSON(json: any): CaEventEquityPartialCall {

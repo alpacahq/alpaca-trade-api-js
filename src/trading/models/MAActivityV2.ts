@@ -135,17 +135,55 @@ export interface MAActivityV2 {
     cashRate?: string;
 }
 
+function isPlainObject(value: unknown): value is Record<string, any> {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function containsInvalidDate(value: unknown): boolean {
+    if (value instanceof Date) {
+        return Number.isNaN(value.getTime());
+    }
+    if (Array.isArray(value)) {
+        return value.some(containsInvalidDate);
+    }
+    if (value !== null && typeof value === 'object') {
+        return Object.values(value).some(containsInvalidDate);
+    }
+    return false;
+}
+
 /**
  * Check if a given object implements the MAActivityV2 interface.
  */
 export function instanceOfMAActivityV2(value: object): value is MAActivityV2 {
+    if (!isPlainObject(value)) return false;
+    if (value['groupId'] !== undefined && typeof value['groupId'] !== 'string') return false;
     if (!('systemDate' in value) || value['systemDate'] === undefined) return false;
+    if (!(value['systemDate'] instanceof Date) || Number.isNaN(value['systemDate'].getTime())) return false;
+    if (value['caId'] !== undefined && typeof value['caId'] !== 'string') return false;
     if (!('positionDate' in value) || value['positionDate'] === undefined) return false;
+    if (!(value['positionDate'] instanceof Date) || Number.isNaN(value['positionDate'].getTime())) return false;
+    if (value['reorgId'] !== undefined && typeof value['reorgId'] !== 'string') return false;
     if (!('acquireeCusip' in value) || value['acquireeCusip'] === undefined) return false;
+    if (typeof value['acquireeCusip'] !== 'string') return false;
+    if (value['acquireeIsin'] !== undefined && typeof value['acquireeIsin'] !== 'string') return false;
+    if (value['acquireeRate'] !== undefined && typeof value['acquireeRate'] !== 'string') return false;
     if (!('acquireeSymbol' in value) || value['acquireeSymbol'] === undefined) return false;
+    if (typeof value['acquireeSymbol'] !== 'string') return false;
+    if (value['acquirerCusip'] !== undefined && typeof value['acquirerCusip'] !== 'string') return false;
+    if (value['acquirerIsin'] !== undefined && typeof value['acquirerIsin'] !== 'string') return false;
+    if (value['acquirerRate'] !== undefined && typeof value['acquirerRate'] !== 'string') return false;
+    if (value['acquirerSymbol'] !== undefined && typeof value['acquirerSymbol'] !== 'string') return false;
     if (!('effectiveDate' in value) || value['effectiveDate'] === undefined) return false;
+    if (!(value['effectiveDate'] instanceof Date) || Number.isNaN(value['effectiveDate'].getTime())) return false;
     if (!('payableDate' in value) || value['payableDate'] === undefined) return false;
+    if (!(value['payableDate'] instanceof Date) || Number.isNaN(value['payableDate'].getTime())) return false;
     if (!('acquireeQty' in value) || value['acquireeQty'] === undefined) return false;
+    if (typeof value['acquireeQty'] !== 'string') return false;
+    if (value['acquirerQty'] !== undefined && typeof value['acquirerQty'] !== 'string') return false;
+    if (value['cashPayout'] !== undefined && typeof value['cashPayout'] !== 'string') return false;
+    if (value['cashRate'] !== undefined && typeof value['cashRate'] !== 'string') return false;
+    if (containsInvalidDate(value)) return false;
     return true;
 }
 
@@ -157,12 +195,15 @@ export function MAActivityV2FromJSONTyped(json: any, ignoreDiscriminator: boolea
     if (json == null) {
         return json;
     }
-    return {
+    if (!isPlainObject(json)) {
+        throw new TypeError('Invalid MAActivityV2 payload');
+    }
+    const result = {
         
         'groupId': json['group_id'] == null ? undefined : json['group_id'],
-        'systemDate': (new Date(json['system_date'])),
+        'systemDate': (typeof json['system_date'] === 'string' ? new Date(json['system_date']) : new Date(NaN)),
         'caId': json['ca_id'] == null ? undefined : json['ca_id'],
-        'positionDate': (new Date(json['position_date'])),
+        'positionDate': (typeof json['position_date'] === 'string' ? new Date(json['position_date']) : new Date(NaN)),
         'reorgId': json['reorg_id'] == null ? undefined : json['reorg_id'],
         'acquireeCusip': json['acquiree_cusip'],
         'acquireeIsin': json['acquiree_isin'] == null ? undefined : json['acquiree_isin'],
@@ -172,13 +213,17 @@ export function MAActivityV2FromJSONTyped(json: any, ignoreDiscriminator: boolea
         'acquirerIsin': json['acquirer_isin'] == null ? undefined : json['acquirer_isin'],
         'acquirerRate': json['acquirer_rate'] == null ? undefined : json['acquirer_rate'],
         'acquirerSymbol': json['acquirer_symbol'] == null ? undefined : json['acquirer_symbol'],
-        'effectiveDate': (new Date(json['effective_date'])),
-        'payableDate': (new Date(json['payable_date'])),
+        'effectiveDate': (typeof json['effective_date'] === 'string' ? new Date(json['effective_date']) : new Date(NaN)),
+        'payableDate': (typeof json['payable_date'] === 'string' ? new Date(json['payable_date']) : new Date(NaN)),
         'acquireeQty': json['acquiree_qty'],
         'acquirerQty': json['acquirer_qty'] == null ? undefined : json['acquirer_qty'],
         'cashPayout': json['cash_payout'] == null ? undefined : json['cash_payout'],
         'cashRate': json['cash_rate'] == null ? undefined : json['cash_rate'],
     };
+    if (!ignoreDiscriminator && !instanceOfMAActivityV2(result)) {
+        throw new TypeError('Invalid MAActivityV2 payload');
+    }
+    return result;
 }
 
 export function MAActivityV2ToJSON(json: any): MAActivityV2 {

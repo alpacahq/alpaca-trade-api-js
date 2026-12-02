@@ -39,11 +39,33 @@ export interface JNLCActivityV2 {
     journalId?: string;
 }
 
+function isPlainObject(value: unknown): value is Record<string, any> {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function containsInvalidDate(value: unknown): boolean {
+    if (value instanceof Date) {
+        return Number.isNaN(value.getTime());
+    }
+    if (Array.isArray(value)) {
+        return value.some(containsInvalidDate);
+    }
+    if (value !== null && typeof value === 'object') {
+        return Object.values(value).some(containsInvalidDate);
+    }
+    return false;
+}
+
 /**
  * Check if a given object implements the JNLCActivityV2 interface.
  */
 export function instanceOfJNLCActivityV2(value: object): value is JNLCActivityV2 {
+    if (!isPlainObject(value)) return false;
+    if (value['groupId'] !== undefined && typeof value['groupId'] !== 'string') return false;
     if (!('systemDate' in value) || value['systemDate'] === undefined) return false;
+    if (!(value['systemDate'] instanceof Date) || Number.isNaN(value['systemDate'].getTime())) return false;
+    if (value['journalId'] !== undefined && typeof value['journalId'] !== 'string') return false;
+    if (containsInvalidDate(value)) return false;
     return true;
 }
 
@@ -55,12 +77,19 @@ export function JNLCActivityV2FromJSONTyped(json: any, ignoreDiscriminator: bool
     if (json == null) {
         return json;
     }
-    return {
+    if (!isPlainObject(json)) {
+        throw new TypeError('Invalid JNLCActivityV2 payload');
+    }
+    const result = {
         
         'groupId': json['group_id'] == null ? undefined : json['group_id'],
-        'systemDate': (new Date(json['system_date'])),
+        'systemDate': (typeof json['system_date'] === 'string' ? new Date(json['system_date']) : new Date(NaN)),
         'journalId': json['journal_id'] == null ? undefined : json['journal_id'],
     };
+    if (!ignoreDiscriminator && !instanceOfJNLCActivityV2(result)) {
+        throw new TypeError('Invalid JNLCActivityV2 payload');
+    }
+    return result;
 }
 
 export function JNLCActivityV2ToJSON(json: any): JNLCActivityV2 {
