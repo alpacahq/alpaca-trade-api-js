@@ -13,6 +13,13 @@
  */
 
 import { mapValues } from '../runtime';
+import type { EventOutcome } from './EventOutcome';
+import {
+    EventOutcomeFromJSON,
+    EventOutcomeFromJSONTyped,
+    EventOutcomeToJSON,
+    EventOutcomeToJSONTyped,
+} from './EventOutcome';
 import type { USDPositionValues } from './USDPositionValues';
 import {
     USDPositionValuesFromJSON,
@@ -89,6 +96,12 @@ export interface Position {
      * @memberof Position
      */
     currentPrice: string;
+    /**
+     * 
+     * @type {EventOutcome}
+     * @memberof Position
+     */
+    eventOutcome?: EventOutcome;
     /**
      * 
      * @type {ExchangeForPosition}
@@ -228,6 +241,7 @@ export function PositionFromJSONTyped(json: any, ignoreDiscriminator: boolean): 
         'changeToday': json['change_today'],
         'costBasis': json['cost_basis'],
         'currentPrice': json['current_price'],
+        'eventOutcome': json['event_outcome'] == null ? undefined : EventOutcomeFromJSON(json['event_outcome']),
         'exchange': ExchangeForPositionFromJSON(json['exchange']),
         'lastdayPrice': json['lastday_price'],
         'marketValue': json['market_value'],
@@ -264,6 +278,7 @@ export function PositionToJSONTyped(value?: Position | null, ignoreDiscriminator
         'change_today': value['changeToday'],
         'cost_basis': value['costBasis'],
         'current_price': value['currentPrice'],
+        'event_outcome': EventOutcomeToJSON(value['eventOutcome']),
         'exchange': ExchangeForPositionToJSON(value['exchange']),
         'lastday_price': value['lastdayPrice'],
         'market_value': value['marketValue'],

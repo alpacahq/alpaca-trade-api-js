@@ -81,7 +81,8 @@ export interface Assets {
      */
     fractionable: boolean;
     /**
-     * Asset ID
+     * Asset ID. In a watchlist, an item with class `us_option` is an option contract and this is the contract ID; look it up with `GET /v2/options/contracts/{symbol_or_id}`.
+     * 
      * @type {string}
      * @memberof Assets
      */

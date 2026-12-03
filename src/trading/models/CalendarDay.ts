@@ -50,6 +50,18 @@ export interface CalendarDay {
      */
     lunchStart?: Date;
     /**
+     * The end time of the overnight session.
+     * @type {Date}
+     * @memberof CalendarDay
+     */
+    overnightEnd?: Date;
+    /**
+     * The start time of the overnight session, on the previous calendar day.
+     * @type {Date}
+     * @memberof CalendarDay
+     */
+    overnightStart?: Date;
+    /**
      * The end time of the after-hours session.
      * @type {Date}
      * @memberof CalendarDay
@@ -106,6 +118,8 @@ export function CalendarDayFromJSONTyped(json: any, ignoreDiscriminator: boolean
         'date': (new Date(json['date'])),
         'lunchEnd': json['lunch_end'] == null ? undefined : (new Date(json['lunch_end'])),
         'lunchStart': json['lunch_start'] == null ? undefined : (new Date(json['lunch_start'])),
+        'overnightEnd': json['overnight_end'] == null ? undefined : (new Date(json['overnight_end'])),
+        'overnightStart': json['overnight_start'] == null ? undefined : (new Date(json['overnight_start'])),
         'postEnd': json['post_end'] == null ? undefined : (new Date(json['post_end'])),
         'postStart': json['post_start'] == null ? undefined : (new Date(json['post_start'])),
         'preEnd': json['pre_end'] == null ? undefined : (new Date(json['pre_end'])),
@@ -130,6 +144,8 @@ export function CalendarDayToJSONTyped(value?: CalendarDay | null, ignoreDiscrim
         'date': ((value['date']).toISOString().substring(0,10)),
         'lunch_end': value['lunchEnd'] == null ? undefined : ((value['lunchEnd']).toISOString()),
         'lunch_start': value['lunchStart'] == null ? undefined : ((value['lunchStart']).toISOString()),
+        'overnight_end': value['overnightEnd'] == null ? undefined : ((value['overnightEnd']).toISOString()),
+        'overnight_start': value['overnightStart'] == null ? undefined : ((value['overnightStart']).toISOString()),
         'post_end': value['postEnd'] == null ? undefined : ((value['postEnd']).toISOString()),
         'post_start': value['postStart'] == null ? undefined : ((value['postStart']).toISOString()),
         'pre_end': value['preEnd'] == null ? undefined : ((value['preEnd']).toISOString()),

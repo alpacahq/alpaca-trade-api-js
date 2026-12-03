@@ -26,6 +26,9 @@
  * - OTC
  * - TXSE
  * 
+ * Event contracts:
+ * - kalshi
+ * 
  * Crypto:
  * - CRYPTO
  * - ERSX
@@ -51,6 +54,7 @@ export const ExchangeForPosition = {
     Nysearca: 'NYSEARCA',
     Otc: 'OTC',
     Crypto: 'CRYPTO',
+    Kalshi: 'kalshi',
     Txse: 'TXSE',
     Ersx: 'ERSX',
     Crxl: 'CRXL',

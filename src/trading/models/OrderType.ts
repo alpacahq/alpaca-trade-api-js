@@ -19,6 +19,7 @@
  *  - Options trading: market, limit, stop, stop_limit.
  *  - Multileg Options trading: market, limit.
  *  - Crypto trading: market, limit, stop_limit.
+ *  - Event contract trading: limit.
  * @export
  */
 export const OrderType = {

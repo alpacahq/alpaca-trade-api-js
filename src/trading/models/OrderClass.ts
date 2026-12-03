@@ -20,6 +20,7 @@
  *     - simple (or "")
  *     - mleg (required for multi-leg complex option strategies)
  *   - Crypto trading: simple (or "").
+ *   - Event contract trading: simple (or "").
  * @export
  */
 export const OrderClass = {

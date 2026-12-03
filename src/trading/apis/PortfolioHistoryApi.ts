@@ -37,6 +37,8 @@ export interface GetAccountPortfolioHistoryRequest {
     end?: string;
     extendedHours?: string;
     cashflowTypes?: string;
+    dateStart?: Date;
+    dateEnd?: Date;
 }
 
 /**
@@ -81,6 +83,14 @@ export class PortfolioHistoryApi extends runtime.BaseAPI {
 
         if (requestParameters['cashflowTypes'] != null) {
             queryParameters['cashflow_types'] = requestParameters['cashflowTypes'];
+        }
+
+        if (requestParameters['dateStart'] != null) {
+            queryParameters['date_start'] = (requestParameters['dateStart'] as any).toISOString().substring(0,10);
+        }
+
+        if (requestParameters['dateEnd'] != null) {
+            queryParameters['date_end'] = (requestParameters['dateEnd'] as any).toISOString().substring(0,10);
         }
 
         const headerParameters: runtime.HTTPHeaders = {};

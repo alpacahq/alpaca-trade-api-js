@@ -67,6 +67,7 @@ models/CryptoQuote.ts
 models/CryptoQuotesResp.ts
 models/CryptoSnapshot.ts
 models/CryptoSnapshotsResp.ts
+models/CryptoTakerSide.ts
 models/CryptoTrade.ts
 models/CryptoTradesResp.ts
 models/DataQuality.ts
@@ -130,6 +131,7 @@ models/StockSnapshot.ts
 models/StockSnapshotsRespSingle.ts
 models/StockTape.ts
 models/StockTrade.ts
+models/StockTradeUpdate.ts
 models/StockTradesResp.ts
 models/StockTradesRespSingle.ts
 models/StockV3Bar.ts

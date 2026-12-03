@@ -13,6 +13,13 @@
  */
 
 import { mapValues } from '../runtime';
+import type { EventOutcome } from './EventOutcome';
+import {
+    EventOutcomeFromJSON,
+    EventOutcomeFromJSONTyped,
+    EventOutcomeToJSON,
+    EventOutcomeToJSONTyped,
+} from './EventOutcome';
 import type { OrderStatus } from './OrderStatus';
 import {
     OrderStatusFromJSON,
@@ -119,12 +126,18 @@ export interface Order extends Record<string, unknown> {
     createdAt?: Date;
     /**
      * 
+     * @type {EventOutcome}
+     * @memberof Order
+     */
+    eventOutcome?: EventOutcome;
+    /**
+     * 
      * @type {Date}
      * @memberof Order
      */
     expiredAt?: Date | null;
     /**
-     * 
+     * When the order expires. Set on every order. For `gtd`, this is the `expires_at` from the request. For other time in force values, Alpaca sets it from the time in force and the asset's trading session.
      * @type {Date}
      * @memberof Order
      */
@@ -340,6 +353,7 @@ export function OrderFromJSONTyped(json: any, ignoreDiscriminator: boolean): Ord
         'canceledAt': json['canceled_at'] == null ? undefined : (new Date(json['canceled_at'])),
         'clientOrderId': json['client_order_id'] == null ? undefined : json['client_order_id'],
         'createdAt': json['created_at'] == null ? undefined : (new Date(json['created_at'])),
+        'eventOutcome': json['event_outcome'] == null ? undefined : EventOutcomeFromJSON(json['event_outcome']),
         'expiredAt': json['expired_at'] == null ? undefined : (new Date(json['expired_at'])),
         'expiresAt': json['expires_at'] == null ? undefined : (new Date(json['expires_at'])),
         'extendedHours': json['extended_hours'] == null ? undefined : json['extended_hours'],
@@ -391,6 +405,7 @@ export function OrderToJSONTyped(value?: Order | null, ignoreDiscriminator: bool
         'canceled_at': value['canceledAt'] === null ? null : ((value['canceledAt'] as any)?.toISOString()),
         'client_order_id': value['clientOrderId'],
         'created_at': value['createdAt'] == null ? undefined : ((value['createdAt']).toISOString()),
+        'event_outcome': EventOutcomeToJSON(value['eventOutcome']),
         'expired_at': value['expiredAt'] === null ? null : ((value['expiredAt'] as any)?.toISOString()),
         'expires_at': value['expiresAt'] == null ? undefined : ((value['expiresAt']).toISOString()),
         'extended_hours': value['extendedHours'],

@@ -13,6 +13,14 @@
  */
 
 import { mapValues } from '../runtime';
+import type { CryptoTakerSide } from './CryptoTakerSide';
+import {
+    CryptoTakerSideFromJSON,
+    CryptoTakerSideFromJSONTyped,
+    CryptoTakerSideToJSON,
+    CryptoTakerSideToJSONTyped,
+} from './CryptoTakerSide';
+
 /**
  * A crypto trade.
  * @export
@@ -44,13 +52,14 @@ export interface CryptoTrade {
      */
     t: Date;
     /**
-     * Taker side: B for buyer, S for seller
      * 
-     * @type {string}
+     * @type {CryptoTakerSide}
      * @memberof CryptoTrade
      */
-    tks: string;
+    tks: CryptoTakerSide;
 }
+
+
 
 /**
  * Check if a given object implements the CryptoTrade interface.
@@ -78,7 +87,7 @@ export function CryptoTradeFromJSONTyped(json: any, ignoreDiscriminator: boolean
         'p': json['p'],
         's': json['s'],
         't': (new Date(json['t'])),
-        'tks': json['tks'],
+        'tks': CryptoTakerSideFromJSON(json['tks']),
     };
 }
 
@@ -97,7 +106,7 @@ export function CryptoTradeToJSONTyped(value?: CryptoTrade | null, ignoreDiscrim
         'p': value['p'],
         's': value['s'],
         't': ((value['t']).toISOString()),
-        'tks': value['tks'],
+        'tks': CryptoTakerSideToJSON(value['tks']),
     };
 }
 

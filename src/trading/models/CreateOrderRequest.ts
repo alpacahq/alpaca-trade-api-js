@@ -20,6 +20,13 @@ import {
     AdvancedInstructionsToJSON,
     AdvancedInstructionsToJSONTyped,
 } from './AdvancedInstructions';
+import type { EventOutcome } from './EventOutcome';
+import {
+    EventOutcomeFromJSON,
+    EventOutcomeFromJSONTyped,
+    EventOutcomeToJSON,
+    EventOutcomeToJSONTyped,
+} from './EventOutcome';
 import type { MLegOrderLeg } from './MLegOrderLeg';
 import {
     MLegOrderLegFromJSON,
@@ -96,7 +103,19 @@ export interface CreateOrderRequest {
      */
     clientOrderId?: string;
     /**
-     * (default) false. If true, order will be eligible for execution in the pre-market, after-hours, and overnight sessions. Only works with type `limit` and time_in_force set to either `day` or `gtc`
+     * 
+     * @type {EventOutcome}
+     * @memberof CreateOrderRequest
+     */
+    eventOutcome?: EventOutcome;
+    /**
+     * Required when `time_in_force` is `gtd`. Must be in the future. Rejected for every other time in force.
+     * @type {Date}
+     * @memberof CreateOrderRequest
+     */
+    expiresAt?: Date;
+    /**
+     * (default) false. If true, order will be eligible for execution in the pre-market, after-hours, and overnight sessions. Only works with type `limit` and time_in_force set to either `day` or `gtc`. Event contracts do not support extended hours.
      * @type {boolean}
      * @memberof CreateOrderRequest
      */
@@ -112,12 +131,13 @@ export interface CreateOrderRequest {
      * In case of `mleg`, the limit_price parameter is expressed with the following notation:
      * - A positive value indicates a debit, representing a cost or payment to be made.
      * - A negative value signifies a credit, reflecting an amount to be received.
+     * Event contract limit prices must be from 0.01 to 0.99.
      * @type {string}
      * @memberof CreateOrderRequest
      */
     limitPrice?: string;
     /**
-     * dollar amount to trade. Cannot work with `qty`. Can only work for market order types and day for time in force.
+     * dollar amount to trade. Cannot work with `qty`. Can only work for market order types and day for time in force. Event contract orders do not accept `notional`.
      * @type {string}
      * @memberof CreateOrderRequest
      */
@@ -135,7 +155,7 @@ export interface CreateOrderRequest {
      */
     positionIntent?: PositionIntent;
     /**
-     * number of shares to trade. Can be fractionable for only market and day order types. Required for `mleg` order class, represents the number of units to trade of this strategy.
+     * number of shares to trade. Can be fractionable for only market and day order types. Required for `mleg` order class, represents the number of units to trade of this strategy. Event contract orders require a whole number of contracts.
      * @type {string}
      * @memberof CreateOrderRequest
      */
@@ -219,6 +239,8 @@ export function CreateOrderRequestFromJSONTyped(json: any, ignoreDiscriminator: 
         
         'advancedInstructions': json['advanced_instructions'] == null ? undefined : AdvancedInstructionsFromJSON(json['advanced_instructions']),
         'clientOrderId': json['client_order_id'] == null ? undefined : json['client_order_id'],
+        'eventOutcome': json['event_outcome'] == null ? undefined : EventOutcomeFromJSON(json['event_outcome']),
+        'expiresAt': json['expires_at'] == null ? undefined : (new Date(json['expires_at'])),
         'extendedHours': json['extended_hours'] == null ? undefined : json['extended_hours'],
         'legs': json['legs'] == null ? undefined : ((json['legs'] as Array<any>).map(MLegOrderLegFromJSON)),
         'limitPrice': json['limit_price'] == null ? undefined : json['limit_price'],
@@ -251,6 +273,8 @@ export function CreateOrderRequestToJSONTyped(value?: CreateOrderRequest | null,
         
         'advanced_instructions': AdvancedInstructionsToJSON(value['advancedInstructions']),
         'client_order_id': value['clientOrderId'],
+        'event_outcome': EventOutcomeToJSON(value['eventOutcome']),
+        'expires_at': value['expiresAt'] == null ? undefined : ((value['expiresAt']).toISOString()),
         'extended_hours': value['extendedHours'],
         'legs': value['legs'] == null ? undefined : ((value['legs'] as Array<any>).map(MLegOrderLegToJSON)),
         'limit_price': value['limitPrice'],

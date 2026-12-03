@@ -26,6 +26,9 @@
  * - OTC
  * - TXSE
  * 
+ * Event contracts:
+ * - kalshi
+ * 
  * Crypto:
  * - CRYPTO
  * - ERSX
@@ -38,6 +41,8 @@
  * - INDEX
  * 
  * INDEX is the artificial exchange for index symbols such as SPX.
+ * 
+ * Can be empty if not applicable (e.g., for options contracts in a watchlist)
  * @export
  */
 export const Exchange = {
@@ -53,7 +58,9 @@ export const Exchange = {
     Ersx: 'ERSX',
     Crxl: 'CRXL',
     Ascx: 'ASCX',
-    Index: 'INDEX'
+    Index: 'INDEX',
+    Kalshi: 'kalshi',
+    Empty: ''
 } as const;
 export type Exchange = typeof Exchange[keyof typeof Exchange];
 
