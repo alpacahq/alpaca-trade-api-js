@@ -2,4 +2,4 @@
 "@alpacahq/alpaca-trade-api": patch
 ---
 
-Adopt the latest Trading and Market Data specifications. Add event-contract order and position fields, good-till-date orders, overnight calendar session times, portfolio-history date filters, and new market and exchange codes. Tighten `CryptoTrade.tks` to the `CryptoTakerSide` enum and `StockTrade.u` to the `StockTradeUpdate` enum. `GET /v3/clock` is unchanged except that the shared `Phase` enum now includes `overnight`.
+Adopt the latest Trading and Market Data specifications. Add event-contract order and position fields, good-till-date orders, overnight calendar session times, portfolio-history date filters, and new market and exchange codes. Tighten `CryptoTrade.tks` to the `CryptoTakerSide` enum and `StockTrade.u` to the `StockTradeUpdate` enum. `GET /v3/clock` is unchanged except that the shared `Phase` enum now includes `overnight`. Order builders and `orders.submit()` keep `eventOutcome` and `expiresAt`.
