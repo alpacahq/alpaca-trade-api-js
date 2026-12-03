@@ -19,6 +19,7 @@
  */
 export const Phase = {
     Closed: 'closed',
+    Overnight: 'overnight',
     Pre: 'pre',
     Core: 'core',
     Lunch: 'lunch',

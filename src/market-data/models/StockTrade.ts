@@ -13,6 +13,13 @@
  */
 
 import { mapValues } from '../runtime';
+import type { StockTradeUpdate } from './StockTradeUpdate';
+import {
+    StockTradeUpdateFromJSON,
+    StockTradeUpdateFromJSONTyped,
+    StockTradeUpdateToJSON,
+    StockTradeUpdateToJSONTyped,
+} from './StockTradeUpdate';
 import type { StockTape } from './StockTape';
 import {
     StockTapeFromJSON,
@@ -58,15 +65,11 @@ export interface StockTrade {
      */
     t: Date;
     /**
-     * Update to the trade. This field is optional, if it's missing, the trade is valid. Otherwise, it can have these values:
-     *  - canceled: indicates that the trade has been canceled
-     *  - incorrect: indicates that the trade has been corrected and the given trade is no longer valid
-     *  - corrected: indicates that this trade is the correction of a previous (incorrect) trade
      * 
-     * @type {string}
+     * @type {StockTradeUpdate}
      * @memberof StockTrade
      */
-    u?: string;
+    u?: StockTradeUpdate;
     /**
      * Exchange code. See `v2/stocks/meta/exchanges` for more details.
      * @type {string}
@@ -112,7 +115,7 @@ export function StockTradeFromJSONTyped(json: any, ignoreDiscriminator: boolean)
         'p': json['p'],
         's': json['s'],
         't': (new Date(json['t'])),
-        'u': json['u'] == null ? undefined : json['u'],
+        'u': json['u'] == null ? undefined : StockTradeUpdateFromJSON(json['u']),
         'x': json['x'],
         'z': StockTapeFromJSON(json['z']),
     };
@@ -134,7 +137,7 @@ export function StockTradeToJSONTyped(value?: StockTrade | null, ignoreDiscrimin
         'p': value['p'],
         's': value['s'],
         't': ((value['t']).toISOString()),
-        'u': value['u'],
+        'u': StockTradeUpdateToJSON(value['u']),
         'x': value['x'],
         'z': StockTapeToJSON(value['z']),
     };

@@ -20,7 +20,8 @@ import { mapValues } from '../runtime';
  */
 export interface AddAssetToWatchlistRequest {
     /**
-     * the symbol name to add to the watchlist
+     * the symbol name to add to the watchlist. An option contract can be given by its OCC symbol, contract ID or name; only active, tradable contracts that have not expired can be added.
+     * 
      * @type {string}
      * @memberof AddAssetToWatchlistRequest
      */

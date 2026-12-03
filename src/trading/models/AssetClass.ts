@@ -14,7 +14,7 @@
 
 
 /**
- * This represents the category to which the asset belongs to. It serves to identify the nature of the financial instrument, with options including "us_equity" for U.S. equities, "us_option" for U.S. options, "crypto" for cryptocurrencies, and "ipo" for IPO indications of interest/orders. This `asset_class: ipo` value is distinct from the assets API `attributes: ["ipo"]` flag.
+ * This represents the category to which the asset belongs to. It serves to identify the nature of the financial instrument, with options including "us_equity" for U.S. equities, "us_option" for U.S. options, "crypto" for cryptocurrencies, "event_contract" for prediction-market event contracts (currently available for paper trading only), and "ipo" for IPO indications of interest/orders. This `asset_class: ipo` value is distinct from the assets API `attributes: ["ipo"]` flag.
  * @export
  */
 export const AssetClass = {
@@ -23,6 +23,7 @@ export const AssetClass = {
     Crypto: 'crypto',
     CryptoPerp: 'crypto_perp',
     Treasury: 'treasury',
+    EventContract: 'event_contract',
     Corporate: 'corporate',
     GlobalEquity: 'global_equity',
     UsIndex: 'us_index',

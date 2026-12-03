@@ -14,19 +14,24 @@
 
 
 /**
- * The market identifier (MIC, BIC, or acronym).
+ * The market identifier. MIC, BIC or acronym.
  * @export
  */
 export const Market = {
     Bmo: 'BMO',
     Bnym: 'BNYM',
     Boats: 'BOATS',
+    Boss: 'BOSS',
+    Bruce: 'BRUCE',
     Ceux: 'CEUX',
     Chix: 'CHIX',
+    Fx: 'FX',
     Hkex: 'HKEX',
     Iex: 'IEX',
     Iexg: 'IEXG',
     Ise: 'ISE',
+    Jpx: 'JPX',
+    Krx: 'KRX',
     Lse: 'LSE',
     Mta: 'MTA',
     Mtaa: 'MTAA',
@@ -38,18 +43,27 @@ export const Market = {
     Otcm: 'OTCM',
     Sifma: 'SIFMA',
     Tadawul: 'TADAWUL',
+    Xads: 'XADS',
     Xams: 'XAMS',
     Xbru: 'XBRU',
+    Xcse: 'XCSE',
     Xdub: 'XDUB',
+    Xdfm: 'XDFM',
     Xetr: 'XETR',
     Xetra: 'XETRA',
+    Xhel: 'XHEL',
     Xhkg: 'XHKG',
+    Xkrx: 'XKRX',
     Xlis: 'XLIS',
     Xlon: 'XLON',
+    Xmil: 'XMIL',
     Xnas: 'XNAS',
     Xnys: 'XNYS',
+    Xosl: 'XOSL',
     Xpar: 'XPAR',
-    Xsau: 'XSAU'
+    Xsau: 'XSAU',
+    Xsto: 'XSTO',
+    Xtks: 'XTKS'
 } as const;
 export type Market = typeof Market[keyof typeof Market];
 

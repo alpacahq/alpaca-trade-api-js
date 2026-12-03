@@ -143,7 +143,7 @@ market-data guide.
 Crypto trades carry the aggressor side — who crossed the spread to make the
 trade happen:
 
-- `takerSide?: string` — `"B"` (buyer-initiated) or `"S"` (seller-initiated).
+- `takerSide?: string` — `"B"` (buyer-initiated), `"S"` (seller-initiated), or `"-"` when the side is unknown.
 
 Crypto only: equities trade messages carry no taker side on the wire, so the
 field stays `undefined` there. The REST canonical accessor (`getCryptoTrades`)

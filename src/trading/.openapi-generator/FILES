@@ -72,6 +72,7 @@ models/DIVNRAActivityV2.ts
 models/DIVSPDActivityV2.ts
 models/DIVWHActivityV2.ts
 models/ErrorResponse.ts
+models/EventOutcome.ts
 models/Exchange.ts
 models/ExchangeForPosition.ts
 models/ExchangeOfferActivityV2.ts

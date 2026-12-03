@@ -251,7 +251,7 @@
         }
       },
       "end_user_id": {
-        "description": "For Broker API partners that make requests on behalf of their end users. It\nidentifies the end user so usage can be reported per end user. It is not used\nfor authentication or authorization.\n\nThe value must be a UUID. Requests with a malformed value are rejected with\n`400`.\n",
+        "description": "For Broker API partners that make requests on behalf of their end users. It identifies the end user so usage can be reported per end user. It is not used for authentication or authorization.\n\nThe value must be a UUID. Requests with a malformed value are rejected with `400`.\n",
         "example": "6f1c3a52-8d4e-4b7a-9c21-3e8f0d4b6a17",
         "in": "header",
         "name": "End-User-Id",
@@ -2988,6 +2988,15 @@
         ],
         "type": "object"
       },
+      "crypto_taker_side": {
+        "description": "Taker side: B for buyer, S for seller, or - when the side is unknown.\n",
+        "enum": [
+          "B",
+          "S",
+          "-"
+        ],
+        "type": "string"
+      },
       "crypto_trade": {
         "description": "A crypto trade.",
         "examples": [
@@ -3019,8 +3028,7 @@
             "$ref": "#/components/schemas/timestamp"
           },
           "tks": {
-            "description": "Taker side: B for buyer, S for seller\n",
-            "type": "string"
+            "$ref": "#/components/schemas/crypto_taker_side"
           }
         },
         "required": [
@@ -5300,8 +5308,7 @@
             "$ref": "#/components/schemas/timestamp"
           },
           "u": {
-            "description": "Update to the trade. This field is optional, if it's missing, the trade is valid. Otherwise, it can have these values:\n - canceled: indicates that the trade has been canceled\n - incorrect: indicates that the trade has been corrected and the given trade is no longer valid\n - corrected: indicates that this trade is the correction of a previous (incorrect) trade\n",
-            "type": "string"
+            "$ref": "#/components/schemas/stock_trade_update"
           },
           "x": {
             "description": "Exchange code. See `v2/stocks/meta/exchanges` for more details.",
@@ -5321,6 +5328,15 @@
           "z"
         ],
         "type": "object"
+      },
+      "stock_trade_update": {
+        "description": "Update to the trade. This field is optional, if it's missing, the trade is valid. Otherwise, it can have these values:\n - canceled: indicates that the trade has been canceled\n - incorrect: indicates that the trade has been corrected and the given trade is no longer valid\n - corrected: indicates that this trade is the correction of a previous (incorrect) trade\n",
+        "enum": [
+          "canceled",
+          "incorrect",
+          "corrected"
+        ],
+        "type": "string"
       },
       "stock_trades_resp": {
         "properties": {

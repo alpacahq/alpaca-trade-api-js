@@ -58,6 +58,7 @@ export * from './DIVNRAActivityV2';
 export * from './DIVSPDActivityV2';
 export * from './DIVWHActivityV2';
 export * from './ErrorResponse';
+export * from './EventOutcome';
 export * from './Exchange';
 export * from './ExchangeForPosition';
 export * from './ExchangeOfferActivityV2';

@@ -26,7 +26,8 @@ export interface CreateWatchlistRequest {
      */
     name: string;
     /**
-     * List of asset symbols to include in the watchlist.
+     * List of asset symbols to include in the watchlist. An option contract can be given by its OCC symbol, contract ID or name; only active, tradable contracts that have not expired can be added.
+     * 
      * @type {Array<string>}
      * @memberof CreateWatchlistRequest
      */

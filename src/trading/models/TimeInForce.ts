@@ -18,6 +18,7 @@
  * - Equity trading: day, gtc, opg, cls, ioc, fok.
  * - Options trading: day, gtc.
  * - Crypto trading: gtc, ioc.
+ * - Event contract trading: day, gtc, ioc, fok, gtd. An event contract `day` order stays open until 12:05 a.m. ET the next day, including weekends and holidays.
  * 
  * Below are the descriptions of each TIF:
  * - day:
@@ -37,6 +38,9 @@
  * 
  * - fok:
  *   A Fill or Kill (FOK) order is only executed if the entire order quantity can be filled, otherwise the order is canceled. Only available with API v2.
+ * 
+ * - gtd:
+ *   A Good Till Date (GTD) order stays live until `expires_at`, then it is canceled. `expires_at` is required and must be in the future. Only available for event contracts, and only when placing the order. A replacement cannot set `gtd` or change `expires_at`. Cancel the order and submit a new one to use `gtd` or change its expiry.
  * @export
  */
 export const TimeInForce = {
@@ -45,7 +49,8 @@ export const TimeInForce = {
     Opg: 'opg',
     Cls: 'cls',
     Ioc: 'ioc',
-    Fok: 'fok'
+    Fok: 'fok',
+    Gtd: 'gtd'
 } as const;
 export type TimeInForce = typeof TimeInForce[keyof typeof TimeInForce];
 

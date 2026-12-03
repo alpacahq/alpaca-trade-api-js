@@ -496,6 +496,7 @@ export const GetAllOrdersAssetClassEnum = {
     Crypto: 'crypto',
     CryptoPerp: 'crypto_perp',
     Treasury: 'treasury',
+    EventContract: 'event_contract',
     Corporate: 'corporate',
     GlobalEquity: 'global_equity',
     UsIndex: 'us_index',

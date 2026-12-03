@@ -33,6 +33,7 @@ import type {
     OrderClass,
     TimeInForce,
     PositionIntent,
+    EventOutcome,
     CreateOrderRequest,
     CreateOrderRequestTakeProfit,
     CreateOrderRequestStopLoss,
@@ -83,6 +84,17 @@ export interface CommonOrderFields {
     extendedHours?: boolean;
     /** Desired position strategy (e.g. `"buy_to_open"`). */
     positionIntent?: PositionIntent;
+    /**
+     * Which side of an event contract this order is for (`"yes"` or `"no"`).
+     * Required when placing an event contract order and rejected for other
+     * asset classes.
+     */
+    eventOutcome?: EventOutcome;
+    /**
+     * Required when `timeInForce` is `"gtd"`. Must be in the future. Rejected
+     * for every other time in force.
+     */
+    expiresAt?: Date;
 }
 
 // Enforce "exactly one of qty | notional" at the type level.
@@ -213,6 +225,8 @@ function applyCommon(req: CreateOrderRequest, input: CommonOrderFields): void {
     if (input.clientOrderId !== undefined) req.clientOrderId = input.clientOrderId;
     if (input.extendedHours !== undefined) req.extendedHours = input.extendedHours;
     if (input.positionIntent !== undefined) req.positionIntent = input.positionIntent;
+    if (input.eventOutcome !== undefined) req.eventOutcome = input.eventOutcome;
+    if (input.expiresAt !== undefined) req.expiresAt = input.expiresAt;
 }
 
 function buildTakeProfit(tp: TakeProfitInput): CreateOrderRequestTakeProfit {
