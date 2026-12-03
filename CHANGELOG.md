@@ -1,5 +1,11 @@
 # @alpacahq/alpaca-trade-api
 
+## 6.2.0
+
+### Minor Changes
+
+- [#391](https://github.com/alpacahq/alpaca-trade-api-js/pull/391) [`37b1c49`](https://github.com/alpacahq/alpaca-trade-api-js/commit/37b1c496c07db00ecdd8ed95b27a56390da4cf69) Thanks [@carlostasada](https://github.com/carlostasada)! - Adopt the latest Trading and Market Data specifications. Add event-contract order and position fields, good-till-date orders, overnight calendar session times, legacy deprecated `dateStart`/`dateEnd` portfolio-history parameters (prefer `start`/`end`), and new market and exchange codes. Tighten `CryptoTrade.tks` to the `CryptoTakerSide` enum and `StockTrade.u` to the `StockTradeUpdate` enum. `GET /v3/clock` is unchanged except that the shared `Phase` enum now includes `overnight`. Order builders and `orders.submit()` keep `eventOutcome` and `expiresAt`.
+
 ## 6.1.0
 
 ### Minor Changes
