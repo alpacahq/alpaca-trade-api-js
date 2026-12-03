@@ -18,6 +18,8 @@ import {
     BaseConfiguration,
     JSONApiResponse as CoreJSONApiResponse,
 } from "../core/runtime";
+import { captureSseJsonEventId, requireSseJsonObject } from "../core/sse";
+import type { SseTransformContext } from "../core/sse";
 
 /**
  * Number reviver for the lossless market-data JSON parse. Market-data ids are
@@ -37,8 +39,14 @@ function losslessNumber(raw: string): number | string {
 }
 
 /** Parse one SSE `data:` JSON payload with market-data integer preservation. */
-export function parseSseJson(data: string): unknown {
-    return parseLossless(data, undefined, losslessNumber);
+export function parseSseJson(
+    data: string,
+    context?: SseTransformContext,
+): Record<string, unknown> {
+    return captureSseJsonEventId(
+        requireSseJsonObject(parseLossless(data, undefined, losslessNumber)),
+        context,
+    );
 }
 
 /**

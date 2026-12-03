@@ -111,6 +111,17 @@ describe('API reference generation', () => {
         expect(travelRule).toContain('beneficiaryFamilyName:');
     });
 
+    it('wires onEventFailure observability in every SSE capability example', () => {
+        for (const key of [
+            'trading.subscribeActivities',
+            'marketData.subscribeCorporateActions',
+            'trading.events.subscribeToActivitiesSSE',
+            'marketData.corporateActions.subscribeToCorporateActionsEventsSSE',
+        ]) {
+            expect(examples[key].example, key).toContain('onEventFailure');
+        }
+    });
+
     it('compiles each capability example in an isolated TypeScript program', () => {
         const source = readFileSync(import.meta.filename, 'utf8');
 

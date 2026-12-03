@@ -134,6 +134,21 @@
   },
   {
     "op": "add",
+    "path": "/paths/~1v1beta1~1events~1corporate-actions/get/x-typescript-fetch-sse-idle-timeout-ms",
+    "value": 45000
+  },
+  {
+    "op": "add",
+    "path": "/components/parameters/cas_events_since/x-typescript-fetch-sse-initial-cursor",
+    "value": true
+  },
+  {
+    "op": "add",
+    "path": "/components/parameters/cas_events_since_id/x-typescript-fetch-sse-initial-cursor",
+    "value": true
+  },
+  {
+    "op": "add",
     "path": "/components/parameters/cas_events_until/x-typescript-fetch-sse-terminal",
     "value": true
   },

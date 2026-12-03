@@ -200,10 +200,19 @@ export class CorporateActionsApi extends runtime.BaseAPI {
         const sseMetadata: runtime.SseOperationMetadata = {
             reconnect: true,
             bounded: false || requestParameters['until'] != null || requestParameters['untilId'] != null,
+            hasInitialQueryCursor: false || requestParameters['since'] != null || requestParameters['sinceId'] != null,
+            defaultIdleTimeoutMs: 45000,
             configuredLastEventId: new Headers(this.configuration?.headers).get('Last-Event-ID') ?? undefined,
             
             initialLastEventId: requestParameters['lastEventId'],
             
+            initialCursorQueryParams: [
+                
+                'since',
+                
+                'since_id',
+                
+            ],
             sandboxServerIndex: 1,
             servers: [
                 { url: 'https://stream.data.alpaca.markets' },
@@ -211,7 +220,7 @@ export class CorporateActionsApi extends runtime.BaseAPI {
             ],
         };
         return runtime.SSEApiResponse.open(
-            async (lastEventId, signal) => {
+            async (lastEventId, signal, isReconnect, stripInitialQueryCursor) => {
                 return this.requestSse({
                     path: urlPath,
                     method: 'GET',
@@ -236,9 +245,9 @@ export class CorporateActionsApi extends runtime.BaseAPI {
                         }
                     }
                     return streamHeaders;
-                });
+                }, isReconnect, stripInitialQueryCursor);
             },
-            (data) => CorporateActionEventFromJSON(runtime.parseSseJson(data)),
+            (data, context) => CorporateActionEventFromJSON(runtime.parseSseJson(data, context)),
             sseOptions,
             sseMetadata,
         );

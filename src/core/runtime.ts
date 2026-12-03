@@ -20,25 +20,37 @@ import type {
     SseConnection,
     SseOperationMetadata,
     SseOptions,
+    SseTransformContext,
 } from "./sse";
 
+import {
+    captureSseJsonEventId,
+    requireSseJsonObject,
+    SSEApiResponse,
+    SseDeserializationError,
+    SseProtocolError,
+    SseSubscription,
+    trimHttpWhitespace,
+} from "./sse";
 export {
     SSEApiResponse,
     SseDeserializationError,
     SseProtocolError,
     SseSubscription,
-} from "./sse";
+};
 export type {
     SseConnection,
     SseConnectionInfo,
     SseClosedInfo,
     SseCloseReason,
+    SseDeserializationFailurePolicy,
     SseMessage,
     SseOperationMetadata,
     SseOptions,
     SseReconnectEvent,
     SseReconnectOptions,
     SseServer,
+    SseTransformContext,
 } from "./sse";
 
 declare const __ALPACA_PACKAGE_VERSION__: string;
@@ -315,9 +327,12 @@ const SSE_ONLY_OPTION_KEYS = [
     "maxLineBytes",
     "maxEventBytes",
     "maxErrorBodyBytes",
+    "deserializationFailure",
+    "maxConsecutiveEventFailures",
     "onOpen",
     "onComment",
     "onReconnect",
+    "onEventFailure",
 ] as const;
 
 function sseRequestInit(options: SseOptions): RequestInit {
@@ -568,6 +583,8 @@ export class BaseAPI {
             overrideHeaders: Headers,
             signal?: AbortSignal,
         ) => Promise<HTTPHeaders>,
+        isReconnect = false,
+        stripInitialQueryCursor?: boolean,
     ): Promise<SseConnection> {
         const servers = metadata.servers ?? [];
         const defaultServerIndex =
@@ -614,8 +631,33 @@ export class BaseAPI {
                     ),
                 );
             }
+            const effectiveLastEventId =
+                lastEventId === undefined
+                    ? undefined
+                    : trimHttpWhitespace(lastEventId).length === 0
+                      ? ""
+                      : lastEventId;
+            const shouldStripInitialQueryCursor =
+                stripInitialQueryCursor ??
+                (effectiveLastEventId !== undefined &&
+                    effectiveLastEventId !== "");
+            let attemptQuery = context.query;
+            if (
+                isReconnect &&
+                !metadata.bounded &&
+                shouldStripInitialQueryCursor &&
+                attemptQuery !== undefined &&
+                metadata.initialCursorQueryParams?.length
+            ) {
+                const strippedQuery: HTTPQuery = { ...attemptQuery };
+                for (const key of metadata.initialCursorQueryParams) {
+                    delete strippedQuery[key];
+                }
+                attemptQuery = strippedQuery;
+            }
             attemptContext = {
                 ...context,
+                query: attemptQuery,
                 headers: Object.fromEntries(
                     mergeRequestHeaders(
                         attemptHeaders,
@@ -631,10 +673,10 @@ export class BaseAPI {
                             init.headers,
                             initOverrides.headers,
                         );
-                        if (lastEventId === "") {
+                        if (effectiveLastEventId === "") {
                             headers.delete("Last-Event-ID");
-                        } else if (lastEventId !== undefined) {
-                            headers.set("Last-Event-ID", lastEventId);
+                        } else if (effectiveLastEventId !== undefined) {
+                            headers.set("Last-Event-ID", effectiveLastEventId);
                         }
                         return {
                             ...initOverrides,
@@ -1430,8 +1472,14 @@ export function mapValues(data: any, fn: (item: any) => any) {
 }
 
 /** Parse one completed SSE `data:` payload before generated model conversion. */
-export function parseSseJson(data: string): unknown {
-    return JSON.parse(data);
+export function parseSseJson(
+    data: string,
+    context?: SseTransformContext,
+): Record<string, unknown> {
+    return captureSseJsonEventId(
+        requireSseJsonObject(JSON.parse(data)),
+        context,
+    );
 }
 
 export function canConsumeForm(consumes: Consume[]): boolean {

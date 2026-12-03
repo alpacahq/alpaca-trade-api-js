@@ -11,14 +11,18 @@ const HTTP_METHODS = new Set([
 
 const SSE_MARKER = "x-typescript-fetch-sse";
 const SSE_RECONNECT = "x-typescript-fetch-sse-reconnect";
+const SSE_INITIAL_CURSOR_PARAM = "x-typescript-fetch-sse-initial-cursor";
 const SSE_TERMINAL_PARAM = "x-typescript-fetch-sse-terminal";
 const SSE_LAST_EVENT_ID_PARAM = "x-typescript-fetch-sse-last-event-id";
 const SSE_SANDBOX_SERVER_INDEX =
   "x-typescript-fetch-sse-sandbox-server-index";
+const SSE_IDLE_TIMEOUT_MS = "x-typescript-fetch-sse-idle-timeout-ms";
+const MAX_TIMEOUT_MS = 0x7fffffff;
 const SSE_EXTENSIONS = [
   SSE_MARKER,
   SSE_RECONNECT,
   SSE_SANDBOX_SERVER_INDEX,
+  SSE_IDLE_TIMEOUT_MS,
 ] as const;
 
 type JsonObject = Record<string, unknown>;
@@ -180,6 +184,7 @@ export function assertSseContracts(
       const hasSseParameterMarker = parameters.some((rawParameter) => {
         const parameter = resolveLocalRef(root, rawParameter);
         return (
+          parameter?.[SSE_INITIAL_CURSOR_PARAM] !== undefined ||
           parameter?.[SSE_TERMINAL_PARAM] !== undefined ||
           parameter?.[SSE_LAST_EVENT_ID_PARAM] !== undefined
         );
@@ -272,6 +277,7 @@ export function assertSseContracts(
           fail(label, "parameter reference is unresolved or cyclic");
         }
         for (const extension of [
+          SSE_INITIAL_CURSOR_PARAM,
           SSE_TERMINAL_PARAM,
           SSE_LAST_EVENT_ID_PARAM,
         ]) {
@@ -281,6 +287,15 @@ export function assertSseContracts(
           ) {
             fail(label, `${extension} must be true when present`);
           }
+        }
+        if (
+          parameter[SSE_INITIAL_CURSOR_PARAM] === true &&
+          parameter.in !== "query"
+        ) {
+          fail(
+            label,
+            `${SSE_INITIAL_CURSOR_PARAM} is only valid on query parameters`,
+          );
         }
         if (parameter[SSE_TERMINAL_PARAM] === true && parameter.in !== "query") {
           fail(label, `${SSE_TERMINAL_PARAM} is only valid on query parameters`);
@@ -387,6 +402,21 @@ export function assertSseContracts(
           fail(
             label,
             `${SSE_SANDBOX_SERVER_INDEX} must reference an existing operation-level server`,
+          );
+        }
+      }
+
+      const idleTimeoutMs = operation[SSE_IDLE_TIMEOUT_MS];
+      if (idleTimeoutMs !== undefined) {
+        if (
+          typeof idleTimeoutMs !== "number" ||
+          !Number.isInteger(idleTimeoutMs) ||
+          idleTimeoutMs < 1 ||
+          idleTimeoutMs > MAX_TIMEOUT_MS
+        ) {
+          fail(
+            label,
+            `${SSE_IDLE_TIMEOUT_MS} must be a positive 32-bit integer`,
           );
         }
       }

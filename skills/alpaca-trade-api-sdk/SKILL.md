@@ -156,16 +156,7 @@ const alpaca = new Alpaca({
   a safe rate limit near 200 requests/minute; raw `Api` classes do not. `onRetry`
   and `onGiveUp` receive `RetryEvent`; thrown hook exceptions are swallowed so
   observability cannot break a request.
-- **Timeout and cancellation scopes matter.** `timeoutMs` is fresh per attempt
-  and covers rate-limit waits, middleware, fetch, and response-body reads.
-  Backoff is outside that attempt budget; caller abort spans the entire
-  operation and backoff. Every cancellation phase throws `FetchError` with an
-  `AbortError` or `TimeoutError` cause. For a successful 200/204 SSE connection,
-  `timeoutMs` ends after validated response headers; on non-2xx it remains
-  active while the bounded error body is read for a typed `ApiError`.
-  `connectTimeoutMs` overrides this deadline per subscription, and `0` disables
-  it. Use SSE `idleTimeoutMs` or `maxDurationMs` only when you deliberately want
-  to bound the live body.
+- **Timeout and cancellation scopes matter.** `timeoutMs` is fresh per attempt and covers rate-limit waits, middleware, fetch, and response-body reads. Backoff is outside that attempt budget; caller abort spans the entire operation and backoff. Every cancellation phase throws `FetchError` with an `AbortError` or `TimeoutError` cause. For a successful 200/204 SSE connection, `timeoutMs` ends after validated response headers; on non-2xx it remains active while the bounded error body is read for a typed `ApiError`. `connectTimeoutMs` overrides this deadline per subscription, and `0` disables it. Generated Alpaca SSE operations default `idleTimeoutMs` to `45_000` ms (pass `idleTimeoutMs: 0` or `Infinity` to disable) to detect half-open silent sockets; use `maxDurationMs` only when you deliberately want to bound total subscription lifetime.
 - **Redirects reject by default.** Requests use `redirect: "error"` so secret
   `APCA-API-*` headers cannot follow an off-host redirect. Set
   `redirect: "follow"` only when deliberately opting out.
@@ -224,24 +215,18 @@ the short facade helpers:
 ```ts
 const events = await alpaca.trading.subscribeActivities(
   {},
-  { signal: controller.signal },
+  {
+    signal: controller.signal,
+    onEventFailure: (err) =>
+      console.error("skipped SSE event:", err.eventId, err.cause),
+  },
 );
 for await (const event of events) {
   console.log(event.activityType, event.details);
 }
 ```
 
-`subscribeActivities` and `subscribeCorporateActions` return single-consumer
-`SseSubscription<T>` async iterables. Live queries reconnect by default with
-`Last-Event-ID`; initial opening defaults to two retries while reconnects after
-opening remain unlimited. Pass `reconnect: false` or reconnect limits to
-override. Bounded `until` / `untilId` queries end without reconnecting. Replay
-may include the last event again, so deduplicate side effects by event id. Break
-iteration or call `close()` / `abort()` to release the connection; also close a
-subscription that was opened but never iterated. Use `.messages()` for the SSE
-envelope, `.closed` to distinguish EOF/abort/error, and callbacks such as
-`onComment` / `onReconnect` for diagnostics. SSE middleware runs `pre` and
-`onError`, but intentionally skips response-cloning `post` hooks.
+`subscribeActivities` and `subscribeCorporateActions` return single-consumer `SseSubscription<T>` async iterables (both accept typed `lastEventId` alongside `since` / `sinceId`). Live queries reconnect by default with `Last-Event-ID` (extracting JSON `event_id` when SSE `id:` lines are absent and stripping initial `since` / `since_id` query parameters on reconnect) and default `idleTimeoutMs` to `45_000` ms to recover from half-open silent sockets (pass `idleTimeoutMs: 0` or `Infinity` to disable). Initial opening defaults to two retries while reconnects after opening remain unlimited; if you configure `maxAttempts` or `maxElapsedMs`, an unbounded stream whose retries are exhausted (including repeated clean HTTP 200 EOFs) rejects iteration with `SseProtocolError` and resolves `closed` as `{ reason: "error", error }` (HTTP 204, bounded queries, and `reconnect: false` resolve `{ reason: "eof" }`). Pass `reconnect: false` or reconnect limits to override. Bounded `until` / `untilId` queries end without reconnecting. Replay may include the last event again, so deduplicate side effects by event id. Keep the `for await` loop body non-blocking (hand off slow I/O to a bounded worker/queue) so server buffers do not overflow: slow-consumer drop comments automatically reconnect from the pre-gap cursor on live streams only when a replay cursor exists (`lastEventId`, `since`, or `sinceId`), and fail closed with `SseProtocolError` on cursorless, bounded, or non-reconnecting streams. `: internal server error` comments fail closed on bounded streams and reconnect with backoff on live streams. By default (`deserializationFailure: "skip"`), invalid JSON, non-object JSON payloads, and unrecognized discriminated union variants are reported as `SseDeserializationError` through the synchronous `onEventFailure` hook (not awaited), skipped, and checkpointed in `lastEventId` so the healthy connection continues; set `maxConsecutiveEventFailures` to trip a circuit breaker after N consecutive failures, or for strict gap-free accounting pass `deserializationFailure: "terminate"` to fail closed or call `close()` synchronously inside `onEventFailure` before async persistence. Break iteration or call `close()` / `abort()` to release the connection; also close a subscription that was opened but never iterated. Use `.messages()` for the SSE envelope, `.closed` to distinguish EOF/abort/error, and callbacks such as `onComment` / `onReconnect` / `onEventFailure` for diagnostics. SSE middleware runs `pre` and `onError`, but intentionally skips response-cloning `post` hooks.
 
 The raw generated
 `trading.events.subscribeToActivitiesSSE` and

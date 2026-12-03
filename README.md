@@ -95,7 +95,11 @@ reconnection, and `Last-Event-ID` resumption:
 const controller = new AbortController();
 const activities = await alpaca.trading.subscribeActivities(
   {},
-  { signal: controller.signal },
+  {
+    signal: controller.signal,
+    onEventFailure: (err) =>
+      console.error("skipped SSE event:", err.eventId, err.cause),
+  },
 );
 
 try {

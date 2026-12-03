@@ -505,7 +505,11 @@ export class TradingClient {
      * ```ts
      * const activities = await alpaca.trading.subscribeActivities(
      *   { since: new Date("2026-01-01") },
-     *   { signal: controller.signal },
+     *   {
+     *     signal: controller.signal,
+     *     onEventFailure: (err) =>
+     *       console.error("skipped SSE event:", err.eventId, err.cause),
+     *   },
      * );
      * for await (const activity of activities) {
      *   console.log(activity.activityType, activity.details);
@@ -1029,7 +1033,11 @@ export class MarketDataClient {
      * ```ts
      * const actions = await alpaca.marketData.subscribeCorporateActions(
      *   { region: "us" },
-     *   { signal: controller.signal },
+     *   {
+     *     signal: controller.signal,
+     *     onEventFailure: (err) =>
+     *       console.error("skipped SSE event:", err.eventId, err.cause),
+     *   },
      * );
      * for await (const event of actions) {
      *   console.log(event.eventType, event.action);
