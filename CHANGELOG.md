@@ -1,5 +1,11 @@
 # @alpacahq/alpaca-trade-api
 
+## 6.1.0
+
+### Minor Changes
+
+- [#388](https://github.com/alpacahq/alpaca-trade-api-js/pull/388) [`897b8a8`](https://github.com/alpacahq/alpaca-trade-api-js/commit/897b8a87d264fa06d44bf548960ed36592607a41) Thanks [@Azein](https://github.com/Azein)! - Keep SSE subscriptions alive across invalid JSON, non-object JSON payloads, and unrecognized discriminated union variants by default (`deserializationFailure: "skip"`), reporting each `SseDeserializationError` through a new non-terminal `onEventFailure` callback and advancing `lastEventId` past the skipped event instead of terminating the stream. Also adds an opt-in `maxConsecutiveEventFailures` circuit breaker, adds typed `lastEventId` request parameter parity on Trading `subscribeActivities` / `subscribeToActivitiesSSE`, extracts JSON `event_id` cursors when SSE `id:` lines are omitted, strips initial `since` / `since_id` query parameters on active `Last-Event-Id` reconnects, defaults `idleTimeoutMs` to `45_000` ms on generated Alpaca SSE operations to detect silent half-open sockets (`0` or `Infinity` disables it), clamps in-flight reconnect attempts to `maxElapsedMs`, escalates backoff across repeated failed reconnect attempts even after `retry: 0`, preserves retry budgets across sustained quiet-stream heartbeat recycles, rejects exhausted unbounded clean-EOF reconnects with `SseProtocolError`, and handles Alpaca server slow-consumer drop and internal-error comment frames (auto-reconnecting from the pre-gap cursor on live streams when a replay cursor exists with inclusive-replay livelock protection, and failing closed with `SseProtocolError` on cursorless, bounded, or non-reconnecting streams). Existing 6.0 callers should note that deserialization failures no longer reject `for await` iteration by default (wire `onEventFailure` to log, metric, or alert on skipped events, or pass `deserializationFailure: "terminate"` to restore strict fail-closed termination without advancing `lastEventId`), and that unbounded streams with finite `maxAttempts` / `maxElapsedMs` now reject with `SseProtocolError` rather than resolving clean EOF when retries are exhausted.
+
 ## 6.0.0
 
 ### Major Changes
