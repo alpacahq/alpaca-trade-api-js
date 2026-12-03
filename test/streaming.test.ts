@@ -246,12 +246,15 @@ describe('StockDataStream (market data)', () => {
                 { T: 't', S: 'AVAX/USD', i: 42, p: 47.299, s: 29.205707815, t: ts, tks: 'S' },
                 // Equities-shaped trade: no tks on the wire -> no takerSide mapped.
                 { T: 't', S: 'BTC/USD', i: 43, x: 'V', p: 187.25, s: 100, t: ts, c: ['@'], z: 'C' },
+                // Unknown taker side is preserved rather than treated as a buy or sell.
+                { T: 't', S: 'ETH/USD', i: 44, p: 1, s: 1, t: ts, tks: '-' },
             ]),
         );
 
-        expect(trades).toHaveLength(2);
+        expect(trades).toHaveLength(3);
         expect(trades[0].takerSide).toBe('S');
         expect(trades[1].takerSide).toBeUndefined();
+        expect(trades[2].takerSide).toBe('-');
     });
 
     it('maps numeric error codes to messages', () => {

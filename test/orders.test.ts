@@ -336,6 +336,33 @@ describe('alpaca.trading.orders helper methods', () => {
         });
     });
 
+    it('limit() keeps eventOutcome and expiresAt for an event-contract order', async () => {
+        const expiresAt = new Date('2026-12-31T21:00:00.000Z');
+        const { calls, fetchApi } = capturingFetch();
+        const alpaca = new Alpaca({ ...CREDS, fetchApi, rateLimit: false });
+        await alpaca.trading.orders.limit({
+            symbol: 'KXHIGHNY-26DEC31',
+            qty: 1,
+            side: 'buy',
+            limitPrice: 0.42,
+            eventOutcome: 'yes',
+            timeInForce: 'gtd',
+            expiresAt,
+        });
+
+        expect(calls).toHaveLength(1);
+        expect(calls[0].body).toMatchObject({
+            symbol: 'KXHIGHNY-26DEC31',
+            qty: '1',
+            side: 'buy',
+            type: 'limit',
+            limit_price: '0.42',
+            time_in_force: 'gtd',
+            event_outcome: 'yes',
+            expires_at: expiresAt.toISOString(),
+        });
+    });
+
     it('returns the deserialized Order', async () => {
         const { fetchApi } = capturingFetch();
         const alpaca = new Alpaca({ ...CREDS, fetchApi, rateLimit: false });

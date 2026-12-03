@@ -80,7 +80,7 @@ export interface RawTrade {
     t: unknown;
     c?: string[];
     z?: string;
-    /** Taker side ("B" buyer / "S" seller). Crypto trades only. */
+    /** Taker side ("B" buyer, "S" seller, or "-" when unknown). Crypto trades only. */
     tks?: string;
 }
 

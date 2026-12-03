@@ -121,7 +121,7 @@ export interface Trade {
     conditions?: string[];
     /** Tape (A/B/C/...), when provided. */
     tape?: string;
-    /** Taker side (`"B"`/`"S"`), crypto only. */
+    /** Taker side (`"B"` buyer, `"S"` seller, or `"-"` when unknown), crypto only. */
     takerSide?: string;
     /** Trade correction/cancel marker (`canceled`/`corrected`/...), stocks only. */
     update?: string;

@@ -60,6 +60,11 @@ describe('trade mappers normalize conditions and asset-specific fields', () => {
         expect(mapped.symbol).toBe('BTC/USD');
     });
 
+    it('preserves an unknown crypto taker side', () => {
+        const trade: CryptoTrade = { i: 1, p: 1, s: 1, t: new Date('2024-01-02T00:00:00Z'), tks: '-' };
+        expect(marketDataShapes.toCryptoTrade(trade).takerSide).toBe('-');
+    });
+
     it('preserves a 64-bit crypto trade id past 2^53 as an exact idRaw string', () => {
         // The lossless transport hands the mapper an id > Number.MAX_SAFE_INTEGER
         // as a string; `id` stays a (lossy) number, `idRaw` is exact.
