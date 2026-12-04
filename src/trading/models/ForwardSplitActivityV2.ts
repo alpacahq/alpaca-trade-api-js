@@ -129,19 +129,56 @@ export interface ForwardSplitActivityV2 {
     symbol: string;
 }
 
+function isPlainObject(value: unknown): value is Record<string, any> {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function containsInvalidDate(value: unknown): boolean {
+    if (value instanceof Date) {
+        return Number.isNaN(value.getTime());
+    }
+    if (Array.isArray(value)) {
+        return value.some(containsInvalidDate);
+    }
+    if (value !== null && typeof value === 'object') {
+        return Object.values(value).some(containsInvalidDate);
+    }
+    return false;
+}
+
 /**
  * Check if a given object implements the ForwardSplitActivityV2 interface.
  */
 export function instanceOfForwardSplitActivityV2(value: object): value is ForwardSplitActivityV2 {
+    if (!isPlainObject(value)) return false;
+    if (value['groupId'] !== undefined && typeof value['groupId'] !== 'string') return false;
     if (!('systemDate' in value) || value['systemDate'] === undefined) return false;
+    if (!(value['systemDate'] instanceof Date) || Number.isNaN(value['systemDate'].getTime())) return false;
+    if (value['caId'] !== undefined && typeof value['caId'] !== 'string') return false;
     if (!('positionDate' in value) || value['positionDate'] === undefined) return false;
+    if (!(value['positionDate'] instanceof Date) || Number.isNaN(value['positionDate'].getTime())) return false;
+    if (value['reorgId'] !== undefined && typeof value['reorgId'] !== 'string') return false;
     if (!('newCusip' in value) || value['newCusip'] === undefined) return false;
+    if (typeof value['newCusip'] !== 'string') return false;
+    if (value['newIsin'] !== undefined && typeof value['newIsin'] !== 'string') return false;
     if (!('newRate' in value) || value['newRate'] === undefined) return false;
+    if (typeof value['newRate'] !== 'string') return false;
     if (!('oldCusip' in value) || value['oldCusip'] === undefined) return false;
+    if (typeof value['oldCusip'] !== 'string') return false;
+    if (value['oldIsin'] !== undefined && typeof value['oldIsin'] !== 'string') return false;
     if (!('oldRate' in value) || value['oldRate'] === undefined) return false;
+    if (typeof value['oldRate'] !== 'string') return false;
+    if (value['payableDate'] !== undefined && (!(value['payableDate'] instanceof Date) || Number.isNaN(value['payableDate'].getTime()))) return false;
     if (!('newQty' in value) || value['newQty'] === undefined) return false;
+    if (typeof value['newQty'] !== 'string') return false;
     if (!('oldQty' in value) || value['oldQty'] === undefined) return false;
+    if (typeof value['oldQty'] !== 'string') return false;
+    if (value['dueBillRedemptionDate'] !== undefined && (!(value['dueBillRedemptionDate'] instanceof Date) || Number.isNaN(value['dueBillRedemptionDate'].getTime()))) return false;
+    if (value['exDate'] !== undefined && (!(value['exDate'] instanceof Date) || Number.isNaN(value['exDate'].getTime()))) return false;
+    if (value['recordDate'] !== undefined && (!(value['recordDate'] instanceof Date) || Number.isNaN(value['recordDate'].getTime()))) return false;
     if (!('symbol' in value) || value['symbol'] === undefined) return false;
+    if (typeof value['symbol'] !== 'string') return false;
+    if (containsInvalidDate(value)) return false;
     return true;
 }
 
@@ -153,12 +190,15 @@ export function ForwardSplitActivityV2FromJSONTyped(json: any, ignoreDiscriminat
     if (json == null) {
         return json;
     }
-    return {
+    if (!isPlainObject(json)) {
+        throw new TypeError('Invalid ForwardSplitActivityV2 payload');
+    }
+    const result = {
         
         'groupId': json['group_id'] == null ? undefined : json['group_id'],
-        'systemDate': (new Date(json['system_date'])),
+        'systemDate': (typeof json['system_date'] === 'string' ? new Date(json['system_date']) : new Date(NaN)),
         'caId': json['ca_id'] == null ? undefined : json['ca_id'],
-        'positionDate': (new Date(json['position_date'])),
+        'positionDate': (typeof json['position_date'] === 'string' ? new Date(json['position_date']) : new Date(NaN)),
         'reorgId': json['reorg_id'] == null ? undefined : json['reorg_id'],
         'newCusip': json['new_cusip'],
         'newIsin': json['new_isin'] == null ? undefined : json['new_isin'],
@@ -166,14 +206,18 @@ export function ForwardSplitActivityV2FromJSONTyped(json: any, ignoreDiscriminat
         'oldCusip': json['old_cusip'],
         'oldIsin': json['old_isin'] == null ? undefined : json['old_isin'],
         'oldRate': json['old_rate'],
-        'payableDate': json['payable_date'] == null ? undefined : (new Date(json['payable_date'])),
+        'payableDate': json['payable_date'] == null ? undefined : (typeof json['payable_date'] === 'string' ? new Date(json['payable_date']) : new Date(NaN)),
         'newQty': json['new_qty'],
         'oldQty': json['old_qty'],
-        'dueBillRedemptionDate': json['due_bill_redemption_date'] == null ? undefined : (new Date(json['due_bill_redemption_date'])),
-        'exDate': json['ex_date'] == null ? undefined : (new Date(json['ex_date'])),
-        'recordDate': json['record_date'] == null ? undefined : (new Date(json['record_date'])),
+        'dueBillRedemptionDate': json['due_bill_redemption_date'] == null ? undefined : (typeof json['due_bill_redemption_date'] === 'string' ? new Date(json['due_bill_redemption_date']) : new Date(NaN)),
+        'exDate': json['ex_date'] == null ? undefined : (typeof json['ex_date'] === 'string' ? new Date(json['ex_date']) : new Date(NaN)),
+        'recordDate': json['record_date'] == null ? undefined : (typeof json['record_date'] === 'string' ? new Date(json['record_date']) : new Date(NaN)),
         'symbol': json['symbol'],
     };
+    if (!ignoreDiscriminator && !instanceOfForwardSplitActivityV2(result)) {
+        throw new TypeError('Invalid ForwardSplitActivityV2 payload');
+    }
+    return result;
 }
 
 export function ForwardSplitActivityV2ToJSON(json: any): ForwardSplitActivityV2 {

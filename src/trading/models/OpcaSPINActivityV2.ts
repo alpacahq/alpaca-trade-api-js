@@ -165,22 +165,65 @@ export interface OpcaSPINActivityV2 {
     sourceSymbol: string;
 }
 
+function isPlainObject(value: unknown): value is Record<string, any> {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function containsInvalidDate(value: unknown): boolean {
+    if (value instanceof Date) {
+        return Number.isNaN(value.getTime());
+    }
+    if (Array.isArray(value)) {
+        return value.some(containsInvalidDate);
+    }
+    if (value !== null && typeof value === 'object') {
+        return Object.values(value).some(containsInvalidDate);
+    }
+    return false;
+}
+
 /**
  * Check if a given object implements the OpcaSPINActivityV2 interface.
  */
 export function instanceOfOpcaSPINActivityV2(value: object): value is OpcaSPINActivityV2 {
+    if (!isPlainObject(value)) return false;
+    if (value['groupId'] !== undefined && typeof value['groupId'] !== 'string') return false;
     if (!('systemDate' in value) || value['systemDate'] === undefined) return false;
+    if (!(value['systemDate'] instanceof Date) || Number.isNaN(value['systemDate'].getTime())) return false;
+    if (value['caId'] !== undefined && typeof value['caId'] !== 'string') return false;
     if (!('positionDate' in value) || value['positionDate'] === undefined) return false;
+    if (!(value['positionDate'] instanceof Date) || Number.isNaN(value['positionDate'].getTime())) return false;
+    if (value['reorgId'] !== undefined && typeof value['reorgId'] !== 'string') return false;
     if (!('newContractSymbol' in value) || value['newContractSymbol'] === undefined) return false;
+    if (typeof value['newContractSymbol'] !== 'string') return false;
+    if (value['newQty'] !== undefined && typeof value['newQty'] !== 'string') return false;
     if (!('oldContractSymbol' in value) || value['oldContractSymbol'] === undefined) return false;
+    if (typeof value['oldContractSymbol'] !== 'string') return false;
+    if (value['oldQty'] !== undefined && typeof value['oldQty'] !== 'string') return false;
+    if (value['qty'] !== undefined && typeof value['qty'] !== 'string') return false;
+    if (value['dueBillRedemptionDate'] !== undefined && (!(value['dueBillRedemptionDate'] instanceof Date) || Number.isNaN(value['dueBillRedemptionDate'].getTime()))) return false;
+    if (value['exDate'] !== undefined && (!(value['exDate'] instanceof Date) || Number.isNaN(value['exDate'].getTime()))) return false;
     if (!('newCusip' in value) || value['newCusip'] === undefined) return false;
+    if (typeof value['newCusip'] !== 'string') return false;
+    if (value['newIsin'] !== undefined && typeof value['newIsin'] !== 'string') return false;
     if (!('newPrice' in value) || value['newPrice'] === undefined) return false;
+    if (typeof value['newPrice'] !== 'string') return false;
     if (!('newRate' in value) || value['newRate'] === undefined) return false;
+    if (typeof value['newRate'] !== 'string') return false;
     if (!('newSymbol' in value) || value['newSymbol'] === undefined) return false;
+    if (typeof value['newSymbol'] !== 'string') return false;
+    if (value['payableDate'] !== undefined && (!(value['payableDate'] instanceof Date) || Number.isNaN(value['payableDate'].getTime()))) return false;
+    if (value['recordDate'] !== undefined && (!(value['recordDate'] instanceof Date) || Number.isNaN(value['recordDate'].getTime()))) return false;
     if (!('sourceCusip' in value) || value['sourceCusip'] === undefined) return false;
+    if (typeof value['sourceCusip'] !== 'string') return false;
+    if (value['sourceIsin'] !== undefined && typeof value['sourceIsin'] !== 'string') return false;
     if (!('sourcePrice' in value) || value['sourcePrice'] === undefined) return false;
+    if (typeof value['sourcePrice'] !== 'string') return false;
     if (!('sourceRate' in value) || value['sourceRate'] === undefined) return false;
+    if (typeof value['sourceRate'] !== 'string') return false;
     if (!('sourceSymbol' in value) || value['sourceSymbol'] === undefined) return false;
+    if (typeof value['sourceSymbol'] !== 'string') return false;
+    if (containsInvalidDate(value)) return false;
     return true;
 }
 
@@ -192,33 +235,40 @@ export function OpcaSPINActivityV2FromJSONTyped(json: any, ignoreDiscriminator: 
     if (json == null) {
         return json;
     }
-    return {
+    if (!isPlainObject(json)) {
+        throw new TypeError('Invalid OpcaSPINActivityV2 payload');
+    }
+    const result = {
         
         'groupId': json['group_id'] == null ? undefined : json['group_id'],
-        'systemDate': (new Date(json['system_date'])),
+        'systemDate': (typeof json['system_date'] === 'string' ? new Date(json['system_date']) : new Date(NaN)),
         'caId': json['ca_id'] == null ? undefined : json['ca_id'],
-        'positionDate': (new Date(json['position_date'])),
+        'positionDate': (typeof json['position_date'] === 'string' ? new Date(json['position_date']) : new Date(NaN)),
         'reorgId': json['reorg_id'] == null ? undefined : json['reorg_id'],
         'newContractSymbol': json['new_contract_symbol'],
         'newQty': json['new_qty'] == null ? undefined : json['new_qty'],
         'oldContractSymbol': json['old_contract_symbol'],
         'oldQty': json['old_qty'] == null ? undefined : json['old_qty'],
         'qty': json['qty'] == null ? undefined : json['qty'],
-        'dueBillRedemptionDate': json['due_bill_redemption_date'] == null ? undefined : (new Date(json['due_bill_redemption_date'])),
-        'exDate': json['ex_date'] == null ? undefined : (new Date(json['ex_date'])),
+        'dueBillRedemptionDate': json['due_bill_redemption_date'] == null ? undefined : (typeof json['due_bill_redemption_date'] === 'string' ? new Date(json['due_bill_redemption_date']) : new Date(NaN)),
+        'exDate': json['ex_date'] == null ? undefined : (typeof json['ex_date'] === 'string' ? new Date(json['ex_date']) : new Date(NaN)),
         'newCusip': json['new_cusip'],
         'newIsin': json['new_isin'] == null ? undefined : json['new_isin'],
         'newPrice': json['new_price'],
         'newRate': json['new_rate'],
         'newSymbol': json['new_symbol'],
-        'payableDate': json['payable_date'] == null ? undefined : (new Date(json['payable_date'])),
-        'recordDate': json['record_date'] == null ? undefined : (new Date(json['record_date'])),
+        'payableDate': json['payable_date'] == null ? undefined : (typeof json['payable_date'] === 'string' ? new Date(json['payable_date']) : new Date(NaN)),
+        'recordDate': json['record_date'] == null ? undefined : (typeof json['record_date'] === 'string' ? new Date(json['record_date']) : new Date(NaN)),
         'sourceCusip': json['source_cusip'],
         'sourceIsin': json['source_isin'] == null ? undefined : json['source_isin'],
         'sourcePrice': json['source_price'],
         'sourceRate': json['source_rate'],
         'sourceSymbol': json['source_symbol'],
     };
+    if (!ignoreDiscriminator && !instanceOfOpcaSPINActivityV2(result)) {
+        throw new TypeError('Invalid OpcaSPINActivityV2 payload');
+    }
+    return result;
 }
 
 export function OpcaSPINActivityV2ToJSON(json: any): OpcaSPINActivityV2 {

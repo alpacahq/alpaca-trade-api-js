@@ -15,6 +15,7 @@
 import { mapValues } from '../runtime';
 import type { CaEventForwardSplit } from './CaEventForwardSplit';
 import {
+    instanceOfCaEventForwardSplit,
     CaEventForwardSplitFromJSON,
     CaEventForwardSplitFromJSONTyped,
     CaEventForwardSplitToJSON,
@@ -22,6 +23,7 @@ import {
 } from './CaEventForwardSplit';
 import type { CorporateActionEventRegion } from './CorporateActionEventRegion';
 import {
+    instanceOfCorporateActionEventRegion,
     CorporateActionEventRegionFromJSON,
     CorporateActionEventRegionFromJSONTyped,
     CorporateActionEventRegionToJSON,
@@ -29,6 +31,7 @@ import {
 } from './CorporateActionEventRegion';
 import type { CorporateActionEventAction } from './CorporateActionEventAction';
 import {
+    instanceOfCorporateActionEventAction,
     CorporateActionEventActionFromJSON,
     CorporateActionEventActionFromJSONTyped,
     CorporateActionEventActionToJSON,
@@ -99,16 +102,41 @@ export const CorporateActionEventForwardSplitEventTypeEnum = {
 export type CorporateActionEventForwardSplitEventTypeEnum = typeof CorporateActionEventForwardSplitEventTypeEnum[keyof typeof CorporateActionEventForwardSplitEventTypeEnum];
 
 
+function isPlainObject(value: unknown): value is Record<string, any> {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function containsInvalidDate(value: unknown): boolean {
+    if (value instanceof Date) {
+        return Number.isNaN(value.getTime());
+    }
+    if (Array.isArray(value)) {
+        return value.some(containsInvalidDate);
+    }
+    if (value !== null && typeof value === 'object') {
+        return Object.values(value).some(containsInvalidDate);
+    }
+    return false;
+}
+
 /**
  * Check if a given object implements the CorporateActionEventForwardSplit interface.
  */
 export function instanceOfCorporateActionEventForwardSplit(value: object): value is CorporateActionEventForwardSplit {
+    if (!isPlainObject(value)) return false;
     if (!('action' in value) || value['action'] === undefined) return false;
+    if (!instanceOfCorporateActionEventAction(value['action'])) return false;
     if (!('at' in value) || value['at'] === undefined) return false;
+    if (!(value['at'] instanceof Date) || Number.isNaN(value['at'].getTime())) return false;
     if (!('eventId' in value) || value['eventId'] === undefined) return false;
+    if (typeof value['eventId'] !== 'string') return false;
     if (!('region' in value) || value['region'] === undefined) return false;
+    if (!instanceOfCorporateActionEventRegion(value['region'])) return false;
     if (!('ca' in value) || value['ca'] === undefined) return false;
+    if (!isPlainObject(value['ca']) || !instanceOfCaEventForwardSplit(value['ca'])) return false;
     if (!('eventType' in value) || value['eventType'] === undefined) return false;
+    if (!(Object.values(CorporateActionEventForwardSplitEventTypeEnum) as unknown[]).includes(value['eventType'])) return false;
+    if (containsInvalidDate(value)) return false;
     return true;
 }
 
@@ -120,15 +148,22 @@ export function CorporateActionEventForwardSplitFromJSONTyped(json: any, ignoreD
     if (json == null) {
         return json;
     }
-    return {
+    if (!isPlainObject(json)) {
+        throw new TypeError('Invalid CorporateActionEventForwardSplit payload');
+    }
+    const result = {
         
         'action': CorporateActionEventActionFromJSON(json['action']),
-        'at': (new Date(json['at'])),
+        'at': (typeof json['at'] === 'string' ? new Date(json['at']) : new Date(NaN)),
         'eventId': json['event_id'],
         'region': CorporateActionEventRegionFromJSON(json['region']),
-        'ca': CaEventForwardSplitFromJSON(json['ca']),
+        'ca': (isPlainObject(json['ca']) ? CaEventForwardSplitFromJSON(json['ca']) : (json['ca'] as any)),
         'eventType': json['event_type'],
     };
+    if (!ignoreDiscriminator && !instanceOfCorporateActionEventForwardSplit(result)) {
+        throw new TypeError('Invalid CorporateActionEventForwardSplit payload');
+    }
+    return result;
 }
 
 export function CorporateActionEventForwardSplitToJSON(json: any): CorporateActionEventForwardSplit {

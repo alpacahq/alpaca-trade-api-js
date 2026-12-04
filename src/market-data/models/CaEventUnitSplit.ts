@@ -138,22 +138,58 @@ export interface CaEventUnitSplit {
     payableDate?: Date;
 }
 
+function isPlainObject(value: unknown): value is Record<string, any> {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function containsInvalidDate(value: unknown): boolean {
+    if (value instanceof Date) {
+        return Number.isNaN(value.getTime());
+    }
+    if (Array.isArray(value)) {
+        return value.some(containsInvalidDate);
+    }
+    if (value !== null && typeof value === 'object') {
+        return Object.values(value).some(containsInvalidDate);
+    }
+    return false;
+}
+
 /**
  * Check if a given object implements the CaEventUnitSplit interface.
  */
 export function instanceOfCaEventUnitSplit(value: object): value is CaEventUnitSplit {
+    if (!isPlainObject(value)) return false;
     if (!('id' in value) || value['id'] === undefined) return false;
+    if (typeof value['id'] !== 'string') return false;
     if (!('processDate' in value) || value['processDate'] === undefined) return false;
+    if (!(value['processDate'] instanceof Date) || Number.isNaN(value['processDate'].getTime())) return false;
     if (!('alternateCusip' in value) || value['alternateCusip'] === undefined) return false;
+    if (typeof value['alternateCusip'] !== 'string') return false;
+    if (value['alternateIsin'] !== undefined && typeof value['alternateIsin'] !== 'string') return false;
     if (!('alternateRate' in value) || value['alternateRate'] === undefined) return false;
+    if (typeof value['alternateRate'] !== 'string') return false;
     if (!('alternateSymbol' in value) || value['alternateSymbol'] === undefined) return false;
+    if (typeof value['alternateSymbol'] !== 'string') return false;
+    if (value['currency'] !== undefined && typeof value['currency'] !== 'string') return false;
     if (!('effectiveDate' in value) || value['effectiveDate'] === undefined) return false;
+    if (!(value['effectiveDate'] instanceof Date) || Number.isNaN(value['effectiveDate'].getTime())) return false;
     if (!('newCusip' in value) || value['newCusip'] === undefined) return false;
+    if (typeof value['newCusip'] !== 'string') return false;
+    if (value['newIsin'] !== undefined && typeof value['newIsin'] !== 'string') return false;
     if (!('newRate' in value) || value['newRate'] === undefined) return false;
+    if (typeof value['newRate'] !== 'string') return false;
     if (!('newSymbol' in value) || value['newSymbol'] === undefined) return false;
+    if (typeof value['newSymbol'] !== 'string') return false;
     if (!('oldCusip' in value) || value['oldCusip'] === undefined) return false;
+    if (typeof value['oldCusip'] !== 'string') return false;
+    if (value['oldIsin'] !== undefined && typeof value['oldIsin'] !== 'string') return false;
     if (!('oldRate' in value) || value['oldRate'] === undefined) return false;
+    if (typeof value['oldRate'] !== 'string') return false;
     if (!('oldSymbol' in value) || value['oldSymbol'] === undefined) return false;
+    if (typeof value['oldSymbol'] !== 'string') return false;
+    if (value['payableDate'] !== undefined && (!(value['payableDate'] instanceof Date) || Number.isNaN(value['payableDate'].getTime()))) return false;
+    if (containsInvalidDate(value)) return false;
     return true;
 }
 
@@ -165,16 +201,19 @@ export function CaEventUnitSplitFromJSONTyped(json: any, ignoreDiscriminator: bo
     if (json == null) {
         return json;
     }
-    return {
+    if (!isPlainObject(json)) {
+        throw new TypeError('Invalid CaEventUnitSplit payload');
+    }
+    const result = {
         
         'id': json['id'],
-        'processDate': (new Date(json['process_date'])),
+        'processDate': (typeof json['process_date'] === 'string' ? new Date(json['process_date']) : new Date(NaN)),
         'alternateCusip': json['alternate_cusip'],
         'alternateIsin': json['alternate_isin'] == null ? undefined : json['alternate_isin'],
         'alternateRate': json['alternate_rate'],
         'alternateSymbol': json['alternate_symbol'],
         'currency': json['currency'] == null ? undefined : json['currency'],
-        'effectiveDate': (new Date(json['effective_date'])),
+        'effectiveDate': (typeof json['effective_date'] === 'string' ? new Date(json['effective_date']) : new Date(NaN)),
         'newCusip': json['new_cusip'],
         'newIsin': json['new_isin'] == null ? undefined : json['new_isin'],
         'newRate': json['new_rate'],
@@ -183,8 +222,12 @@ export function CaEventUnitSplitFromJSONTyped(json: any, ignoreDiscriminator: bo
         'oldIsin': json['old_isin'] == null ? undefined : json['old_isin'],
         'oldRate': json['old_rate'],
         'oldSymbol': json['old_symbol'],
-        'payableDate': json['payable_date'] == null ? undefined : (new Date(json['payable_date'])),
+        'payableDate': json['payable_date'] == null ? undefined : (typeof json['payable_date'] === 'string' ? new Date(json['payable_date']) : new Date(NaN)),
     };
+    if (!ignoreDiscriminator && !instanceOfCaEventUnitSplit(result)) {
+        throw new TypeError('Invalid CaEventUnitSplit payload');
+    }
+    return result;
 }
 
 export function CaEventUnitSplitToJSON(json: any): CaEventUnitSplit {

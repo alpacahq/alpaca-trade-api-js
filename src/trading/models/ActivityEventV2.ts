@@ -13,8 +13,19 @@
  */
 
 import { mapValues } from '../runtime';
+import {
+    instanceOfActivityV2DetailTRD,
+    ActivityV2DetailTRDFromJSON,
+} from './ActivityV2DetailTRD';
+import {
+    instanceOfActivityV2DetailNTA,
+    instanceOfActivityV2DetailNTAForVariant,
+    ActivityV2DetailNTAFromJSON,
+    ActivityV2DetailNTAFromJSONForVariant,
+} from './ActivityV2DetailNTA';
 import type { ActivityEventV2AllOfDetails } from './ActivityEventV2AllOfDetails';
 import {
+    instanceOfActivityEventV2AllOfDetails,
     ActivityEventV2AllOfDetailsFromJSON,
     ActivityEventV2AllOfDetailsFromJSONTyped,
     ActivityEventV2AllOfDetailsToJSON,
@@ -22,6 +33,7 @@ import {
 } from './ActivityEventV2AllOfDetails';
 import type { ActivityEventV2Asset } from './ActivityEventV2Asset';
 import {
+    instanceOfActivityEventV2Asset,
     ActivityEventV2AssetFromJSON,
     ActivityEventV2AssetFromJSONTyped,
     ActivityEventV2AssetToJSON,
@@ -138,19 +150,324 @@ export interface ActivityEventV2 {
     details: ActivityEventV2AllOfDetails;
 }
 
+function isPlainObject(value: unknown): value is Record<string, any> {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function containsInvalidDate(value: unknown): boolean {
+    if (value instanceof Date) {
+        return Number.isNaN(value.getTime());
+    }
+    if (Array.isArray(value)) {
+        return value.some(containsInvalidDate);
+    }
+    if (value !== null && typeof value === 'object') {
+        return Object.values(value).some(containsInvalidDate);
+    }
+    return false;
+}
+
+type ActivityEventV2DetailResolution =
+    | { kind: 'trd' }
+    | { kind: 'nta-variant'; variant: string }
+    | { kind: 'nta' }
+    | { kind: 'invalid' };
+
+function resolveActivityEventV2DetailVariant(
+    activityType: unknown,
+    activitySubtype: unknown,
+): ActivityEventV2DetailResolution {
+    if (typeof activityType !== 'string' || activityType.length === 0) {
+        return { kind: 'invalid' };
+    }
+    if (
+        activitySubtype !== undefined &&
+        activitySubtype !== null &&
+        typeof activitySubtype !== 'string'
+    ) {
+        return { kind: 'invalid' };
+    }
+    const type = activityType.toUpperCase();
+    const subtype =
+        typeof activitySubtype === 'string'
+            ? activitySubtype.toUpperCase()
+            : '';
+
+    switch (type) {
+        case 'TRD':
+        case 'FILL':
+            return { kind: 'trd' };
+        case 'ACATC':
+            return { kind: 'nta-variant', variant: 'AcatcActivityV2' };
+        case 'ACATS':
+            return { kind: 'nta-variant', variant: 'AcatsActivityV2' };
+        case 'CGD':
+            if (subtype === 'LTCG' || subtype === 'STCG') {
+                return { kind: 'nta-variant', variant: 'CGDActivityV2' };
+            }
+            return { kind: 'nta' };
+        case 'CSW':
+            return { kind: 'nta-variant', variant: 'CSWActivityV2' };
+        case 'DIV':
+            switch (subtype) {
+                case 'CDIV':
+                case 'ROC':
+                    return { kind: 'nta-variant', variant: 'CDIVActivityV2' };
+                case 'SDIV':
+                    return { kind: 'nta-variant', variant: 'SDIVActivityV2' };
+                case 'SPD':
+                    return { kind: 'nta-variant', variant: 'DIVSPDActivityV2' };
+                default:
+                    return { kind: 'nta' };
+            }
+        case 'DIVNRA':
+            return { kind: 'nta-variant', variant: 'DIVNRAActivityV2' };
+        case 'DIVWH':
+            return { kind: 'nta-variant', variant: 'DIVWHActivityV2' };
+        case 'FEE':
+            return { kind: 'nta-variant', variant: 'FEEActivityV2' };
+        case 'FIMAT':
+            return {
+                kind: 'nta-variant',
+                variant: 'FixedIncomeRedemptionActivityV2',
+            };
+        case 'FOPT':
+            return { kind: 'nta-variant', variant: 'FOPTActivityV2' };
+        case 'FXTRD':
+            return { kind: 'nta-variant', variant: 'FXTRDActivityV2' };
+        case 'INT':
+            if (subtype === 'FI') {
+                return {
+                    kind: 'nta-variant',
+                    variant: 'FixedIncomeInterestActivityV2',
+                };
+            }
+            return { kind: 'nta' };
+        case 'JNLC':
+            return { kind: 'nta-variant', variant: 'JNLCActivityV2' };
+        case 'JNLS':
+            return { kind: 'nta-variant', variant: 'JNLSActivityV2' };
+        case 'MA':
+            return { kind: 'nta-variant', variant: 'MAActivityV2' };
+        case 'MEM':
+            return { kind: 'nta-variant', variant: 'MEMActivityV2' };
+        case 'NC':
+            return { kind: 'nta-variant', variant: 'NCActivityV2' };
+        case 'OCT':
+            return { kind: 'nta-variant', variant: 'OCTActivityV2' };
+        case 'OPASN':
+            return { kind: 'nta-variant', variant: 'OPASNActivityV2' };
+        case 'OPCA':
+            switch (subtype) {
+                case 'DIV.CDIV':
+                case 'DIV.ROC':
+                    return {
+                        kind: 'nta-variant',
+                        variant: 'OpcaCDIVActivityV2',
+                    };
+                case 'DIV.SDIV':
+                    return {
+                        kind: 'nta-variant',
+                        variant: 'OpcaSDIVActivityV2',
+                    };
+                case 'CGD.LTCG':
+                case 'CGD.STCG':
+                    return {
+                        kind: 'nta-variant',
+                        variant: 'OpcaCGDActivityV2',
+                    };
+                case 'MA.CMA':
+                case 'MA.SMA':
+                case 'MA.SCMA':
+                    return {
+                        kind: 'nta-variant',
+                        variant: 'OpcaMAActivityV2',
+                    };
+                case 'NC.CNC':
+                case 'NC.SNC':
+                case 'NC.SCNC':
+                    return {
+                        kind: 'nta-variant',
+                        variant: 'OpcaNCActivityV2',
+                    };
+                case 'SPIN':
+                    return {
+                        kind: 'nta-variant',
+                        variant: 'OpcaSPINActivityV2',
+                    };
+                case 'SPLIT.FSPLIT':
+                    return {
+                        kind: 'nta-variant',
+                        variant: 'OpcaFSPLITActivityV2',
+                    };
+                case 'SPLIT.RSPLIT':
+                    return {
+                        kind: 'nta-variant',
+                        variant: 'OpcaRSPLITActivityV2',
+                    };
+                case 'SPLIT.USPLIT':
+                    return {
+                        kind: 'nta-variant',
+                        variant: 'OpcaUSPLITActivityV2',
+                    };
+                default:
+                    return { kind: 'nta' };
+            }
+        case 'OPCSH':
+            return { kind: 'nta-variant', variant: 'OPCSHActivityV2' };
+        case 'OPEXC':
+            return { kind: 'nta-variant', variant: 'OPEXCActivityV2' };
+        case 'OPEXP':
+            return { kind: 'nta-variant', variant: 'OPEXPActivityV2' };
+        case 'OPTRD':
+            return { kind: 'nta-variant', variant: 'OPTRDActivityV2' };
+        case 'REO':
+            return { kind: 'nta-variant', variant: 'REOActivityV2' };
+        case 'REORG':
+            if (subtype === 'WRM') {
+                return { kind: 'nta-variant', variant: 'WRMActivityV2' };
+            }
+            return { kind: 'nta' };
+        case 'SPIN':
+            return { kind: 'nta-variant', variant: 'SpinoffActivityV2' };
+        case 'SPLIT':
+            switch (subtype) {
+                case 'FSPLIT':
+                    return {
+                        kind: 'nta-variant',
+                        variant: 'ForwardSplitActivityV2',
+                    };
+                case 'RSPLIT':
+                    return {
+                        kind: 'nta-variant',
+                        variant: 'ReverseSplitActivityV2',
+                    };
+                case 'USPLIT':
+                    return {
+                        kind: 'nta-variant',
+                        variant: 'UnitSplitActivityV2',
+                    };
+                default:
+                    return { kind: 'nta' };
+            }
+        case 'VOF':
+            switch (subtype) {
+                case 'VDST':
+                    return {
+                        kind: 'nta-variant',
+                        variant: 'RightsDistributionActivityV2',
+                    };
+                case 'VRGT':
+                    return {
+                        kind: 'nta-variant',
+                        variant: 'RightsSubscriptionElectionActivityV2',
+                    };
+                case 'VTND':
+                    return {
+                        kind: 'nta-variant',
+                        variant: 'TenderOfferActivityV2',
+                    };
+                case 'VEXH':
+                    return {
+                        kind: 'nta-variant',
+                        variant: 'ExchangeOfferActivityV2',
+                    };
+                case 'VWRT':
+                    return {
+                        kind: 'nta-variant',
+                        variant: 'WarrantExerciseElectionActivityV2',
+                    };
+                default:
+                    return { kind: 'nta' };
+            }
+        default:
+            return { kind: 'nta' };
+    }
+}
+
+function activityEventV2DetailsFromJSON(
+    json: any,
+    activityType: unknown,
+    activitySubtype: unknown,
+): any {
+    if (!isPlainObject(json)) {
+        return json;
+    }
+    const resolution = resolveActivityEventV2DetailVariant(
+        activityType,
+        activitySubtype,
+    );
+    switch (resolution.kind) {
+        case 'trd':
+            return ActivityV2DetailTRDFromJSON(json);
+        case 'nta-variant':
+            return ActivityV2DetailNTAFromJSONForVariant(
+                json,
+                resolution.variant,
+            );
+        case 'nta':
+            return ActivityV2DetailNTAFromJSON(json);
+        case 'invalid':
+            throw new TypeError('Invalid ActivityEventV2 payload');
+    }
+}
+
+function isValidActivityEventV2Details(value: Record<string, any>): boolean {
+    const details = value['details'];
+    if (!isPlainObject(details)) {
+        return false;
+    }
+    const resolution = resolveActivityEventV2DetailVariant(
+        value['activityType'],
+        value['activitySubtype'],
+    );
+    switch (resolution.kind) {
+        case 'trd':
+            return instanceOfActivityV2DetailTRD(details);
+        case 'nta-variant':
+            return instanceOfActivityV2DetailNTAForVariant(
+                details,
+                resolution.variant,
+            );
+        case 'nta':
+            return instanceOfActivityV2DetailNTA(details);
+        case 'invalid':
+            return false;
+    }
+}
+
 /**
  * Check if a given object implements the ActivityEventV2 interface.
  */
 export function instanceOfActivityEventV2(value: object): value is ActivityEventV2 {
+    if (!isPlainObject(value)) return false;
+    if (value['activitySubtype'] !== undefined && typeof value['activitySubtype'] !== 'string') return false;
     if (!('activityType' in value) || value['activityType'] === undefined) return false;
+    if (typeof value['activityType'] !== 'string') return false;
+    if (value['asset'] !== undefined && (!isPlainObject(value['asset']) || !instanceOfActivityEventV2Asset(value['asset']))) return false;
     if (!('at' in value) || value['at'] === undefined) return false;
+    if (!(value['at'] instanceof Date) || Number.isNaN(value['at'].getTime())) return false;
     if (!('currency' in value) || value['currency'] === undefined) return false;
+    if (typeof value['currency'] !== 'string') return false;
     if (!('eventId' in value) || value['eventId'] === undefined) return false;
+    if (typeof value['eventId'] !== 'string') return false;
     if (!('executedAt' in value) || value['executedAt'] === undefined) return false;
+    if (!(value['executedAt'] instanceof Date) || Number.isNaN(value['executedAt'].getTime())) return false;
+    if (value['netAmount'] !== undefined && typeof value['netAmount'] !== 'string') return false;
+    if (value['previousId'] !== undefined && typeof value['previousId'] !== 'string') return false;
+    if (value['price'] !== undefined && typeof value['price'] !== 'string') return false;
+    if (value['qty'] !== undefined && typeof value['qty'] !== 'string') return false;
     if (!('refId' in value) || value['refId'] === undefined) return false;
+    if (typeof value['refId'] !== 'string') return false;
     if (!('settleDate' in value) || value['settleDate'] === undefined) return false;
+    if (!(value['settleDate'] instanceof Date) || Number.isNaN(value['settleDate'].getTime())) return false;
     if (!('status' in value) || value['status'] === undefined) return false;
+    if (typeof value['status'] !== 'string') return false;
+    if (value['swapFeeBps'] !== undefined && typeof value['swapFeeBps'] !== 'string') return false;
+    if (value['swapRate'] !== undefined && typeof value['swapRate'] !== 'string') return false;
     if (!('details' in value) || value['details'] === undefined) return false;
+    if (!isValidActivityEventV2Details(value)) return false;
+    if (containsInvalidDate(value)) return false;
     return true;
 }
 
@@ -162,26 +479,33 @@ export function ActivityEventV2FromJSONTyped(json: any, ignoreDiscriminator: boo
     if (json == null) {
         return json;
     }
-    return {
+    if (!isPlainObject(json)) {
+        throw new TypeError('Invalid ActivityEventV2 payload');
+    }
+    const result = {
         
         'activitySubtype': json['activity_subtype'] == null ? undefined : json['activity_subtype'],
         'activityType': json['activity_type'],
-        'asset': json['asset'] == null ? undefined : ActivityEventV2AssetFromJSON(json['asset']),
-        'at': (new Date(json['at'])),
+        'asset': json['asset'] == null ? undefined : (isPlainObject(json['asset']) ? ActivityEventV2AssetFromJSON(json['asset']) : (json['asset'] as any)),
+        'at': (typeof json['at'] === 'string' ? new Date(json['at']) : new Date(NaN)),
         'currency': json['currency'],
         'eventId': json['event_id'],
-        'executedAt': (new Date(json['executed_at'])),
+        'executedAt': (typeof json['executed_at'] === 'string' ? new Date(json['executed_at']) : new Date(NaN)),
         'netAmount': json['net_amount'] == null ? undefined : json['net_amount'],
         'previousId': json['previous_id'] == null ? undefined : json['previous_id'],
         'price': json['price'] == null ? undefined : json['price'],
         'qty': json['qty'] == null ? undefined : json['qty'],
         'refId': json['ref_id'],
-        'settleDate': (new Date(json['settle_date'])),
+        'settleDate': (typeof json['settle_date'] === 'string' ? new Date(json['settle_date']) : new Date(NaN)),
         'status': json['status'],
         'swapFeeBps': json['swap_fee_bps'] == null ? undefined : json['swap_fee_bps'],
         'swapRate': json['swap_rate'] == null ? undefined : json['swap_rate'],
-        'details': ActivityEventV2AllOfDetailsFromJSON(json['details']),
+        'details': activityEventV2DetailsFromJSON(json['details'], json['activity_type'], json['activity_subtype']),
     };
+    if (!ignoreDiscriminator && !instanceOfActivityEventV2(result)) {
+        throw new TypeError('Invalid ActivityEventV2 payload');
+    }
+    return result;
 }
 
 export function ActivityEventV2ToJSON(json: any): ActivityEventV2 {

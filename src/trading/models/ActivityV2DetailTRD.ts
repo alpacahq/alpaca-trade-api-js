@@ -115,18 +115,49 @@ export const ActivityV2DetailTRDSideEnum = {
 export type ActivityV2DetailTRDSideEnum = typeof ActivityV2DetailTRDSideEnum[keyof typeof ActivityV2DetailTRDSideEnum];
 
 
+function isPlainObject(value: unknown): value is Record<string, any> {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function containsInvalidDate(value: unknown): boolean {
+    if (value instanceof Date) {
+        return Number.isNaN(value.getTime());
+    }
+    if (Array.isArray(value)) {
+        return value.some(containsInvalidDate);
+    }
+    if (value !== null && typeof value === 'object') {
+        return Object.values(value).some(containsInvalidDate);
+    }
+    return false;
+}
+
 /**
  * Check if a given object implements the ActivityV2DetailTRD interface.
  */
 export function instanceOfActivityV2DetailTRD(value: object): value is ActivityV2DetailTRD {
+    if (!isPlainObject(value)) return false;
     if (!('assetId' in value) || value['assetId'] === undefined) return false;
+    if (typeof value['assetId'] !== 'string') return false;
+    if (value['clientOrderId'] !== undefined && typeof value['clientOrderId'] !== 'string') return false;
+    if (value['commission'] !== undefined && typeof value['commission'] !== 'string') return false;
     if (!('cumQty' in value) || value['cumQty'] === undefined) return false;
+    if (typeof value['cumQty'] !== 'string') return false;
+    if (value['cusip'] !== undefined && typeof value['cusip'] !== 'string') return false;
     if (!('executionType' in value) || value['executionType'] === undefined) return false;
+    if (!(Object.values(ActivityV2DetailTRDExecutionTypeEnum) as unknown[]).includes(value['executionType'])) return false;
     if (!('leavesQty' in value) || value['leavesQty'] === undefined) return false;
+    if (typeof value['leavesQty'] !== 'string') return false;
     if (!('orderId' in value) || value['orderId'] === undefined) return false;
+    if (typeof value['orderId'] !== 'string') return false;
     if (!('orderStatus' in value) || value['orderStatus'] === undefined) return false;
+    if (typeof value['orderStatus'] !== 'string') return false;
+    if (value['settlementCurrency'] !== undefined && typeof value['settlementCurrency'] !== 'string') return false;
     if (!('side' in value) || value['side'] === undefined) return false;
+    if (!(Object.values(ActivityV2DetailTRDSideEnum) as unknown[]).includes(value['side'])) return false;
     if (!('symbol' in value) || value['symbol'] === undefined) return false;
+    if (typeof value['symbol'] !== 'string') return false;
+    if (containsInvalidDate(value)) return false;
     return true;
 }
 
@@ -138,7 +169,10 @@ export function ActivityV2DetailTRDFromJSONTyped(json: any, ignoreDiscriminator:
     if (json == null) {
         return json;
     }
-    return {
+    if (!isPlainObject(json)) {
+        throw new TypeError('Invalid ActivityV2DetailTRD payload');
+    }
+    const result = {
         
         'assetId': json['asset_id'],
         'clientOrderId': json['client_order_id'] == null ? undefined : json['client_order_id'],
@@ -153,6 +187,10 @@ export function ActivityV2DetailTRDFromJSONTyped(json: any, ignoreDiscriminator:
         'side': json['side'],
         'symbol': json['symbol'],
     };
+    if (!ignoreDiscriminator && !instanceOfActivityV2DetailTRD(result)) {
+        throw new TypeError('Invalid ActivityV2DetailTRD payload');
+    }
+    return result;
 }
 
 export function ActivityV2DetailTRDToJSON(json: any): ActivityV2DetailTRD {

@@ -159,24 +159,66 @@ export interface OpcaUSPLITActivityV2 {
     oldSymbol: string;
 }
 
+function isPlainObject(value: unknown): value is Record<string, any> {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function containsInvalidDate(value: unknown): boolean {
+    if (value instanceof Date) {
+        return Number.isNaN(value.getTime());
+    }
+    if (Array.isArray(value)) {
+        return value.some(containsInvalidDate);
+    }
+    if (value !== null && typeof value === 'object') {
+        return Object.values(value).some(containsInvalidDate);
+    }
+    return false;
+}
+
 /**
  * Check if a given object implements the OpcaUSPLITActivityV2 interface.
  */
 export function instanceOfOpcaUSPLITActivityV2(value: object): value is OpcaUSPLITActivityV2 {
+    if (!isPlainObject(value)) return false;
+    if (value['groupId'] !== undefined && typeof value['groupId'] !== 'string') return false;
     if (!('systemDate' in value) || value['systemDate'] === undefined) return false;
+    if (!(value['systemDate'] instanceof Date) || Number.isNaN(value['systemDate'].getTime())) return false;
+    if (value['caId'] !== undefined && typeof value['caId'] !== 'string') return false;
     if (!('positionDate' in value) || value['positionDate'] === undefined) return false;
+    if (!(value['positionDate'] instanceof Date) || Number.isNaN(value['positionDate'].getTime())) return false;
+    if (value['reorgId'] !== undefined && typeof value['reorgId'] !== 'string') return false;
     if (!('newContractSymbol' in value) || value['newContractSymbol'] === undefined) return false;
+    if (typeof value['newContractSymbol'] !== 'string') return false;
+    if (value['newQty'] !== undefined && typeof value['newQty'] !== 'string') return false;
     if (!('oldContractSymbol' in value) || value['oldContractSymbol'] === undefined) return false;
+    if (typeof value['oldContractSymbol'] !== 'string') return false;
+    if (value['oldQty'] !== undefined && typeof value['oldQty'] !== 'string') return false;
+    if (value['qty'] !== undefined && typeof value['qty'] !== 'string') return false;
     if (!('newCusip' in value) || value['newCusip'] === undefined) return false;
+    if (typeof value['newCusip'] !== 'string') return false;
+    if (value['newIsin'] !== undefined && typeof value['newIsin'] !== 'string') return false;
     if (!('newRate' in value) || value['newRate'] === undefined) return false;
+    if (typeof value['newRate'] !== 'string') return false;
     if (!('oldCusip' in value) || value['oldCusip'] === undefined) return false;
+    if (typeof value['oldCusip'] !== 'string') return false;
+    if (value['oldIsin'] !== undefined && typeof value['oldIsin'] !== 'string') return false;
     if (!('oldRate' in value) || value['oldRate'] === undefined) return false;
+    if (typeof value['oldRate'] !== 'string') return false;
+    if (value['payableDate'] !== undefined && (!(value['payableDate'] instanceof Date) || Number.isNaN(value['payableDate'].getTime()))) return false;
     if (!('alternateCusip' in value) || value['alternateCusip'] === undefined) return false;
+    if (typeof value['alternateCusip'] !== 'string') return false;
     if (!('alternateRate' in value) || value['alternateRate'] === undefined) return false;
+    if (typeof value['alternateRate'] !== 'string') return false;
     if (!('alternateSymbol' in value) || value['alternateSymbol'] === undefined) return false;
+    if (typeof value['alternateSymbol'] !== 'string') return false;
     if (!('effectiveDate' in value) || value['effectiveDate'] === undefined) return false;
+    if (!(value['effectiveDate'] instanceof Date) || Number.isNaN(value['effectiveDate'].getTime())) return false;
     if (!('newSymbol' in value) || value['newSymbol'] === undefined) return false;
+    if (typeof value['newSymbol'] !== 'string') return false;
     if (!('oldSymbol' in value) || value['oldSymbol'] === undefined) return false;
+    if (typeof value['oldSymbol'] !== 'string') return false;
+    if (containsInvalidDate(value)) return false;
     return true;
 }
 
@@ -188,12 +230,15 @@ export function OpcaUSPLITActivityV2FromJSONTyped(json: any, ignoreDiscriminator
     if (json == null) {
         return json;
     }
-    return {
+    if (!isPlainObject(json)) {
+        throw new TypeError('Invalid OpcaUSPLITActivityV2 payload');
+    }
+    const result = {
         
         'groupId': json['group_id'] == null ? undefined : json['group_id'],
-        'systemDate': (new Date(json['system_date'])),
+        'systemDate': (typeof json['system_date'] === 'string' ? new Date(json['system_date']) : new Date(NaN)),
         'caId': json['ca_id'] == null ? undefined : json['ca_id'],
-        'positionDate': (new Date(json['position_date'])),
+        'positionDate': (typeof json['position_date'] === 'string' ? new Date(json['position_date']) : new Date(NaN)),
         'reorgId': json['reorg_id'] == null ? undefined : json['reorg_id'],
         'newContractSymbol': json['new_contract_symbol'],
         'newQty': json['new_qty'] == null ? undefined : json['new_qty'],
@@ -206,14 +251,18 @@ export function OpcaUSPLITActivityV2FromJSONTyped(json: any, ignoreDiscriminator
         'oldCusip': json['old_cusip'],
         'oldIsin': json['old_isin'] == null ? undefined : json['old_isin'],
         'oldRate': json['old_rate'],
-        'payableDate': json['payable_date'] == null ? undefined : (new Date(json['payable_date'])),
+        'payableDate': json['payable_date'] == null ? undefined : (typeof json['payable_date'] === 'string' ? new Date(json['payable_date']) : new Date(NaN)),
         'alternateCusip': json['alternate_cusip'],
         'alternateRate': json['alternate_rate'],
         'alternateSymbol': json['alternate_symbol'],
-        'effectiveDate': (new Date(json['effective_date'])),
+        'effectiveDate': (typeof json['effective_date'] === 'string' ? new Date(json['effective_date']) : new Date(NaN)),
         'newSymbol': json['new_symbol'],
         'oldSymbol': json['old_symbol'],
     };
+    if (!ignoreDiscriminator && !instanceOfOpcaUSPLITActivityV2(result)) {
+        throw new TypeError('Invalid OpcaUSPLITActivityV2 payload');
+    }
+    return result;
 }
 
 export function OpcaUSPLITActivityV2ToJSON(json: any): OpcaUSPLITActivityV2 {

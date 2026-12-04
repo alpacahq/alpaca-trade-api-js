@@ -45,11 +45,34 @@ export interface FXTRDActivityV2 {
     swapRate?: string;
 }
 
+function isPlainObject(value: unknown): value is Record<string, any> {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function containsInvalidDate(value: unknown): boolean {
+    if (value instanceof Date) {
+        return Number.isNaN(value.getTime());
+    }
+    if (Array.isArray(value)) {
+        return value.some(containsInvalidDate);
+    }
+    if (value !== null && typeof value === 'object') {
+        return Object.values(value).some(containsInvalidDate);
+    }
+    return false;
+}
+
 /**
  * Check if a given object implements the FXTRDActivityV2 interface.
  */
 export function instanceOfFXTRDActivityV2(value: object): value is FXTRDActivityV2 {
+    if (!isPlainObject(value)) return false;
+    if (value['groupId'] !== undefined && typeof value['groupId'] !== 'string') return false;
     if (!('systemDate' in value) || value['systemDate'] === undefined) return false;
+    if (!(value['systemDate'] instanceof Date) || Number.isNaN(value['systemDate'].getTime())) return false;
+    if (value['orderId'] !== undefined && typeof value['orderId'] !== 'string') return false;
+    if (value['swapRate'] !== undefined && typeof value['swapRate'] !== 'string') return false;
+    if (containsInvalidDate(value)) return false;
     return true;
 }
 
@@ -61,13 +84,20 @@ export function FXTRDActivityV2FromJSONTyped(json: any, ignoreDiscriminator: boo
     if (json == null) {
         return json;
     }
-    return {
+    if (!isPlainObject(json)) {
+        throw new TypeError('Invalid FXTRDActivityV2 payload');
+    }
+    const result = {
         
         'groupId': json['group_id'] == null ? undefined : json['group_id'],
-        'systemDate': (new Date(json['system_date'])),
+        'systemDate': (typeof json['system_date'] === 'string' ? new Date(json['system_date']) : new Date(NaN)),
         'orderId': json['order_id'] == null ? undefined : json['order_id'],
         'swapRate': json['swap_rate'] == null ? undefined : json['swap_rate'],
     };
+    if (!ignoreDiscriminator && !instanceOfFXTRDActivityV2(result)) {
+        throw new TypeError('Invalid FXTRDActivityV2 payload');
+    }
+    return result;
 }
 
 export function FXTRDActivityV2ToJSON(json: any): FXTRDActivityV2 {

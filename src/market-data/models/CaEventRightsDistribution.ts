@@ -118,19 +118,52 @@ export interface CaEventRightsDistribution {
     sourceSymbol: string;
 }
 
+function isPlainObject(value: unknown): value is Record<string, any> {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function containsInvalidDate(value: unknown): boolean {
+    if (value instanceof Date) {
+        return Number.isNaN(value.getTime());
+    }
+    if (Array.isArray(value)) {
+        return value.some(containsInvalidDate);
+    }
+    if (value !== null && typeof value === 'object') {
+        return Object.values(value).some(containsInvalidDate);
+    }
+    return false;
+}
+
 /**
  * Check if a given object implements the CaEventRightsDistribution interface.
  */
 export function instanceOfCaEventRightsDistribution(value: object): value is CaEventRightsDistribution {
+    if (!isPlainObject(value)) return false;
     if (!('id' in value) || value['id'] === undefined) return false;
+    if (typeof value['id'] !== 'string') return false;
     if (!('processDate' in value) || value['processDate'] === undefined) return false;
+    if (!(value['processDate'] instanceof Date) || Number.isNaN(value['processDate'].getTime())) return false;
+    if (value['currency'] !== undefined && typeof value['currency'] !== 'string') return false;
     if (!('exDate' in value) || value['exDate'] === undefined) return false;
+    if (!(value['exDate'] instanceof Date) || Number.isNaN(value['exDate'].getTime())) return false;
+    if (value['expirationDate'] !== undefined && (!(value['expirationDate'] instanceof Date) || Number.isNaN(value['expirationDate'].getTime()))) return false;
     if (!('newCusip' in value) || value['newCusip'] === undefined) return false;
+    if (typeof value['newCusip'] !== 'string') return false;
+    if (value['newIsin'] !== undefined && typeof value['newIsin'] !== 'string') return false;
     if (!('newSymbol' in value) || value['newSymbol'] === undefined) return false;
+    if (typeof value['newSymbol'] !== 'string') return false;
     if (!('payableDate' in value) || value['payableDate'] === undefined) return false;
+    if (!(value['payableDate'] instanceof Date) || Number.isNaN(value['payableDate'].getTime())) return false;
     if (!('rate' in value) || value['rate'] === undefined) return false;
+    if (typeof value['rate'] !== 'string') return false;
+    if (value['recordDate'] !== undefined && (!(value['recordDate'] instanceof Date) || Number.isNaN(value['recordDate'].getTime()))) return false;
     if (!('sourceCusip' in value) || value['sourceCusip'] === undefined) return false;
+    if (typeof value['sourceCusip'] !== 'string') return false;
+    if (value['sourceIsin'] !== undefined && typeof value['sourceIsin'] !== 'string') return false;
     if (!('sourceSymbol' in value) || value['sourceSymbol'] === undefined) return false;
+    if (typeof value['sourceSymbol'] !== 'string') return false;
+    if (containsInvalidDate(value)) return false;
     return true;
 }
 
@@ -142,23 +175,30 @@ export function CaEventRightsDistributionFromJSONTyped(json: any, ignoreDiscrimi
     if (json == null) {
         return json;
     }
-    return {
+    if (!isPlainObject(json)) {
+        throw new TypeError('Invalid CaEventRightsDistribution payload');
+    }
+    const result = {
         
         'id': json['id'],
-        'processDate': (new Date(json['process_date'])),
+        'processDate': (typeof json['process_date'] === 'string' ? new Date(json['process_date']) : new Date(NaN)),
         'currency': json['currency'] == null ? undefined : json['currency'],
-        'exDate': (new Date(json['ex_date'])),
-        'expirationDate': json['expiration_date'] == null ? undefined : (new Date(json['expiration_date'])),
+        'exDate': (typeof json['ex_date'] === 'string' ? new Date(json['ex_date']) : new Date(NaN)),
+        'expirationDate': json['expiration_date'] == null ? undefined : (typeof json['expiration_date'] === 'string' ? new Date(json['expiration_date']) : new Date(NaN)),
         'newCusip': json['new_cusip'],
         'newIsin': json['new_isin'] == null ? undefined : json['new_isin'],
         'newSymbol': json['new_symbol'],
-        'payableDate': (new Date(json['payable_date'])),
+        'payableDate': (typeof json['payable_date'] === 'string' ? new Date(json['payable_date']) : new Date(NaN)),
         'rate': json['rate'],
-        'recordDate': json['record_date'] == null ? undefined : (new Date(json['record_date'])),
+        'recordDate': json['record_date'] == null ? undefined : (typeof json['record_date'] === 'string' ? new Date(json['record_date']) : new Date(NaN)),
         'sourceCusip': json['source_cusip'],
         'sourceIsin': json['source_isin'] == null ? undefined : json['source_isin'],
         'sourceSymbol': json['source_symbol'],
     };
+    if (!ignoreDiscriminator && !instanceOfCaEventRightsDistribution(result)) {
+        throw new TypeError('Invalid CaEventRightsDistribution payload');
+    }
+    return result;
 }
 
 export function CaEventRightsDistributionToJSON(json: any): CaEventRightsDistribution {
