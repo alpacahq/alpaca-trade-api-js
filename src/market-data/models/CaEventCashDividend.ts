@@ -152,36 +152,40 @@ function containsInvalidDate(value: unknown): boolean {
     return false;
 }
 
+function findInvalidCaEventCashDividendField(value: unknown): string | null {
+    if (!isPlainObject(value)) return 'payload';
+    if (!('id' in value) || value['id'] === undefined) return 'id';
+    if (typeof value['id'] !== 'string') return 'id';
+    if (!('processDate' in value) || value['processDate'] === undefined) return 'process_date';
+    if (!(value['processDate'] instanceof Date) || Number.isNaN(value['processDate'].getTime())) return 'process_date';
+    if (value['currency'] !== undefined && typeof value['currency'] !== 'string') return 'currency';
+    if (!('cusip' in value) || value['cusip'] === undefined) return 'cusip';
+    if (typeof value['cusip'] !== 'string') return 'cusip';
+    if (value['dueBillOffDate'] !== undefined && (!(value['dueBillOffDate'] instanceof Date) || Number.isNaN(value['dueBillOffDate'].getTime()))) return 'due_bill_off_date';
+    if (value['dueBillOnDate'] !== undefined && (!(value['dueBillOnDate'] instanceof Date) || Number.isNaN(value['dueBillOnDate'].getTime()))) return 'due_bill_on_date';
+    if (!('exDate' in value) || value['exDate'] === undefined) return 'ex_date';
+    if (!(value['exDate'] instanceof Date) || Number.isNaN(value['exDate'].getTime())) return 'ex_date';
+    if (!('foreign' in value) || value['foreign'] === undefined) return 'foreign';
+    if (typeof value['foreign'] !== 'boolean') return 'foreign';
+    if (value['isin'] !== undefined && typeof value['isin'] !== 'string') return 'isin';
+    if (value['payableDate'] !== undefined && (!(value['payableDate'] instanceof Date) || Number.isNaN(value['payableDate'].getTime()))) return 'payable_date';
+    if (!('rate' in value) || value['rate'] === undefined) return 'rate';
+    if (typeof value['rate'] !== 'string') return 'rate';
+    if (value['recordDate'] !== undefined && (!(value['recordDate'] instanceof Date) || Number.isNaN(value['recordDate'].getTime()))) return 'record_date';
+    if (!('special' in value) || value['special'] === undefined) return 'special';
+    if (typeof value['special'] !== 'boolean') return 'special';
+    if (value['subType'] !== undefined && !(Object.values(CaEventCashDividendSubTypeEnum) as unknown[]).includes(value['subType'])) return 'sub_type';
+    if (!('symbol' in value) || value['symbol'] === undefined) return 'symbol';
+    if (typeof value['symbol'] !== 'string') return 'symbol';
+    if (containsInvalidDate(value)) return 'payload';
+    return null;
+}
+
 /**
  * Check if a given object implements the CaEventCashDividend interface.
  */
 export function instanceOfCaEventCashDividend(value: object): value is CaEventCashDividend {
-    if (!isPlainObject(value)) return false;
-    if (!('id' in value) || value['id'] === undefined) return false;
-    if (typeof value['id'] !== 'string') return false;
-    if (!('processDate' in value) || value['processDate'] === undefined) return false;
-    if (!(value['processDate'] instanceof Date) || Number.isNaN(value['processDate'].getTime())) return false;
-    if (value['currency'] !== undefined && typeof value['currency'] !== 'string') return false;
-    if (!('cusip' in value) || value['cusip'] === undefined) return false;
-    if (typeof value['cusip'] !== 'string') return false;
-    if (value['dueBillOffDate'] !== undefined && (!(value['dueBillOffDate'] instanceof Date) || Number.isNaN(value['dueBillOffDate'].getTime()))) return false;
-    if (value['dueBillOnDate'] !== undefined && (!(value['dueBillOnDate'] instanceof Date) || Number.isNaN(value['dueBillOnDate'].getTime()))) return false;
-    if (!('exDate' in value) || value['exDate'] === undefined) return false;
-    if (!(value['exDate'] instanceof Date) || Number.isNaN(value['exDate'].getTime())) return false;
-    if (!('foreign' in value) || value['foreign'] === undefined) return false;
-    if (typeof value['foreign'] !== 'boolean') return false;
-    if (value['isin'] !== undefined && typeof value['isin'] !== 'string') return false;
-    if (value['payableDate'] !== undefined && (!(value['payableDate'] instanceof Date) || Number.isNaN(value['payableDate'].getTime()))) return false;
-    if (!('rate' in value) || value['rate'] === undefined) return false;
-    if (typeof value['rate'] !== 'string') return false;
-    if (value['recordDate'] !== undefined && (!(value['recordDate'] instanceof Date) || Number.isNaN(value['recordDate'].getTime()))) return false;
-    if (!('special' in value) || value['special'] === undefined) return false;
-    if (typeof value['special'] !== 'boolean') return false;
-    if (value['subType'] !== undefined && !(Object.values(CaEventCashDividendSubTypeEnum) as unknown[]).includes(value['subType'])) return false;
-    if (!('symbol' in value) || value['symbol'] === undefined) return false;
-    if (typeof value['symbol'] !== 'string') return false;
-    if (containsInvalidDate(value)) return false;
-    return true;
+    return findInvalidCaEventCashDividendField(value) === null;
 }
 
 export function CaEventCashDividendFromJSON(json: any): CaEventCashDividend {
@@ -213,8 +217,15 @@ export function CaEventCashDividendFromJSONTyped(json: any, ignoreDiscriminator:
         'subType': json['sub_type'] == null ? undefined : json['sub_type'],
         'symbol': json['symbol'],
     };
-    if (!ignoreDiscriminator && !instanceOfCaEventCashDividend(result)) {
-        throw new TypeError('Invalid CaEventCashDividend payload');
+    if (!ignoreDiscriminator) {
+        const invalidField = findInvalidCaEventCashDividendField(result);
+        if (invalidField !== null) {
+            throw new TypeError(
+                invalidField === 'payload'
+                    ? 'Invalid CaEventCashDividend payload'
+                    : `Invalid CaEventCashDividend payload: invalid field "${invalidField}"`,
+            );
+        }
     }
     return result;
 }

@@ -134,38 +134,42 @@ function containsInvalidDate(value: unknown): boolean {
     return false;
 }
 
+function findInvalidRightsDistributionActivityV2Field(value: unknown): string | null {
+    if (!isPlainObject(value)) return 'payload';
+    if (value['groupId'] !== undefined && typeof value['groupId'] !== 'string') return 'group_id';
+    if (!('systemDate' in value) || value['systemDate'] === undefined) return 'system_date';
+    if (!(value['systemDate'] instanceof Date) || Number.isNaN(value['systemDate'].getTime())) return 'system_date';
+    if (value['caId'] !== undefined && typeof value['caId'] !== 'string') return 'ca_id';
+    if (!('positionDate' in value) || value['positionDate'] === undefined) return 'position_date';
+    if (!(value['positionDate'] instanceof Date) || Number.isNaN(value['positionDate'].getTime())) return 'position_date';
+    if (value['reorgId'] !== undefined && typeof value['reorgId'] !== 'string') return 'reorg_id';
+    if (value['exDate'] !== undefined && (!(value['exDate'] instanceof Date) || Number.isNaN(value['exDate'].getTime()))) return 'ex_date';
+    if (value['expirationDate'] !== undefined && (!(value['expirationDate'] instanceof Date) || Number.isNaN(value['expirationDate'].getTime()))) return 'expiration_date';
+    if (!('newCusip' in value) || value['newCusip'] === undefined) return 'new_cusip';
+    if (typeof value['newCusip'] !== 'string') return 'new_cusip';
+    if (!('newQty' in value) || value['newQty'] === undefined) return 'new_qty';
+    if (typeof value['newQty'] !== 'string') return 'new_qty';
+    if (!('newSymbol' in value) || value['newSymbol'] === undefined) return 'new_symbol';
+    if (typeof value['newSymbol'] !== 'string') return 'new_symbol';
+    if (value['payableDate'] !== undefined && (!(value['payableDate'] instanceof Date) || Number.isNaN(value['payableDate'].getTime()))) return 'payable_date';
+    if (!('rate' in value) || value['rate'] === undefined) return 'rate';
+    if (typeof value['rate'] !== 'string') return 'rate';
+    if (value['recordDate'] !== undefined && (!(value['recordDate'] instanceof Date) || Number.isNaN(value['recordDate'].getTime()))) return 'record_date';
+    if (!('sourceCusip' in value) || value['sourceCusip'] === undefined) return 'source_cusip';
+    if (typeof value['sourceCusip'] !== 'string') return 'source_cusip';
+    if (!('sourceQty' in value) || value['sourceQty'] === undefined) return 'source_qty';
+    if (typeof value['sourceQty'] !== 'string') return 'source_qty';
+    if (!('sourceSymbol' in value) || value['sourceSymbol'] === undefined) return 'source_symbol';
+    if (typeof value['sourceSymbol'] !== 'string') return 'source_symbol';
+    if (containsInvalidDate(value)) return 'payload';
+    return null;
+}
+
 /**
  * Check if a given object implements the RightsDistributionActivityV2 interface.
  */
 export function instanceOfRightsDistributionActivityV2(value: object): value is RightsDistributionActivityV2 {
-    if (!isPlainObject(value)) return false;
-    if (value['groupId'] !== undefined && typeof value['groupId'] !== 'string') return false;
-    if (!('systemDate' in value) || value['systemDate'] === undefined) return false;
-    if (!(value['systemDate'] instanceof Date) || Number.isNaN(value['systemDate'].getTime())) return false;
-    if (value['caId'] !== undefined && typeof value['caId'] !== 'string') return false;
-    if (!('positionDate' in value) || value['positionDate'] === undefined) return false;
-    if (!(value['positionDate'] instanceof Date) || Number.isNaN(value['positionDate'].getTime())) return false;
-    if (value['reorgId'] !== undefined && typeof value['reorgId'] !== 'string') return false;
-    if (value['exDate'] !== undefined && (!(value['exDate'] instanceof Date) || Number.isNaN(value['exDate'].getTime()))) return false;
-    if (value['expirationDate'] !== undefined && (!(value['expirationDate'] instanceof Date) || Number.isNaN(value['expirationDate'].getTime()))) return false;
-    if (!('newCusip' in value) || value['newCusip'] === undefined) return false;
-    if (typeof value['newCusip'] !== 'string') return false;
-    if (!('newQty' in value) || value['newQty'] === undefined) return false;
-    if (typeof value['newQty'] !== 'string') return false;
-    if (!('newSymbol' in value) || value['newSymbol'] === undefined) return false;
-    if (typeof value['newSymbol'] !== 'string') return false;
-    if (value['payableDate'] !== undefined && (!(value['payableDate'] instanceof Date) || Number.isNaN(value['payableDate'].getTime()))) return false;
-    if (!('rate' in value) || value['rate'] === undefined) return false;
-    if (typeof value['rate'] !== 'string') return false;
-    if (value['recordDate'] !== undefined && (!(value['recordDate'] instanceof Date) || Number.isNaN(value['recordDate'].getTime()))) return false;
-    if (!('sourceCusip' in value) || value['sourceCusip'] === undefined) return false;
-    if (typeof value['sourceCusip'] !== 'string') return false;
-    if (!('sourceQty' in value) || value['sourceQty'] === undefined) return false;
-    if (typeof value['sourceQty'] !== 'string') return false;
-    if (!('sourceSymbol' in value) || value['sourceSymbol'] === undefined) return false;
-    if (typeof value['sourceSymbol'] !== 'string') return false;
-    if (containsInvalidDate(value)) return false;
-    return true;
+    return findInvalidRightsDistributionActivityV2Field(value) === null;
 }
 
 export function RightsDistributionActivityV2FromJSON(json: any): RightsDistributionActivityV2 {
@@ -198,8 +202,15 @@ export function RightsDistributionActivityV2FromJSONTyped(json: any, ignoreDiscr
         'sourceQty': json['source_qty'],
         'sourceSymbol': json['source_symbol'],
     };
-    if (!ignoreDiscriminator && !instanceOfRightsDistributionActivityV2(result)) {
-        throw new TypeError('Invalid RightsDistributionActivityV2 payload');
+    if (!ignoreDiscriminator) {
+        const invalidField = findInvalidRightsDistributionActivityV2Field(result);
+        if (invalidField !== null) {
+            throw new TypeError(
+                invalidField === 'payload'
+                    ? 'Invalid RightsDistributionActivityV2 payload'
+                    : `Invalid RightsDistributionActivityV2 payload: invalid field "${invalidField}"`,
+            );
+        }
     }
     return result;
 }

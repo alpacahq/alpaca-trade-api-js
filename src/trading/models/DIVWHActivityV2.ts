@@ -74,23 +74,27 @@ function containsInvalidDate(value: unknown): boolean {
     return false;
 }
 
+function findInvalidDIVWHActivityV2Field(value: unknown): string | null {
+    if (!isPlainObject(value)) return 'payload';
+    if (value['groupId'] !== undefined && typeof value['groupId'] !== 'string') return 'group_id';
+    if (!('systemDate' in value) || value['systemDate'] === undefined) return 'system_date';
+    if (!(value['systemDate'] instanceof Date) || Number.isNaN(value['systemDate'].getTime())) return 'system_date';
+    if (!('cusip' in value) || value['cusip'] === undefined) return 'cusip';
+    if (typeof value['cusip'] !== 'string') return 'cusip';
+    if (value['isin'] !== undefined && typeof value['isin'] !== 'string') return 'isin';
+    if (!('parentId' in value) || value['parentId'] === undefined) return 'parent_id';
+    if (typeof value['parentId'] !== 'string') return 'parent_id';
+    if (!('symbol' in value) || value['symbol'] === undefined) return 'symbol';
+    if (typeof value['symbol'] !== 'string') return 'symbol';
+    if (containsInvalidDate(value)) return 'payload';
+    return null;
+}
+
 /**
  * Check if a given object implements the DIVWHActivityV2 interface.
  */
 export function instanceOfDIVWHActivityV2(value: object): value is DIVWHActivityV2 {
-    if (!isPlainObject(value)) return false;
-    if (value['groupId'] !== undefined && typeof value['groupId'] !== 'string') return false;
-    if (!('systemDate' in value) || value['systemDate'] === undefined) return false;
-    if (!(value['systemDate'] instanceof Date) || Number.isNaN(value['systemDate'].getTime())) return false;
-    if (!('cusip' in value) || value['cusip'] === undefined) return false;
-    if (typeof value['cusip'] !== 'string') return false;
-    if (value['isin'] !== undefined && typeof value['isin'] !== 'string') return false;
-    if (!('parentId' in value) || value['parentId'] === undefined) return false;
-    if (typeof value['parentId'] !== 'string') return false;
-    if (!('symbol' in value) || value['symbol'] === undefined) return false;
-    if (typeof value['symbol'] !== 'string') return false;
-    if (containsInvalidDate(value)) return false;
-    return true;
+    return findInvalidDIVWHActivityV2Field(value) === null;
 }
 
 export function DIVWHActivityV2FromJSON(json: any): DIVWHActivityV2 {
@@ -113,8 +117,15 @@ export function DIVWHActivityV2FromJSONTyped(json: any, ignoreDiscriminator: boo
         'parentId': json['parent_id'],
         'symbol': json['symbol'],
     };
-    if (!ignoreDiscriminator && !instanceOfDIVWHActivityV2(result)) {
-        throw new TypeError('Invalid DIVWHActivityV2 payload');
+    if (!ignoreDiscriminator) {
+        const invalidField = findInvalidDIVWHActivityV2Field(result);
+        if (invalidField !== null) {
+            throw new TypeError(
+                invalidField === 'payload'
+                    ? 'Invalid DIVWHActivityV2 payload'
+                    : `Invalid DIVWHActivityV2 payload: invalid field "${invalidField}"`,
+            );
+        }
     }
     return result;
 }

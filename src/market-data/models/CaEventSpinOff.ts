@@ -141,37 +141,41 @@ function containsInvalidDate(value: unknown): boolean {
     return false;
 }
 
+function findInvalidCaEventSpinOffField(value: unknown): string | null {
+    if (!isPlainObject(value)) return 'payload';
+    if (!('id' in value) || value['id'] === undefined) return 'id';
+    if (typeof value['id'] !== 'string') return 'id';
+    if (!('processDate' in value) || value['processDate'] === undefined) return 'process_date';
+    if (!(value['processDate'] instanceof Date) || Number.isNaN(value['processDate'].getTime())) return 'process_date';
+    if (value['currency'] !== undefined && typeof value['currency'] !== 'string') return 'currency';
+    if (value['dueBillRedemptionDate'] !== undefined && (!(value['dueBillRedemptionDate'] instanceof Date) || Number.isNaN(value['dueBillRedemptionDate'].getTime()))) return 'due_bill_redemption_date';
+    if (!('exDate' in value) || value['exDate'] === undefined) return 'ex_date';
+    if (!(value['exDate'] instanceof Date) || Number.isNaN(value['exDate'].getTime())) return 'ex_date';
+    if (!('newCusip' in value) || value['newCusip'] === undefined) return 'new_cusip';
+    if (typeof value['newCusip'] !== 'string') return 'new_cusip';
+    if (value['newIsin'] !== undefined && typeof value['newIsin'] !== 'string') return 'new_isin';
+    if (!('newRate' in value) || value['newRate'] === undefined) return 'new_rate';
+    if (typeof value['newRate'] !== 'string') return 'new_rate';
+    if (!('newSymbol' in value) || value['newSymbol'] === undefined) return 'new_symbol';
+    if (typeof value['newSymbol'] !== 'string') return 'new_symbol';
+    if (value['payableDate'] !== undefined && (!(value['payableDate'] instanceof Date) || Number.isNaN(value['payableDate'].getTime()))) return 'payable_date';
+    if (value['recordDate'] !== undefined && (!(value['recordDate'] instanceof Date) || Number.isNaN(value['recordDate'].getTime()))) return 'record_date';
+    if (!('sourceCusip' in value) || value['sourceCusip'] === undefined) return 'source_cusip';
+    if (typeof value['sourceCusip'] !== 'string') return 'source_cusip';
+    if (value['sourceIsin'] !== undefined && typeof value['sourceIsin'] !== 'string') return 'source_isin';
+    if (!('sourceRate' in value) || value['sourceRate'] === undefined) return 'source_rate';
+    if (typeof value['sourceRate'] !== 'string') return 'source_rate';
+    if (!('sourceSymbol' in value) || value['sourceSymbol'] === undefined) return 'source_symbol';
+    if (typeof value['sourceSymbol'] !== 'string') return 'source_symbol';
+    if (containsInvalidDate(value)) return 'payload';
+    return null;
+}
+
 /**
  * Check if a given object implements the CaEventSpinOff interface.
  */
 export function instanceOfCaEventSpinOff(value: object): value is CaEventSpinOff {
-    if (!isPlainObject(value)) return false;
-    if (!('id' in value) || value['id'] === undefined) return false;
-    if (typeof value['id'] !== 'string') return false;
-    if (!('processDate' in value) || value['processDate'] === undefined) return false;
-    if (!(value['processDate'] instanceof Date) || Number.isNaN(value['processDate'].getTime())) return false;
-    if (value['currency'] !== undefined && typeof value['currency'] !== 'string') return false;
-    if (value['dueBillRedemptionDate'] !== undefined && (!(value['dueBillRedemptionDate'] instanceof Date) || Number.isNaN(value['dueBillRedemptionDate'].getTime()))) return false;
-    if (!('exDate' in value) || value['exDate'] === undefined) return false;
-    if (!(value['exDate'] instanceof Date) || Number.isNaN(value['exDate'].getTime())) return false;
-    if (!('newCusip' in value) || value['newCusip'] === undefined) return false;
-    if (typeof value['newCusip'] !== 'string') return false;
-    if (value['newIsin'] !== undefined && typeof value['newIsin'] !== 'string') return false;
-    if (!('newRate' in value) || value['newRate'] === undefined) return false;
-    if (typeof value['newRate'] !== 'string') return false;
-    if (!('newSymbol' in value) || value['newSymbol'] === undefined) return false;
-    if (typeof value['newSymbol'] !== 'string') return false;
-    if (value['payableDate'] !== undefined && (!(value['payableDate'] instanceof Date) || Number.isNaN(value['payableDate'].getTime()))) return false;
-    if (value['recordDate'] !== undefined && (!(value['recordDate'] instanceof Date) || Number.isNaN(value['recordDate'].getTime()))) return false;
-    if (!('sourceCusip' in value) || value['sourceCusip'] === undefined) return false;
-    if (typeof value['sourceCusip'] !== 'string') return false;
-    if (value['sourceIsin'] !== undefined && typeof value['sourceIsin'] !== 'string') return false;
-    if (!('sourceRate' in value) || value['sourceRate'] === undefined) return false;
-    if (typeof value['sourceRate'] !== 'string') return false;
-    if (!('sourceSymbol' in value) || value['sourceSymbol'] === undefined) return false;
-    if (typeof value['sourceSymbol'] !== 'string') return false;
-    if (containsInvalidDate(value)) return false;
-    return true;
+    return findInvalidCaEventSpinOffField(value) === null;
 }
 
 export function CaEventSpinOffFromJSON(json: any): CaEventSpinOff {
@@ -203,8 +207,15 @@ export function CaEventSpinOffFromJSONTyped(json: any, ignoreDiscriminator: bool
         'sourceRate': json['source_rate'],
         'sourceSymbol': json['source_symbol'],
     };
-    if (!ignoreDiscriminator && !instanceOfCaEventSpinOff(result)) {
-        throw new TypeError('Invalid CaEventSpinOff payload');
+    if (!ignoreDiscriminator) {
+        const invalidField = findInvalidCaEventSpinOffField(result);
+        if (invalidField !== null) {
+            throw new TypeError(
+                invalidField === 'payload'
+                    ? 'Invalid CaEventSpinOff payload'
+                    : `Invalid CaEventSpinOff payload: invalid field "${invalidField}"`,
+            );
+        }
     }
     return result;
 }

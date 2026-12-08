@@ -98,30 +98,34 @@ function containsInvalidDate(value: unknown): boolean {
     return false;
 }
 
+function findInvalidNCActivityV2Field(value: unknown): string | null {
+    if (!isPlainObject(value)) return 'payload';
+    if (value['groupId'] !== undefined && typeof value['groupId'] !== 'string') return 'group_id';
+    if (!('systemDate' in value) || value['systemDate'] === undefined) return 'system_date';
+    if (!(value['systemDate'] instanceof Date) || Number.isNaN(value['systemDate'].getTime())) return 'system_date';
+    if (value['caId'] !== undefined && typeof value['caId'] !== 'string') return 'ca_id';
+    if (!('positionDate' in value) || value['positionDate'] === undefined) return 'position_date';
+    if (!(value['positionDate'] instanceof Date) || Number.isNaN(value['positionDate'].getTime())) return 'position_date';
+    if (value['reorgId'] !== undefined && typeof value['reorgId'] !== 'string') return 'reorg_id';
+    if (!('newCusip' in value) || value['newCusip'] === undefined) return 'new_cusip';
+    if (typeof value['newCusip'] !== 'string') return 'new_cusip';
+    if (!('newSymbol' in value) || value['newSymbol'] === undefined) return 'new_symbol';
+    if (typeof value['newSymbol'] !== 'string') return 'new_symbol';
+    if (!('oldCusip' in value) || value['oldCusip'] === undefined) return 'old_cusip';
+    if (typeof value['oldCusip'] !== 'string') return 'old_cusip';
+    if (!('oldSymbol' in value) || value['oldSymbol'] === undefined) return 'old_symbol';
+    if (typeof value['oldSymbol'] !== 'string') return 'old_symbol';
+    if (!('positionQty' in value) || value['positionQty'] === undefined) return 'position_qty';
+    if (typeof value['positionQty'] !== 'string') return 'position_qty';
+    if (containsInvalidDate(value)) return 'payload';
+    return null;
+}
+
 /**
  * Check if a given object implements the NCActivityV2 interface.
  */
 export function instanceOfNCActivityV2(value: object): value is NCActivityV2 {
-    if (!isPlainObject(value)) return false;
-    if (value['groupId'] !== undefined && typeof value['groupId'] !== 'string') return false;
-    if (!('systemDate' in value) || value['systemDate'] === undefined) return false;
-    if (!(value['systemDate'] instanceof Date) || Number.isNaN(value['systemDate'].getTime())) return false;
-    if (value['caId'] !== undefined && typeof value['caId'] !== 'string') return false;
-    if (!('positionDate' in value) || value['positionDate'] === undefined) return false;
-    if (!(value['positionDate'] instanceof Date) || Number.isNaN(value['positionDate'].getTime())) return false;
-    if (value['reorgId'] !== undefined && typeof value['reorgId'] !== 'string') return false;
-    if (!('newCusip' in value) || value['newCusip'] === undefined) return false;
-    if (typeof value['newCusip'] !== 'string') return false;
-    if (!('newSymbol' in value) || value['newSymbol'] === undefined) return false;
-    if (typeof value['newSymbol'] !== 'string') return false;
-    if (!('oldCusip' in value) || value['oldCusip'] === undefined) return false;
-    if (typeof value['oldCusip'] !== 'string') return false;
-    if (!('oldSymbol' in value) || value['oldSymbol'] === undefined) return false;
-    if (typeof value['oldSymbol'] !== 'string') return false;
-    if (!('positionQty' in value) || value['positionQty'] === undefined) return false;
-    if (typeof value['positionQty'] !== 'string') return false;
-    if (containsInvalidDate(value)) return false;
-    return true;
+    return findInvalidNCActivityV2Field(value) === null;
 }
 
 export function NCActivityV2FromJSON(json: any): NCActivityV2 {
@@ -148,8 +152,15 @@ export function NCActivityV2FromJSONTyped(json: any, ignoreDiscriminator: boolea
         'oldSymbol': json['old_symbol'],
         'positionQty': json['position_qty'],
     };
-    if (!ignoreDiscriminator && !instanceOfNCActivityV2(result)) {
-        throw new TypeError('Invalid NCActivityV2 payload');
+    if (!ignoreDiscriminator) {
+        const invalidField = findInvalidNCActivityV2Field(result);
+        if (invalidField !== null) {
+            throw new TypeError(
+                invalidField === 'payload'
+                    ? 'Invalid NCActivityV2 payload'
+                    : `Invalid NCActivityV2 payload: invalid field "${invalidField}"`,
+            );
+        }
     }
     return result;
 }

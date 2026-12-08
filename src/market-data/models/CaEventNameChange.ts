@@ -103,28 +103,32 @@ function containsInvalidDate(value: unknown): boolean {
     return false;
 }
 
+function findInvalidCaEventNameChangeField(value: unknown): string | null {
+    if (!isPlainObject(value)) return 'payload';
+    if (!('id' in value) || value['id'] === undefined) return 'id';
+    if (typeof value['id'] !== 'string') return 'id';
+    if (!('processDate' in value) || value['processDate'] === undefined) return 'process_date';
+    if (!(value['processDate'] instanceof Date) || Number.isNaN(value['processDate'].getTime())) return 'process_date';
+    if (value['currency'] !== undefined && typeof value['currency'] !== 'string') return 'currency';
+    if (!('newCusip' in value) || value['newCusip'] === undefined) return 'new_cusip';
+    if (typeof value['newCusip'] !== 'string') return 'new_cusip';
+    if (value['newIsin'] !== undefined && typeof value['newIsin'] !== 'string') return 'new_isin';
+    if (!('newSymbol' in value) || value['newSymbol'] === undefined) return 'new_symbol';
+    if (typeof value['newSymbol'] !== 'string') return 'new_symbol';
+    if (!('oldCusip' in value) || value['oldCusip'] === undefined) return 'old_cusip';
+    if (typeof value['oldCusip'] !== 'string') return 'old_cusip';
+    if (value['oldIsin'] !== undefined && typeof value['oldIsin'] !== 'string') return 'old_isin';
+    if (!('oldSymbol' in value) || value['oldSymbol'] === undefined) return 'old_symbol';
+    if (typeof value['oldSymbol'] !== 'string') return 'old_symbol';
+    if (containsInvalidDate(value)) return 'payload';
+    return null;
+}
+
 /**
  * Check if a given object implements the CaEventNameChange interface.
  */
 export function instanceOfCaEventNameChange(value: object): value is CaEventNameChange {
-    if (!isPlainObject(value)) return false;
-    if (!('id' in value) || value['id'] === undefined) return false;
-    if (typeof value['id'] !== 'string') return false;
-    if (!('processDate' in value) || value['processDate'] === undefined) return false;
-    if (!(value['processDate'] instanceof Date) || Number.isNaN(value['processDate'].getTime())) return false;
-    if (value['currency'] !== undefined && typeof value['currency'] !== 'string') return false;
-    if (!('newCusip' in value) || value['newCusip'] === undefined) return false;
-    if (typeof value['newCusip'] !== 'string') return false;
-    if (value['newIsin'] !== undefined && typeof value['newIsin'] !== 'string') return false;
-    if (!('newSymbol' in value) || value['newSymbol'] === undefined) return false;
-    if (typeof value['newSymbol'] !== 'string') return false;
-    if (!('oldCusip' in value) || value['oldCusip'] === undefined) return false;
-    if (typeof value['oldCusip'] !== 'string') return false;
-    if (value['oldIsin'] !== undefined && typeof value['oldIsin'] !== 'string') return false;
-    if (!('oldSymbol' in value) || value['oldSymbol'] === undefined) return false;
-    if (typeof value['oldSymbol'] !== 'string') return false;
-    if (containsInvalidDate(value)) return false;
-    return true;
+    return findInvalidCaEventNameChangeField(value) === null;
 }
 
 export function CaEventNameChangeFromJSON(json: any): CaEventNameChange {
@@ -150,8 +154,15 @@ export function CaEventNameChangeFromJSONTyped(json: any, ignoreDiscriminator: b
         'oldIsin': json['old_isin'] == null ? undefined : json['old_isin'],
         'oldSymbol': json['old_symbol'],
     };
-    if (!ignoreDiscriminator && !instanceOfCaEventNameChange(result)) {
-        throw new TypeError('Invalid CaEventNameChange payload');
+    if (!ignoreDiscriminator) {
+        const invalidField = findInvalidCaEventNameChangeField(result);
+        if (invalidField !== null) {
+            throw new TypeError(
+                invalidField === 'payload'
+                    ? 'Invalid CaEventNameChange payload'
+                    : `Invalid CaEventNameChange payload: invalid field "${invalidField}"`,
+            );
+        }
     }
     return result;
 }

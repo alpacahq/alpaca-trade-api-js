@@ -132,33 +132,37 @@ function containsInvalidDate(value: unknown): boolean {
     return false;
 }
 
+function findInvalidActivityV2DetailTRDField(value: unknown): string | null {
+    if (!isPlainObject(value)) return 'payload';
+    if (!('assetId' in value) || value['assetId'] === undefined) return 'asset_id';
+    if (typeof value['assetId'] !== 'string') return 'asset_id';
+    if (value['clientOrderId'] !== undefined && typeof value['clientOrderId'] !== 'string') return 'client_order_id';
+    if (value['commission'] !== undefined && typeof value['commission'] !== 'string') return 'commission';
+    if (!('cumQty' in value) || value['cumQty'] === undefined) return 'cum_qty';
+    if (typeof value['cumQty'] !== 'string') return 'cum_qty';
+    if (value['cusip'] !== undefined && typeof value['cusip'] !== 'string') return 'cusip';
+    if (!('executionType' in value) || value['executionType'] === undefined) return 'execution_type';
+    if (!(Object.values(ActivityV2DetailTRDExecutionTypeEnum) as unknown[]).includes(value['executionType'])) return 'execution_type';
+    if (!('leavesQty' in value) || value['leavesQty'] === undefined) return 'leaves_qty';
+    if (typeof value['leavesQty'] !== 'string') return 'leaves_qty';
+    if (!('orderId' in value) || value['orderId'] === undefined) return 'order_id';
+    if (typeof value['orderId'] !== 'string') return 'order_id';
+    if (!('orderStatus' in value) || value['orderStatus'] === undefined) return 'order_status';
+    if (typeof value['orderStatus'] !== 'string') return 'order_status';
+    if (value['settlementCurrency'] !== undefined && typeof value['settlementCurrency'] !== 'string') return 'settlement_currency';
+    if (!('side' in value) || value['side'] === undefined) return 'side';
+    if (!(Object.values(ActivityV2DetailTRDSideEnum) as unknown[]).includes(value['side'])) return 'side';
+    if (!('symbol' in value) || value['symbol'] === undefined) return 'symbol';
+    if (typeof value['symbol'] !== 'string') return 'symbol';
+    if (containsInvalidDate(value)) return 'payload';
+    return null;
+}
+
 /**
  * Check if a given object implements the ActivityV2DetailTRD interface.
  */
 export function instanceOfActivityV2DetailTRD(value: object): value is ActivityV2DetailTRD {
-    if (!isPlainObject(value)) return false;
-    if (!('assetId' in value) || value['assetId'] === undefined) return false;
-    if (typeof value['assetId'] !== 'string') return false;
-    if (value['clientOrderId'] !== undefined && typeof value['clientOrderId'] !== 'string') return false;
-    if (value['commission'] !== undefined && typeof value['commission'] !== 'string') return false;
-    if (!('cumQty' in value) || value['cumQty'] === undefined) return false;
-    if (typeof value['cumQty'] !== 'string') return false;
-    if (value['cusip'] !== undefined && typeof value['cusip'] !== 'string') return false;
-    if (!('executionType' in value) || value['executionType'] === undefined) return false;
-    if (!(Object.values(ActivityV2DetailTRDExecutionTypeEnum) as unknown[]).includes(value['executionType'])) return false;
-    if (!('leavesQty' in value) || value['leavesQty'] === undefined) return false;
-    if (typeof value['leavesQty'] !== 'string') return false;
-    if (!('orderId' in value) || value['orderId'] === undefined) return false;
-    if (typeof value['orderId'] !== 'string') return false;
-    if (!('orderStatus' in value) || value['orderStatus'] === undefined) return false;
-    if (typeof value['orderStatus'] !== 'string') return false;
-    if (value['settlementCurrency'] !== undefined && typeof value['settlementCurrency'] !== 'string') return false;
-    if (!('side' in value) || value['side'] === undefined) return false;
-    if (!(Object.values(ActivityV2DetailTRDSideEnum) as unknown[]).includes(value['side'])) return false;
-    if (!('symbol' in value) || value['symbol'] === undefined) return false;
-    if (typeof value['symbol'] !== 'string') return false;
-    if (containsInvalidDate(value)) return false;
-    return true;
+    return findInvalidActivityV2DetailTRDField(value) === null;
 }
 
 export function ActivityV2DetailTRDFromJSON(json: any): ActivityV2DetailTRD {
@@ -187,8 +191,15 @@ export function ActivityV2DetailTRDFromJSONTyped(json: any, ignoreDiscriminator:
         'side': json['side'],
         'symbol': json['symbol'],
     };
-    if (!ignoreDiscriminator && !instanceOfActivityV2DetailTRD(result)) {
-        throw new TypeError('Invalid ActivityV2DetailTRD payload');
+    if (!ignoreDiscriminator) {
+        const invalidField = findInvalidActivityV2DetailTRDField(result);
+        if (invalidField !== null) {
+            throw new TypeError(
+                invalidField === 'payload'
+                    ? 'Invalid ActivityV2DetailTRD payload'
+                    : `Invalid ActivityV2DetailTRD payload: invalid field "${invalidField}"`,
+            );
+        }
     }
     return result;
 }

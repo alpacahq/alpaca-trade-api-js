@@ -4139,15 +4139,192 @@ describe('generated SSE operation metadata', () => {
                 caughtMessage = err instanceof Error ? err.message : String(err);
             }
             const match =
-                /^Invalid ActivityV2DetailNTA payload for variant "([^"]+)"$/.exec(
+                /^Invalid ActivityV2DetailNTA payload for variant "([^"]+)": invalid field "([^"]+)"$/.exec(
                     caughtMessage,
                 );
             expect(match?.[1]).toBeDefined();
+            expect(match?.[2]).toBe('system_date');
             if (match?.[1]) {
                 resolvedVariants.add(match[1]);
             }
         }
         expect(resolvedVariants).toEqual(specVariants);
+    });
+
+    it('includes the offending field name in strict SSE TypeError causes', async () => {
+        const activityCauses: string[] = [];
+        const activityApi = new trading.EventsApi(
+            new trading.Configuration({
+                fetchApi: async () =>
+                    chunkedResponse([
+                        `id: a1\ndata: ${JSON.stringify({
+                            activity_type: 'FILL',
+                            at: 'not-a-timestamp',
+                            currency: 'USD',
+                            event_id: '01J00000000000000000000001',
+                            executed_at: '2026-06-01T12:00:00Z',
+                            ref_id: 'ref-1',
+                            settle_date: '2026-06-02',
+                            status: 'executed',
+                            details: {
+                                asset_id: 'b0b6dd9d-8b9b-48a9-ba46-b9d54906e415',
+                                cum_qty: '1',
+                                execution_type: 'fill',
+                                leaves_qty: '0',
+                                order_id: 'ord-1',
+                                order_status: 'filled',
+                                side: 'buy',
+                                symbol: 'AAPL',
+                            },
+                        })}\n\n`,
+                        `id: a2\ndata: ${JSON.stringify({
+                            activity_type: 'FILL',
+                            at: '2026-06-01T12:00:00Z',
+                            currency: 'USD',
+                            event_id: '01J00000000000000000000002',
+                            executed_at: '2026-06-01T12:00:00Z',
+                            ref_id: 'ref-2',
+                            settle_date: '2026-06-02',
+                            status: 'executed',
+                            details: {
+                                asset_id: 'b0b6dd9d-8b9b-48a9-ba46-b9d54906e415',
+                                cum_qty: '1',
+                                execution_type: 'unrecognized_exec_type',
+                                leaves_qty: '0',
+                                order_id: 'ord-2',
+                                order_status: 'filled',
+                                side: 'buy',
+                                symbol: 'AAPL',
+                            },
+                        })}\n\n`,
+                        `id: a3\ndata: ${JSON.stringify({
+                            activity_type: 'DIV',
+                            activity_subtype: 'CDIV',
+                            at: '2026-06-01T12:00:00Z',
+                            currency: 'USD',
+                            event_id: '01J00000000000000000000003',
+                            executed_at: '2026-06-01T12:00:00Z',
+                            ref_id: 'ref-3',
+                            settle_date: '2026-06-02',
+                            status: 'executed',
+                            details: {
+                                system_date: '2026-06-01',
+                                position_date: '2026-05-29',
+                                cusip: '',
+                                rate: '0.25',
+                                symbol: 'AAPL',
+                                cash_payout: '25.00',
+                                entitled_qty: '100',
+                                foreign: 'unexpected_enum',
+                                special: 'false',
+                            },
+                        })}\n\n`,
+                        `id: a4\ndata: ${JSON.stringify({
+                            activity_type: 'FILL',
+                            at: '2026-06-01T12:00:00Z',
+                            asset: { id: 123, symbol: 'AAPL' },
+                            currency: 'USD',
+                            event_id: '01J00000000000000000000004',
+                            executed_at: '2026-06-01T12:00:00Z',
+                            ref_id: 'ref-4',
+                            settle_date: '2026-06-02',
+                            status: 'executed',
+                            details: {
+                                asset_id: 'b0b6dd9d-8b9b-48a9-ba46-b9d54906e415',
+                                cum_qty: '1',
+                                execution_type: 'fill',
+                                leaves_qty: '0',
+                                order_id: 'ord-4',
+                                order_status: 'filled',
+                                side: 'buy',
+                                symbol: 'AAPL',
+                            },
+                        })}\n\n`,
+                    ]),
+            }),
+        );
+        const activitySub = await activityApi.subscribeToActivitiesSSE(
+            {},
+            {
+                reconnect: false,
+                onEventFailure: (err) => {
+                    activityCauses.push(
+                        err.cause instanceof Error
+                            ? err.cause.message
+                            : String(err.cause),
+                    );
+                },
+            },
+        );
+        await collect(activitySub);
+        expect(activityCauses).toEqual([
+            'Invalid ActivityEventV2 payload: invalid field "at"',
+            'Invalid ActivityV2DetailTRD payload: invalid field "execution_type"',
+            'Invalid ActivityV2DetailNTA payload for variant "CDIVActivityV2": invalid field "foreign"',
+            'Invalid ActivityEventV2Asset payload: invalid field "id"',
+        ]);
+
+        const caCauses: string[] = [];
+        const caApi = new marketData.CorporateActionsApi(
+            new marketData.Configuration({
+                fetchApi: async () =>
+                    chunkedResponse([
+                        `id: c1\ndata: ${JSON.stringify({
+                            action: 'future_action',
+                            at: '2026-06-01T12:00:00Z',
+                            event_id: '01J00000000000000000000010',
+                            event_type:
+                                'capital_gains_distribution_corporateaction_event',
+                            region: 'us',
+                            ca: {
+                                id: 'ca-1',
+                                symbol: 'VFINX',
+                                cusip: '922908108',
+                                long_term_rate: '1.5',
+                                process_date: '2026-06-10',
+                                ex_date: '2026-06-05',
+                            },
+                        })}\n\n`,
+                        `id: c2\ndata: ${JSON.stringify({
+                            action: 'insert',
+                            at: '2026-06-01T12:00:00Z',
+                            event_id: '01J00000000000000000000011',
+                            event_type: 'cash_dividend_corporateaction_event',
+                            region: 'us',
+                            ca: {
+                                id: 'ca-2',
+                                symbol: 'AAPL',
+                                cusip: '037833100',
+                                rate: '0.25',
+                                special: false,
+                                foreign: false,
+                                billable: false,
+                                sub_type: 'future_sub_type',
+                                process_date: '2026-06-10',
+                                ex_date: '2026-06-05',
+                            },
+                        })}\n\n`,
+                    ]),
+            }),
+        );
+        const caSub = await caApi.subscribeToCorporateActionsEventsSSE(
+            {},
+            {
+                reconnect: false,
+                onEventFailure: (err) => {
+                    caCauses.push(
+                        err.cause instanceof Error
+                            ? err.cause.message
+                            : String(err.cause),
+                    );
+                },
+            },
+        );
+        await collect(caSub);
+        expect(caCauses).toEqual([
+            'Invalid CorporateActionEvent payload for discriminator "capital_gains_distribution_corporateaction_event": invalid field "action"',
+            'Invalid CorporateActionEvent payload for discriminator "cash_dividend_corporateaction_event": Invalid CaEventCashDividend payload: invalid field "sub_type"',
+        ]);
     });
 
     it('enforces Last-Event-ID precedence, ByteString validation, whitespace normalization, and Trading lastEventId parity', async () => {

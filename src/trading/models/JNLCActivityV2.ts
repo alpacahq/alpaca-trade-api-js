@@ -56,17 +56,21 @@ function containsInvalidDate(value: unknown): boolean {
     return false;
 }
 
+function findInvalidJNLCActivityV2Field(value: unknown): string | null {
+    if (!isPlainObject(value)) return 'payload';
+    if (value['groupId'] !== undefined && typeof value['groupId'] !== 'string') return 'group_id';
+    if (!('systemDate' in value) || value['systemDate'] === undefined) return 'system_date';
+    if (!(value['systemDate'] instanceof Date) || Number.isNaN(value['systemDate'].getTime())) return 'system_date';
+    if (value['journalId'] !== undefined && typeof value['journalId'] !== 'string') return 'journal_id';
+    if (containsInvalidDate(value)) return 'payload';
+    return null;
+}
+
 /**
  * Check if a given object implements the JNLCActivityV2 interface.
  */
 export function instanceOfJNLCActivityV2(value: object): value is JNLCActivityV2 {
-    if (!isPlainObject(value)) return false;
-    if (value['groupId'] !== undefined && typeof value['groupId'] !== 'string') return false;
-    if (!('systemDate' in value) || value['systemDate'] === undefined) return false;
-    if (!(value['systemDate'] instanceof Date) || Number.isNaN(value['systemDate'].getTime())) return false;
-    if (value['journalId'] !== undefined && typeof value['journalId'] !== 'string') return false;
-    if (containsInvalidDate(value)) return false;
-    return true;
+    return findInvalidJNLCActivityV2Field(value) === null;
 }
 
 export function JNLCActivityV2FromJSON(json: any): JNLCActivityV2 {
@@ -86,8 +90,15 @@ export function JNLCActivityV2FromJSONTyped(json: any, ignoreDiscriminator: bool
         'systemDate': (typeof json['system_date'] === 'string' ? new Date(json['system_date']) : new Date(NaN)),
         'journalId': json['journal_id'] == null ? undefined : json['journal_id'],
     };
-    if (!ignoreDiscriminator && !instanceOfJNLCActivityV2(result)) {
-        throw new TypeError('Invalid JNLCActivityV2 payload');
+    if (!ignoreDiscriminator) {
+        const invalidField = findInvalidJNLCActivityV2Field(result);
+        if (invalidField !== null) {
+            throw new TypeError(
+                invalidField === 'payload'
+                    ? 'Invalid JNLCActivityV2 payload'
+                    : `Invalid JNLCActivityV2 payload: invalid field "${invalidField}"`,
+            );
+        }
     }
     return result;
 }

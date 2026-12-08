@@ -83,23 +83,27 @@ function containsInvalidDate(value: unknown): boolean {
     return false;
 }
 
+function findInvalidCaEventWorthlessRemovalField(value: unknown): string | null {
+    if (!isPlainObject(value)) return 'payload';
+    if (!('id' in value) || value['id'] === undefined) return 'id';
+    if (typeof value['id'] !== 'string') return 'id';
+    if (!('processDate' in value) || value['processDate'] === undefined) return 'process_date';
+    if (!(value['processDate'] instanceof Date) || Number.isNaN(value['processDate'].getTime())) return 'process_date';
+    if (value['currency'] !== undefined && typeof value['currency'] !== 'string') return 'currency';
+    if (!('cusip' in value) || value['cusip'] === undefined) return 'cusip';
+    if (typeof value['cusip'] !== 'string') return 'cusip';
+    if (value['isin'] !== undefined && typeof value['isin'] !== 'string') return 'isin';
+    if (!('symbol' in value) || value['symbol'] === undefined) return 'symbol';
+    if (typeof value['symbol'] !== 'string') return 'symbol';
+    if (containsInvalidDate(value)) return 'payload';
+    return null;
+}
+
 /**
  * Check if a given object implements the CaEventWorthlessRemoval interface.
  */
 export function instanceOfCaEventWorthlessRemoval(value: object): value is CaEventWorthlessRemoval {
-    if (!isPlainObject(value)) return false;
-    if (!('id' in value) || value['id'] === undefined) return false;
-    if (typeof value['id'] !== 'string') return false;
-    if (!('processDate' in value) || value['processDate'] === undefined) return false;
-    if (!(value['processDate'] instanceof Date) || Number.isNaN(value['processDate'].getTime())) return false;
-    if (value['currency'] !== undefined && typeof value['currency'] !== 'string') return false;
-    if (!('cusip' in value) || value['cusip'] === undefined) return false;
-    if (typeof value['cusip'] !== 'string') return false;
-    if (value['isin'] !== undefined && typeof value['isin'] !== 'string') return false;
-    if (!('symbol' in value) || value['symbol'] === undefined) return false;
-    if (typeof value['symbol'] !== 'string') return false;
-    if (containsInvalidDate(value)) return false;
-    return true;
+    return findInvalidCaEventWorthlessRemovalField(value) === null;
 }
 
 export function CaEventWorthlessRemovalFromJSON(json: any): CaEventWorthlessRemoval {
@@ -122,8 +126,15 @@ export function CaEventWorthlessRemovalFromJSONTyped(json: any, ignoreDiscrimina
         'isin': json['isin'] == null ? undefined : json['isin'],
         'symbol': json['symbol'],
     };
-    if (!ignoreDiscriminator && !instanceOfCaEventWorthlessRemoval(result)) {
-        throw new TypeError('Invalid CaEventWorthlessRemoval payload');
+    if (!ignoreDiscriminator) {
+        const invalidField = findInvalidCaEventWorthlessRemovalField(result);
+        if (invalidField !== null) {
+            throw new TypeError(
+                invalidField === 'payload'
+                    ? 'Invalid CaEventWorthlessRemoval payload'
+                    : `Invalid CaEventWorthlessRemoval payload: invalid field "${invalidField}"`,
+            );
+        }
     }
     return result;
 }

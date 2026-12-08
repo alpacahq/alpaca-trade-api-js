@@ -68,21 +68,25 @@ function containsInvalidDate(value: unknown): boolean {
     return false;
 }
 
+function findInvalidAcatcActivityV2Field(value: unknown): string | null {
+    if (!isPlainObject(value)) return 'payload';
+    if (value['groupId'] !== undefined && typeof value['groupId'] !== 'string') return 'group_id';
+    if (!('systemDate' in value) || value['systemDate'] === undefined) return 'system_date';
+    if (!(value['systemDate'] instanceof Date) || Number.isNaN(value['systemDate'].getTime())) return 'system_date';
+    if (!('externalId' in value) || value['externalId'] === undefined) return 'external_id';
+    if (typeof value['externalId'] !== 'string') return 'external_id';
+    if (value['holdDate'] !== undefined && (!(value['holdDate'] instanceof Date) || Number.isNaN(value['holdDate'].getTime()))) return 'hold_date';
+    if (!('requestId' in value) || value['requestId'] === undefined) return 'request_id';
+    if (typeof value['requestId'] !== 'string') return 'request_id';
+    if (containsInvalidDate(value)) return 'payload';
+    return null;
+}
+
 /**
  * Check if a given object implements the AcatcActivityV2 interface.
  */
 export function instanceOfAcatcActivityV2(value: object): value is AcatcActivityV2 {
-    if (!isPlainObject(value)) return false;
-    if (value['groupId'] !== undefined && typeof value['groupId'] !== 'string') return false;
-    if (!('systemDate' in value) || value['systemDate'] === undefined) return false;
-    if (!(value['systemDate'] instanceof Date) || Number.isNaN(value['systemDate'].getTime())) return false;
-    if (!('externalId' in value) || value['externalId'] === undefined) return false;
-    if (typeof value['externalId'] !== 'string') return false;
-    if (value['holdDate'] !== undefined && (!(value['holdDate'] instanceof Date) || Number.isNaN(value['holdDate'].getTime()))) return false;
-    if (!('requestId' in value) || value['requestId'] === undefined) return false;
-    if (typeof value['requestId'] !== 'string') return false;
-    if (containsInvalidDate(value)) return false;
-    return true;
+    return findInvalidAcatcActivityV2Field(value) === null;
 }
 
 export function AcatcActivityV2FromJSON(json: any): AcatcActivityV2 {
@@ -104,8 +108,15 @@ export function AcatcActivityV2FromJSONTyped(json: any, ignoreDiscriminator: boo
         'holdDate': json['hold_date'] == null ? undefined : (typeof json['hold_date'] === 'string' ? new Date(json['hold_date']) : new Date(NaN)),
         'requestId': json['request_id'],
     };
-    if (!ignoreDiscriminator && !instanceOfAcatcActivityV2(result)) {
-        throw new TypeError('Invalid AcatcActivityV2 payload');
+    if (!ignoreDiscriminator) {
+        const invalidField = findInvalidAcatcActivityV2Field(result);
+        if (invalidField !== null) {
+            throw new TypeError(
+                invalidField === 'payload'
+                    ? 'Invalid AcatcActivityV2 payload'
+                    : `Invalid AcatcActivityV2 payload: invalid field "${invalidField}"`,
+            );
+        }
     }
     return result;
 }

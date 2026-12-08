@@ -172,9 +172,19 @@ export function {{classname}}FromJSONForVariant(json: any, variant: string): {{c
     switch (variant) {
 {{#oneOfModels}}
         case '{{{.}}}': {
-            const value = {{{.}}}FromJSONTyped(json, true);
-            if (value != null && typeof value === 'object' && instanceOf{{{.}}}(value) && !containsInvalidDate(value)) {
-                return value;
+            try {
+                const value = {{{.}}}FromJSONTyped(json, false);
+                if (value != null && typeof value === 'object' && instanceOf{{{.}}}(value) && !containsInvalidDate(value)) {
+                    return value;
+                }
+            } catch (err) {
+                if (err instanceof TypeError) {
+                    const suffix = err.message.startsWith('Invalid {{{.}}} payload')
+                        ? err.message.slice('Invalid {{{.}}} payload'.length)
+                        : `: ${err.message}`;
+                    throw new TypeError(`Invalid {{classname}} payload for variant "{{{.}}}"${suffix}`);
+                }
+                throw err;
             }
             throw new TypeError('Invalid {{classname}} payload for variant "{{{.}}}"');
         }
@@ -194,7 +204,19 @@ export function {{classname}}FromJSONTyped(json: any, ignoreDiscriminator: boole
     switch (json['{{discriminator.propertyBaseName}}']) {
 {{#discriminator.mappedModels}}
         case '{{mappingName}}': {
-            const value = Object.assign({}, {{modelName}}FromJSONTyped(json, true), { {{discriminator.propertyName}}: '{{mappingName}}' } as const);
+            let base: {{modelName}};
+            try {
+                base = {{modelName}}FromJSONTyped(json, false);
+            } catch (err) {
+                if (err instanceof TypeError) {
+                    const suffix = err.message.startsWith('Invalid {{modelName}} payload')
+                        ? err.message.slice('Invalid {{modelName}} payload'.length)
+                        : `: ${err.message}`;
+                    throw new TypeError(`Invalid {{classname}} payload for discriminator "{{mappingName}}"${suffix}`);
+                }
+                throw err;
+            }
+            const value = Object.assign({}, base, { {{discriminator.propertyName}}: '{{mappingName}}' } as const);
             if (!instanceOf{{modelName}}(value)) {
                 throw new TypeError('Invalid {{classname}} payload for discriminator "{{mappingName}}"');
             }

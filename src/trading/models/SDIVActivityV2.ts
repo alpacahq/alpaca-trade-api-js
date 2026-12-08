@@ -128,36 +128,40 @@ function containsInvalidDate(value: unknown): boolean {
     return false;
 }
 
+function findInvalidSDIVActivityV2Field(value: unknown): string | null {
+    if (!isPlainObject(value)) return 'payload';
+    if (value['groupId'] !== undefined && typeof value['groupId'] !== 'string') return 'group_id';
+    if (!('systemDate' in value) || value['systemDate'] === undefined) return 'system_date';
+    if (!(value['systemDate'] instanceof Date) || Number.isNaN(value['systemDate'].getTime())) return 'system_date';
+    if (value['caId'] !== undefined && typeof value['caId'] !== 'string') return 'ca_id';
+    if (!('positionDate' in value) || value['positionDate'] === undefined) return 'position_date';
+    if (!(value['positionDate'] instanceof Date) || Number.isNaN(value['positionDate'].getTime())) return 'position_date';
+    if (value['reorgId'] !== undefined && typeof value['reorgId'] !== 'string') return 'reorg_id';
+    if (!('cusip' in value) || value['cusip'] === undefined) return 'cusip';
+    if (typeof value['cusip'] !== 'string') return 'cusip';
+    if (value['exDate'] !== undefined && (!(value['exDate'] instanceof Date) || Number.isNaN(value['exDate'].getTime()))) return 'ex_date';
+    if (value['isin'] !== undefined && typeof value['isin'] !== 'string') return 'isin';
+    if (value['payableDate'] !== undefined && (!(value['payableDate'] instanceof Date) || Number.isNaN(value['payableDate'].getTime()))) return 'payable_date';
+    if (!('rate' in value) || value['rate'] === undefined) return 'rate';
+    if (typeof value['rate'] !== 'string') return 'rate';
+    if (value['recordDate'] !== undefined && (!(value['recordDate'] instanceof Date) || Number.isNaN(value['recordDate'].getTime()))) return 'record_date';
+    if (!('symbol' in value) || value['symbol'] === undefined) return 'symbol';
+    if (typeof value['symbol'] !== 'string') return 'symbol';
+    if (!('entitledQty' in value) || value['entitledQty'] === undefined) return 'entitled_qty';
+    if (typeof value['entitledQty'] !== 'string') return 'entitled_qty';
+    if (!('newQty' in value) || value['newQty'] === undefined) return 'new_qty';
+    if (typeof value['newQty'] !== 'string') return 'new_qty';
+    if (!('paidQty' in value) || value['paidQty'] === undefined) return 'paid_qty';
+    if (typeof value['paidQty'] !== 'string') return 'paid_qty';
+    if (containsInvalidDate(value)) return 'payload';
+    return null;
+}
+
 /**
  * Check if a given object implements the SDIVActivityV2 interface.
  */
 export function instanceOfSDIVActivityV2(value: object): value is SDIVActivityV2 {
-    if (!isPlainObject(value)) return false;
-    if (value['groupId'] !== undefined && typeof value['groupId'] !== 'string') return false;
-    if (!('systemDate' in value) || value['systemDate'] === undefined) return false;
-    if (!(value['systemDate'] instanceof Date) || Number.isNaN(value['systemDate'].getTime())) return false;
-    if (value['caId'] !== undefined && typeof value['caId'] !== 'string') return false;
-    if (!('positionDate' in value) || value['positionDate'] === undefined) return false;
-    if (!(value['positionDate'] instanceof Date) || Number.isNaN(value['positionDate'].getTime())) return false;
-    if (value['reorgId'] !== undefined && typeof value['reorgId'] !== 'string') return false;
-    if (!('cusip' in value) || value['cusip'] === undefined) return false;
-    if (typeof value['cusip'] !== 'string') return false;
-    if (value['exDate'] !== undefined && (!(value['exDate'] instanceof Date) || Number.isNaN(value['exDate'].getTime()))) return false;
-    if (value['isin'] !== undefined && typeof value['isin'] !== 'string') return false;
-    if (value['payableDate'] !== undefined && (!(value['payableDate'] instanceof Date) || Number.isNaN(value['payableDate'].getTime()))) return false;
-    if (!('rate' in value) || value['rate'] === undefined) return false;
-    if (typeof value['rate'] !== 'string') return false;
-    if (value['recordDate'] !== undefined && (!(value['recordDate'] instanceof Date) || Number.isNaN(value['recordDate'].getTime()))) return false;
-    if (!('symbol' in value) || value['symbol'] === undefined) return false;
-    if (typeof value['symbol'] !== 'string') return false;
-    if (!('entitledQty' in value) || value['entitledQty'] === undefined) return false;
-    if (typeof value['entitledQty'] !== 'string') return false;
-    if (!('newQty' in value) || value['newQty'] === undefined) return false;
-    if (typeof value['newQty'] !== 'string') return false;
-    if (!('paidQty' in value) || value['paidQty'] === undefined) return false;
-    if (typeof value['paidQty'] !== 'string') return false;
-    if (containsInvalidDate(value)) return false;
-    return true;
+    return findInvalidSDIVActivityV2Field(value) === null;
 }
 
 export function SDIVActivityV2FromJSON(json: any): SDIVActivityV2 {
@@ -189,8 +193,15 @@ export function SDIVActivityV2FromJSONTyped(json: any, ignoreDiscriminator: bool
         'newQty': json['new_qty'],
         'paidQty': json['paid_qty'],
     };
-    if (!ignoreDiscriminator && !instanceOfSDIVActivityV2(result)) {
-        throw new TypeError('Invalid SDIVActivityV2 payload');
+    if (!ignoreDiscriminator) {
+        const invalidField = findInvalidSDIVActivityV2Field(result);
+        if (invalidField !== null) {
+            throw new TypeError(
+                invalidField === 'payload'
+                    ? 'Invalid SDIVActivityV2 payload'
+                    : `Invalid SDIVActivityV2 payload: invalid field "${invalidField}"`,
+            );
+        }
     }
     return result;
 }

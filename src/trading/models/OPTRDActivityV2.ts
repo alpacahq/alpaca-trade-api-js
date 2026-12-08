@@ -68,19 +68,23 @@ function containsInvalidDate(value: unknown): boolean {
     return false;
 }
 
+function findInvalidOPTRDActivityV2Field(value: unknown): string | null {
+    if (!isPlainObject(value)) return 'payload';
+    if (value['groupId'] !== undefined && typeof value['groupId'] !== 'string') return 'group_id';
+    if (!('systemDate' in value) || value['systemDate'] === undefined) return 'system_date';
+    if (!(value['systemDate'] instanceof Date) || Number.isNaN(value['systemDate'].getTime())) return 'system_date';
+    if (value['contractSymbol'] !== undefined && typeof value['contractSymbol'] !== 'string') return 'contract_symbol';
+    if (value['cusip'] !== undefined && typeof value['cusip'] !== 'string') return 'cusip';
+    if (value['symbol'] !== undefined && typeof value['symbol'] !== 'string') return 'symbol';
+    if (containsInvalidDate(value)) return 'payload';
+    return null;
+}
+
 /**
  * Check if a given object implements the OPTRDActivityV2 interface.
  */
 export function instanceOfOPTRDActivityV2(value: object): value is OPTRDActivityV2 {
-    if (!isPlainObject(value)) return false;
-    if (value['groupId'] !== undefined && typeof value['groupId'] !== 'string') return false;
-    if (!('systemDate' in value) || value['systemDate'] === undefined) return false;
-    if (!(value['systemDate'] instanceof Date) || Number.isNaN(value['systemDate'].getTime())) return false;
-    if (value['contractSymbol'] !== undefined && typeof value['contractSymbol'] !== 'string') return false;
-    if (value['cusip'] !== undefined && typeof value['cusip'] !== 'string') return false;
-    if (value['symbol'] !== undefined && typeof value['symbol'] !== 'string') return false;
-    if (containsInvalidDate(value)) return false;
-    return true;
+    return findInvalidOPTRDActivityV2Field(value) === null;
 }
 
 export function OPTRDActivityV2FromJSON(json: any): OPTRDActivityV2 {
@@ -102,8 +106,15 @@ export function OPTRDActivityV2FromJSONTyped(json: any, ignoreDiscriminator: boo
         'cusip': json['cusip'] == null ? undefined : json['cusip'],
         'symbol': json['symbol'] == null ? undefined : json['symbol'],
     };
-    if (!ignoreDiscriminator && !instanceOfOPTRDActivityV2(result)) {
-        throw new TypeError('Invalid OPTRDActivityV2 payload');
+    if (!ignoreDiscriminator) {
+        const invalidField = findInvalidOPTRDActivityV2Field(result);
+        if (invalidField !== null) {
+            throw new TypeError(
+                invalidField === 'payload'
+                    ? 'Invalid OPTRDActivityV2 payload'
+                    : `Invalid OPTRDActivityV2 payload: invalid field "${invalidField}"`,
+            );
+        }
     }
     return result;
 }

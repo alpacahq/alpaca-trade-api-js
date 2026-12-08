@@ -68,22 +68,26 @@ function containsInvalidDate(value: unknown): boolean {
     return false;
 }
 
+function findInvalidFOPTActivityV2Field(value: unknown): string | null {
+    if (!isPlainObject(value)) return 'payload';
+    if (value['groupId'] !== undefined && typeof value['groupId'] !== 'string') return 'group_id';
+    if (!('systemDate' in value) || value['systemDate'] === undefined) return 'system_date';
+    if (!(value['systemDate'] instanceof Date) || Number.isNaN(value['systemDate'].getTime())) return 'system_date';
+    if (!('contra' in value) || value['contra'] === undefined) return 'contra';
+    if (typeof value['contra'] !== 'string') return 'contra';
+    if (!('externalId' in value) || value['externalId'] === undefined) return 'external_id';
+    if (typeof value['externalId'] !== 'string') return 'external_id';
+    if (!('symbol' in value) || value['symbol'] === undefined) return 'symbol';
+    if (typeof value['symbol'] !== 'string') return 'symbol';
+    if (containsInvalidDate(value)) return 'payload';
+    return null;
+}
+
 /**
  * Check if a given object implements the FOPTActivityV2 interface.
  */
 export function instanceOfFOPTActivityV2(value: object): value is FOPTActivityV2 {
-    if (!isPlainObject(value)) return false;
-    if (value['groupId'] !== undefined && typeof value['groupId'] !== 'string') return false;
-    if (!('systemDate' in value) || value['systemDate'] === undefined) return false;
-    if (!(value['systemDate'] instanceof Date) || Number.isNaN(value['systemDate'].getTime())) return false;
-    if (!('contra' in value) || value['contra'] === undefined) return false;
-    if (typeof value['contra'] !== 'string') return false;
-    if (!('externalId' in value) || value['externalId'] === undefined) return false;
-    if (typeof value['externalId'] !== 'string') return false;
-    if (!('symbol' in value) || value['symbol'] === undefined) return false;
-    if (typeof value['symbol'] !== 'string') return false;
-    if (containsInvalidDate(value)) return false;
-    return true;
+    return findInvalidFOPTActivityV2Field(value) === null;
 }
 
 export function FOPTActivityV2FromJSON(json: any): FOPTActivityV2 {
@@ -105,8 +109,15 @@ export function FOPTActivityV2FromJSONTyped(json: any, ignoreDiscriminator: bool
         'externalId': json['external_id'],
         'symbol': json['symbol'],
     };
-    if (!ignoreDiscriminator && !instanceOfFOPTActivityV2(result)) {
-        throw new TypeError('Invalid FOPTActivityV2 payload');
+    if (!ignoreDiscriminator) {
+        const invalidField = findInvalidFOPTActivityV2Field(result);
+        if (invalidField !== null) {
+            throw new TypeError(
+                invalidField === 'payload'
+                    ? 'Invalid FOPTActivityV2 payload'
+                    : `Invalid FOPTActivityV2 payload: invalid field "${invalidField}"`,
+            );
+        }
     }
     return result;
 }

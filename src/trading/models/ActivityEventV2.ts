@@ -408,14 +408,18 @@ function activityEventV2DetailsFromJSON(
         case 'nta':
             return ActivityV2DetailNTAFromJSON(json);
         case 'invalid':
-            throw new TypeError('Invalid ActivityEventV2 payload');
+            throw new TypeError(
+                typeof activityType !== 'string' || activityType.length === 0
+                    ? 'Invalid ActivityEventV2 payload: invalid field "activity_type"'
+                    : 'Invalid ActivityEventV2 payload: invalid field "activity_subtype"',
+            );
     }
 }
 
-function isValidActivityEventV2Details(value: Record<string, any>): boolean {
+function findInvalidActivityEventV2DetailsField(value: Record<string, any>): string | null {
     const details = value['details'];
     if (!isPlainObject(details)) {
-        return false;
+        return 'details';
     }
     const resolution = resolveActivityEventV2DetailVariant(
         value['activityType'],
@@ -423,52 +427,62 @@ function isValidActivityEventV2Details(value: Record<string, any>): boolean {
     );
     switch (resolution.kind) {
         case 'trd':
-            return instanceOfActivityV2DetailTRD(details);
+            return instanceOfActivityV2DetailTRD(details) ? null : 'details';
         case 'nta-variant':
             return instanceOfActivityV2DetailNTAForVariant(
                 details,
                 resolution.variant,
-            );
+            )
+                ? null
+                : 'details';
         case 'nta':
-            return instanceOfActivityV2DetailNTA(details);
+            return instanceOfActivityV2DetailNTA(details) ? null : 'details';
         case 'invalid':
-            return false;
+            return typeof value['activityType'] !== 'string' ||
+                value['activityType'].length === 0
+                ? 'activity_type'
+                : 'activity_subtype';
     }
+}
+
+function findInvalidActivityEventV2Field(value: unknown): string | null {
+    if (!isPlainObject(value)) return 'payload';
+    if (value['activitySubtype'] !== undefined && typeof value['activitySubtype'] !== 'string') return 'activity_subtype';
+    if (!('activityType' in value) || value['activityType'] === undefined) return 'activity_type';
+    if (typeof value['activityType'] !== 'string') return 'activity_type';
+    if (value['asset'] !== undefined && (!isPlainObject(value['asset']) || !instanceOfActivityEventV2Asset(value['asset']))) return 'asset';
+    if (!('at' in value) || value['at'] === undefined) return 'at';
+    if (!(value['at'] instanceof Date) || Number.isNaN(value['at'].getTime())) return 'at';
+    if (!('currency' in value) || value['currency'] === undefined) return 'currency';
+    if (typeof value['currency'] !== 'string') return 'currency';
+    if (!('eventId' in value) || value['eventId'] === undefined) return 'event_id';
+    if (typeof value['eventId'] !== 'string') return 'event_id';
+    if (!('executedAt' in value) || value['executedAt'] === undefined) return 'executed_at';
+    if (!(value['executedAt'] instanceof Date) || Number.isNaN(value['executedAt'].getTime())) return 'executed_at';
+    if (value['netAmount'] !== undefined && typeof value['netAmount'] !== 'string') return 'net_amount';
+    if (value['previousId'] !== undefined && typeof value['previousId'] !== 'string') return 'previous_id';
+    if (value['price'] !== undefined && typeof value['price'] !== 'string') return 'price';
+    if (value['qty'] !== undefined && typeof value['qty'] !== 'string') return 'qty';
+    if (!('refId' in value) || value['refId'] === undefined) return 'ref_id';
+    if (typeof value['refId'] !== 'string') return 'ref_id';
+    if (!('settleDate' in value) || value['settleDate'] === undefined) return 'settle_date';
+    if (!(value['settleDate'] instanceof Date) || Number.isNaN(value['settleDate'].getTime())) return 'settle_date';
+    if (!('status' in value) || value['status'] === undefined) return 'status';
+    if (typeof value['status'] !== 'string') return 'status';
+    if (value['swapFeeBps'] !== undefined && typeof value['swapFeeBps'] !== 'string') return 'swap_fee_bps';
+    if (value['swapRate'] !== undefined && typeof value['swapRate'] !== 'string') return 'swap_rate';
+    if (!('details' in value) || value['details'] === undefined) return 'details';
+    const invalidDetailsField = findInvalidActivityEventV2DetailsField(value);
+    if (invalidDetailsField !== null) return invalidDetailsField;
+    if (containsInvalidDate(value)) return 'payload';
+    return null;
 }
 
 /**
  * Check if a given object implements the ActivityEventV2 interface.
  */
 export function instanceOfActivityEventV2(value: object): value is ActivityEventV2 {
-    if (!isPlainObject(value)) return false;
-    if (value['activitySubtype'] !== undefined && typeof value['activitySubtype'] !== 'string') return false;
-    if (!('activityType' in value) || value['activityType'] === undefined) return false;
-    if (typeof value['activityType'] !== 'string') return false;
-    if (value['asset'] !== undefined && (!isPlainObject(value['asset']) || !instanceOfActivityEventV2Asset(value['asset']))) return false;
-    if (!('at' in value) || value['at'] === undefined) return false;
-    if (!(value['at'] instanceof Date) || Number.isNaN(value['at'].getTime())) return false;
-    if (!('currency' in value) || value['currency'] === undefined) return false;
-    if (typeof value['currency'] !== 'string') return false;
-    if (!('eventId' in value) || value['eventId'] === undefined) return false;
-    if (typeof value['eventId'] !== 'string') return false;
-    if (!('executedAt' in value) || value['executedAt'] === undefined) return false;
-    if (!(value['executedAt'] instanceof Date) || Number.isNaN(value['executedAt'].getTime())) return false;
-    if (value['netAmount'] !== undefined && typeof value['netAmount'] !== 'string') return false;
-    if (value['previousId'] !== undefined && typeof value['previousId'] !== 'string') return false;
-    if (value['price'] !== undefined && typeof value['price'] !== 'string') return false;
-    if (value['qty'] !== undefined && typeof value['qty'] !== 'string') return false;
-    if (!('refId' in value) || value['refId'] === undefined) return false;
-    if (typeof value['refId'] !== 'string') return false;
-    if (!('settleDate' in value) || value['settleDate'] === undefined) return false;
-    if (!(value['settleDate'] instanceof Date) || Number.isNaN(value['settleDate'].getTime())) return false;
-    if (!('status' in value) || value['status'] === undefined) return false;
-    if (typeof value['status'] !== 'string') return false;
-    if (value['swapFeeBps'] !== undefined && typeof value['swapFeeBps'] !== 'string') return false;
-    if (value['swapRate'] !== undefined && typeof value['swapRate'] !== 'string') return false;
-    if (!('details' in value) || value['details'] === undefined) return false;
-    if (!isValidActivityEventV2Details(value)) return false;
-    if (containsInvalidDate(value)) return false;
-    return true;
+    return findInvalidActivityEventV2Field(value) === null;
 }
 
 export function ActivityEventV2FromJSON(json: any): ActivityEventV2 {
@@ -502,8 +516,15 @@ export function ActivityEventV2FromJSONTyped(json: any, ignoreDiscriminator: boo
         'swapRate': json['swap_rate'] == null ? undefined : json['swap_rate'],
         'details': activityEventV2DetailsFromJSON(json['details'], json['activity_type'], json['activity_subtype']),
     };
-    if (!ignoreDiscriminator && !instanceOfActivityEventV2(result)) {
-        throw new TypeError('Invalid ActivityEventV2 payload');
+    if (!ignoreDiscriminator) {
+        const invalidField = findInvalidActivityEventV2Field(result);
+        if (invalidField !== null) {
+            throw new TypeError(
+                invalidField === 'payload'
+                    ? 'Invalid ActivityEventV2 payload'
+                    : `Invalid ActivityEventV2 payload: invalid field "${invalidField}"`,
+            );
+        }
     }
     return result;
 }

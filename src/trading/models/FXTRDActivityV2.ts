@@ -62,18 +62,22 @@ function containsInvalidDate(value: unknown): boolean {
     return false;
 }
 
+function findInvalidFXTRDActivityV2Field(value: unknown): string | null {
+    if (!isPlainObject(value)) return 'payload';
+    if (value['groupId'] !== undefined && typeof value['groupId'] !== 'string') return 'group_id';
+    if (!('systemDate' in value) || value['systemDate'] === undefined) return 'system_date';
+    if (!(value['systemDate'] instanceof Date) || Number.isNaN(value['systemDate'].getTime())) return 'system_date';
+    if (value['orderId'] !== undefined && typeof value['orderId'] !== 'string') return 'order_id';
+    if (value['swapRate'] !== undefined && typeof value['swapRate'] !== 'string') return 'swap_rate';
+    if (containsInvalidDate(value)) return 'payload';
+    return null;
+}
+
 /**
  * Check if a given object implements the FXTRDActivityV2 interface.
  */
 export function instanceOfFXTRDActivityV2(value: object): value is FXTRDActivityV2 {
-    if (!isPlainObject(value)) return false;
-    if (value['groupId'] !== undefined && typeof value['groupId'] !== 'string') return false;
-    if (!('systemDate' in value) || value['systemDate'] === undefined) return false;
-    if (!(value['systemDate'] instanceof Date) || Number.isNaN(value['systemDate'].getTime())) return false;
-    if (value['orderId'] !== undefined && typeof value['orderId'] !== 'string') return false;
-    if (value['swapRate'] !== undefined && typeof value['swapRate'] !== 'string') return false;
-    if (containsInvalidDate(value)) return false;
-    return true;
+    return findInvalidFXTRDActivityV2Field(value) === null;
 }
 
 export function FXTRDActivityV2FromJSON(json: any): FXTRDActivityV2 {
@@ -94,8 +98,15 @@ export function FXTRDActivityV2FromJSONTyped(json: any, ignoreDiscriminator: boo
         'orderId': json['order_id'] == null ? undefined : json['order_id'],
         'swapRate': json['swap_rate'] == null ? undefined : json['swap_rate'],
     };
-    if (!ignoreDiscriminator && !instanceOfFXTRDActivityV2(result)) {
-        throw new TypeError('Invalid FXTRDActivityV2 payload');
+    if (!ignoreDiscriminator) {
+        const invalidField = findInvalidFXTRDActivityV2Field(result);
+        if (invalidField !== null) {
+            throw new TypeError(
+                invalidField === 'payload'
+                    ? 'Invalid FXTRDActivityV2 payload'
+                    : `Invalid FXTRDActivityV2 payload: invalid field "${invalidField}"`,
+            );
+        }
     }
     return result;
 }

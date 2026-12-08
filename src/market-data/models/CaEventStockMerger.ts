@@ -129,35 +129,39 @@ function containsInvalidDate(value: unknown): boolean {
     return false;
 }
 
+function findInvalidCaEventStockMergerField(value: unknown): string | null {
+    if (!isPlainObject(value)) return 'payload';
+    if (!('id' in value) || value['id'] === undefined) return 'id';
+    if (typeof value['id'] !== 'string') return 'id';
+    if (!('processDate' in value) || value['processDate'] === undefined) return 'process_date';
+    if (!(value['processDate'] instanceof Date) || Number.isNaN(value['processDate'].getTime())) return 'process_date';
+    if (!('acquireeCusip' in value) || value['acquireeCusip'] === undefined) return 'acquiree_cusip';
+    if (typeof value['acquireeCusip'] !== 'string') return 'acquiree_cusip';
+    if (value['acquireeIsin'] !== undefined && typeof value['acquireeIsin'] !== 'string') return 'acquiree_isin';
+    if (!('acquireeRate' in value) || value['acquireeRate'] === undefined) return 'acquiree_rate';
+    if (typeof value['acquireeRate'] !== 'string') return 'acquiree_rate';
+    if (!('acquireeSymbol' in value) || value['acquireeSymbol'] === undefined) return 'acquiree_symbol';
+    if (typeof value['acquireeSymbol'] !== 'string') return 'acquiree_symbol';
+    if (!('acquirerCusip' in value) || value['acquirerCusip'] === undefined) return 'acquirer_cusip';
+    if (typeof value['acquirerCusip'] !== 'string') return 'acquirer_cusip';
+    if (value['acquirerIsin'] !== undefined && typeof value['acquirerIsin'] !== 'string') return 'acquirer_isin';
+    if (!('acquirerRate' in value) || value['acquirerRate'] === undefined) return 'acquirer_rate';
+    if (typeof value['acquirerRate'] !== 'string') return 'acquirer_rate';
+    if (!('acquirerSymbol' in value) || value['acquirerSymbol'] === undefined) return 'acquirer_symbol';
+    if (typeof value['acquirerSymbol'] !== 'string') return 'acquirer_symbol';
+    if (value['currency'] !== undefined && typeof value['currency'] !== 'string') return 'currency';
+    if (!('effectiveDate' in value) || value['effectiveDate'] === undefined) return 'effective_date';
+    if (!(value['effectiveDate'] instanceof Date) || Number.isNaN(value['effectiveDate'].getTime())) return 'effective_date';
+    if (value['payableDate'] !== undefined && (!(value['payableDate'] instanceof Date) || Number.isNaN(value['payableDate'].getTime()))) return 'payable_date';
+    if (containsInvalidDate(value)) return 'payload';
+    return null;
+}
+
 /**
  * Check if a given object implements the CaEventStockMerger interface.
  */
 export function instanceOfCaEventStockMerger(value: object): value is CaEventStockMerger {
-    if (!isPlainObject(value)) return false;
-    if (!('id' in value) || value['id'] === undefined) return false;
-    if (typeof value['id'] !== 'string') return false;
-    if (!('processDate' in value) || value['processDate'] === undefined) return false;
-    if (!(value['processDate'] instanceof Date) || Number.isNaN(value['processDate'].getTime())) return false;
-    if (!('acquireeCusip' in value) || value['acquireeCusip'] === undefined) return false;
-    if (typeof value['acquireeCusip'] !== 'string') return false;
-    if (value['acquireeIsin'] !== undefined && typeof value['acquireeIsin'] !== 'string') return false;
-    if (!('acquireeRate' in value) || value['acquireeRate'] === undefined) return false;
-    if (typeof value['acquireeRate'] !== 'string') return false;
-    if (!('acquireeSymbol' in value) || value['acquireeSymbol'] === undefined) return false;
-    if (typeof value['acquireeSymbol'] !== 'string') return false;
-    if (!('acquirerCusip' in value) || value['acquirerCusip'] === undefined) return false;
-    if (typeof value['acquirerCusip'] !== 'string') return false;
-    if (value['acquirerIsin'] !== undefined && typeof value['acquirerIsin'] !== 'string') return false;
-    if (!('acquirerRate' in value) || value['acquirerRate'] === undefined) return false;
-    if (typeof value['acquirerRate'] !== 'string') return false;
-    if (!('acquirerSymbol' in value) || value['acquirerSymbol'] === undefined) return false;
-    if (typeof value['acquirerSymbol'] !== 'string') return false;
-    if (value['currency'] !== undefined && typeof value['currency'] !== 'string') return false;
-    if (!('effectiveDate' in value) || value['effectiveDate'] === undefined) return false;
-    if (!(value['effectiveDate'] instanceof Date) || Number.isNaN(value['effectiveDate'].getTime())) return false;
-    if (value['payableDate'] !== undefined && (!(value['payableDate'] instanceof Date) || Number.isNaN(value['payableDate'].getTime()))) return false;
-    if (containsInvalidDate(value)) return false;
-    return true;
+    return findInvalidCaEventStockMergerField(value) === null;
 }
 
 export function CaEventStockMergerFromJSON(json: any): CaEventStockMerger {
@@ -187,8 +191,15 @@ export function CaEventStockMergerFromJSONTyped(json: any, ignoreDiscriminator: 
         'effectiveDate': (typeof json['effective_date'] === 'string' ? new Date(json['effective_date']) : new Date(NaN)),
         'payableDate': json['payable_date'] == null ? undefined : (typeof json['payable_date'] === 'string' ? new Date(json['payable_date']) : new Date(NaN)),
     };
-    if (!ignoreDiscriminator && !instanceOfCaEventStockMerger(result)) {
-        throw new TypeError('Invalid CaEventStockMerger payload');
+    if (!ignoreDiscriminator) {
+        const invalidField = findInvalidCaEventStockMergerField(result);
+        if (invalidField !== null) {
+            throw new TypeError(
+                invalidField === 'payload'
+                    ? 'Invalid CaEventStockMerger payload'
+                    : `Invalid CaEventStockMerger payload: invalid field "${invalidField}"`,
+            );
+        }
     }
     return result;
 }

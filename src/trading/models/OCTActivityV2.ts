@@ -62,20 +62,24 @@ function containsInvalidDate(value: unknown): boolean {
     return false;
 }
 
+function findInvalidOCTActivityV2Field(value: unknown): string | null {
+    if (!isPlainObject(value)) return 'payload';
+    if (value['groupId'] !== undefined && typeof value['groupId'] !== 'string') return 'group_id';
+    if (!('systemDate' in value) || value['systemDate'] === undefined) return 'system_date';
+    if (!(value['systemDate'] instanceof Date) || Number.isNaN(value['systemDate'].getTime())) return 'system_date';
+    if (!('symbol' in value) || value['symbol'] === undefined) return 'symbol';
+    if (typeof value['symbol'] !== 'string') return 'symbol';
+    if (!('transferId' in value) || value['transferId'] === undefined) return 'transfer_id';
+    if (typeof value['transferId'] !== 'string') return 'transfer_id';
+    if (containsInvalidDate(value)) return 'payload';
+    return null;
+}
+
 /**
  * Check if a given object implements the OCTActivityV2 interface.
  */
 export function instanceOfOCTActivityV2(value: object): value is OCTActivityV2 {
-    if (!isPlainObject(value)) return false;
-    if (value['groupId'] !== undefined && typeof value['groupId'] !== 'string') return false;
-    if (!('systemDate' in value) || value['systemDate'] === undefined) return false;
-    if (!(value['systemDate'] instanceof Date) || Number.isNaN(value['systemDate'].getTime())) return false;
-    if (!('symbol' in value) || value['symbol'] === undefined) return false;
-    if (typeof value['symbol'] !== 'string') return false;
-    if (!('transferId' in value) || value['transferId'] === undefined) return false;
-    if (typeof value['transferId'] !== 'string') return false;
-    if (containsInvalidDate(value)) return false;
-    return true;
+    return findInvalidOCTActivityV2Field(value) === null;
 }
 
 export function OCTActivityV2FromJSON(json: any): OCTActivityV2 {
@@ -96,8 +100,15 @@ export function OCTActivityV2FromJSONTyped(json: any, ignoreDiscriminator: boole
         'symbol': json['symbol'],
         'transferId': json['transfer_id'],
     };
-    if (!ignoreDiscriminator && !instanceOfOCTActivityV2(result)) {
-        throw new TypeError('Invalid OCTActivityV2 payload');
+    if (!ignoreDiscriminator) {
+        const invalidField = findInvalidOCTActivityV2Field(result);
+        if (invalidField !== null) {
+            throw new TypeError(
+                invalidField === 'payload'
+                    ? 'Invalid OCTActivityV2 payload'
+                    : `Invalid OCTActivityV2 payload: invalid field "${invalidField}"`,
+            );
+        }
     }
     return result;
 }

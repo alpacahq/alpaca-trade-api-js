@@ -121,28 +121,32 @@ function containsInvalidDate(value: unknown): boolean {
     return false;
 }
 
+function findInvalidCaEventReorganizationField(value: unknown): string | null {
+    if (!isPlainObject(value)) return 'payload';
+    if (!('id' in value) || value['id'] === undefined) return 'id';
+    if (typeof value['id'] !== 'string') return 'id';
+    if (!('processDate' in value) || value['processDate'] === undefined) return 'process_date';
+    if (!(value['processDate'] instanceof Date) || Number.isNaN(value['processDate'].getTime())) return 'process_date';
+    if (value['cashRate'] !== undefined && typeof value['cashRate'] !== 'string') return 'cash_rate';
+    if (value['currency'] !== undefined && typeof value['currency'] !== 'string') return 'currency';
+    if (!('cusip' in value) || value['cusip'] === undefined) return 'cusip';
+    if (typeof value['cusip'] !== 'string') return 'cusip';
+    if (!('effectiveDate' in value) || value['effectiveDate'] === undefined) return 'effective_date';
+    if (!(value['effectiveDate'] instanceof Date) || Number.isNaN(value['effectiveDate'].getTime())) return 'effective_date';
+    if (value['isin'] !== undefined && typeof value['isin'] !== 'string') return 'isin';
+    if (value['payableDate'] !== undefined && (!(value['payableDate'] instanceof Date) || Number.isNaN(value['payableDate'].getTime()))) return 'payable_date';
+    if (value['stockMovements'] !== undefined && (!Array.isArray(value['stockMovements']) || !value['stockMovements'].every((item) => isPlainObject(item) && instanceOfCaEventReorganizationStockMovement(item)))) return 'stock_movements';
+    if (!('symbol' in value) || value['symbol'] === undefined) return 'symbol';
+    if (typeof value['symbol'] !== 'string') return 'symbol';
+    if (containsInvalidDate(value)) return 'payload';
+    return null;
+}
+
 /**
  * Check if a given object implements the CaEventReorganization interface.
  */
 export function instanceOfCaEventReorganization(value: object): value is CaEventReorganization {
-    if (!isPlainObject(value)) return false;
-    if (!('id' in value) || value['id'] === undefined) return false;
-    if (typeof value['id'] !== 'string') return false;
-    if (!('processDate' in value) || value['processDate'] === undefined) return false;
-    if (!(value['processDate'] instanceof Date) || Number.isNaN(value['processDate'].getTime())) return false;
-    if (value['cashRate'] !== undefined && typeof value['cashRate'] !== 'string') return false;
-    if (value['currency'] !== undefined && typeof value['currency'] !== 'string') return false;
-    if (!('cusip' in value) || value['cusip'] === undefined) return false;
-    if (typeof value['cusip'] !== 'string') return false;
-    if (!('effectiveDate' in value) || value['effectiveDate'] === undefined) return false;
-    if (!(value['effectiveDate'] instanceof Date) || Number.isNaN(value['effectiveDate'].getTime())) return false;
-    if (value['isin'] !== undefined && typeof value['isin'] !== 'string') return false;
-    if (value['payableDate'] !== undefined && (!(value['payableDate'] instanceof Date) || Number.isNaN(value['payableDate'].getTime()))) return false;
-    if (value['stockMovements'] !== undefined && (!Array.isArray(value['stockMovements']) || !value['stockMovements'].every((item) => isPlainObject(item) && instanceOfCaEventReorganizationStockMovement(item)))) return false;
-    if (!('symbol' in value) || value['symbol'] === undefined) return false;
-    if (typeof value['symbol'] !== 'string') return false;
-    if (containsInvalidDate(value)) return false;
-    return true;
+    return findInvalidCaEventReorganizationField(value) === null;
 }
 
 export function CaEventReorganizationFromJSON(json: any): CaEventReorganization {
@@ -169,8 +173,15 @@ export function CaEventReorganizationFromJSONTyped(json: any, ignoreDiscriminato
         'stockMovements': json['stock_movements'] == null ? undefined : ((Array.isArray(json['stock_movements']) ? (json['stock_movements'] as Array<any>).map(CaEventReorganizationStockMovementFromJSON) : (json['stock_movements'] as any))),
         'symbol': json['symbol'],
     };
-    if (!ignoreDiscriminator && !instanceOfCaEventReorganization(result)) {
-        throw new TypeError('Invalid CaEventReorganization payload');
+    if (!ignoreDiscriminator) {
+        const invalidField = findInvalidCaEventReorganizationField(result);
+        if (invalidField !== null) {
+            throw new TypeError(
+                invalidField === 'payload'
+                    ? 'Invalid CaEventReorganization payload'
+                    : `Invalid CaEventReorganization payload: invalid field "${invalidField}"`,
+            );
+        }
     }
     return result;
 }

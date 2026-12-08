@@ -119,25 +119,29 @@ function containsInvalidDate(value: unknown): boolean {
     return false;
 }
 
+function findInvalidCorporateActionEventStockAndCashMergerField(value: unknown): string | null {
+    if (!isPlainObject(value)) return 'payload';
+    if (!('action' in value) || value['action'] === undefined) return 'action';
+    if (!instanceOfCorporateActionEventAction(value['action'])) return 'action';
+    if (!('at' in value) || value['at'] === undefined) return 'at';
+    if (!(value['at'] instanceof Date) || Number.isNaN(value['at'].getTime())) return 'at';
+    if (!('eventId' in value) || value['eventId'] === undefined) return 'event_id';
+    if (typeof value['eventId'] !== 'string') return 'event_id';
+    if (!('region' in value) || value['region'] === undefined) return 'region';
+    if (!instanceOfCorporateActionEventRegion(value['region'])) return 'region';
+    if (!('ca' in value) || value['ca'] === undefined) return 'ca';
+    if (!isPlainObject(value['ca']) || !instanceOfCaEventStockAndCashMerger(value['ca'])) return 'ca';
+    if (!('eventType' in value) || value['eventType'] === undefined) return 'event_type';
+    if (!(Object.values(CorporateActionEventStockAndCashMergerEventTypeEnum) as unknown[]).includes(value['eventType'])) return 'event_type';
+    if (containsInvalidDate(value)) return 'payload';
+    return null;
+}
+
 /**
  * Check if a given object implements the CorporateActionEventStockAndCashMerger interface.
  */
 export function instanceOfCorporateActionEventStockAndCashMerger(value: object): value is CorporateActionEventStockAndCashMerger {
-    if (!isPlainObject(value)) return false;
-    if (!('action' in value) || value['action'] === undefined) return false;
-    if (!instanceOfCorporateActionEventAction(value['action'])) return false;
-    if (!('at' in value) || value['at'] === undefined) return false;
-    if (!(value['at'] instanceof Date) || Number.isNaN(value['at'].getTime())) return false;
-    if (!('eventId' in value) || value['eventId'] === undefined) return false;
-    if (typeof value['eventId'] !== 'string') return false;
-    if (!('region' in value) || value['region'] === undefined) return false;
-    if (!instanceOfCorporateActionEventRegion(value['region'])) return false;
-    if (!('ca' in value) || value['ca'] === undefined) return false;
-    if (!isPlainObject(value['ca']) || !instanceOfCaEventStockAndCashMerger(value['ca'])) return false;
-    if (!('eventType' in value) || value['eventType'] === undefined) return false;
-    if (!(Object.values(CorporateActionEventStockAndCashMergerEventTypeEnum) as unknown[]).includes(value['eventType'])) return false;
-    if (containsInvalidDate(value)) return false;
-    return true;
+    return findInvalidCorporateActionEventStockAndCashMergerField(value) === null;
 }
 
 export function CorporateActionEventStockAndCashMergerFromJSON(json: any): CorporateActionEventStockAndCashMerger {
@@ -160,8 +164,15 @@ export function CorporateActionEventStockAndCashMergerFromJSONTyped(json: any, i
         'ca': (isPlainObject(json['ca']) ? CaEventStockAndCashMergerFromJSON(json['ca']) : (json['ca'] as any)),
         'eventType': json['event_type'],
     };
-    if (!ignoreDiscriminator && !instanceOfCorporateActionEventStockAndCashMerger(result)) {
-        throw new TypeError('Invalid CorporateActionEventStockAndCashMerger payload');
+    if (!ignoreDiscriminator) {
+        const invalidField = findInvalidCorporateActionEventStockAndCashMergerField(result);
+        if (invalidField !== null) {
+            throw new TypeError(
+                invalidField === 'payload'
+                    ? 'Invalid CorporateActionEventStockAndCashMerger payload'
+                    : `Invalid CorporateActionEventStockAndCashMerger payload: invalid field "${invalidField}"`,
+            );
+        }
     }
     return result;
 }

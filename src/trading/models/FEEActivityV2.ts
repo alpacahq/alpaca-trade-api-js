@@ -74,20 +74,24 @@ function containsInvalidDate(value: unknown): boolean {
     return false;
 }
 
+function findInvalidFEEActivityV2Field(value: unknown): string | null {
+    if (!isPlainObject(value)) return 'payload';
+    if (value['groupId'] !== undefined && typeof value['groupId'] !== 'string') return 'group_id';
+    if (!('systemDate' in value) || value['systemDate'] === undefined) return 'system_date';
+    if (!(value['systemDate'] instanceof Date) || Number.isNaN(value['systemDate'].getTime())) return 'system_date';
+    if (value['executionId'] !== undefined && typeof value['executionId'] !== 'string') return 'execution_id';
+    if (value['orderId'] !== undefined && typeof value['orderId'] !== 'string') return 'order_id';
+    if (value['parentId'] !== undefined && typeof value['parentId'] !== 'string') return 'parent_id';
+    if (value['swapRate'] !== undefined && typeof value['swapRate'] !== 'string') return 'swap_rate';
+    if (containsInvalidDate(value)) return 'payload';
+    return null;
+}
+
 /**
  * Check if a given object implements the FEEActivityV2 interface.
  */
 export function instanceOfFEEActivityV2(value: object): value is FEEActivityV2 {
-    if (!isPlainObject(value)) return false;
-    if (value['groupId'] !== undefined && typeof value['groupId'] !== 'string') return false;
-    if (!('systemDate' in value) || value['systemDate'] === undefined) return false;
-    if (!(value['systemDate'] instanceof Date) || Number.isNaN(value['systemDate'].getTime())) return false;
-    if (value['executionId'] !== undefined && typeof value['executionId'] !== 'string') return false;
-    if (value['orderId'] !== undefined && typeof value['orderId'] !== 'string') return false;
-    if (value['parentId'] !== undefined && typeof value['parentId'] !== 'string') return false;
-    if (value['swapRate'] !== undefined && typeof value['swapRate'] !== 'string') return false;
-    if (containsInvalidDate(value)) return false;
-    return true;
+    return findInvalidFEEActivityV2Field(value) === null;
 }
 
 export function FEEActivityV2FromJSON(json: any): FEEActivityV2 {
@@ -110,8 +114,15 @@ export function FEEActivityV2FromJSONTyped(json: any, ignoreDiscriminator: boole
         'parentId': json['parent_id'] == null ? undefined : json['parent_id'],
         'swapRate': json['swap_rate'] == null ? undefined : json['swap_rate'],
     };
-    if (!ignoreDiscriminator && !instanceOfFEEActivityV2(result)) {
-        throw new TypeError('Invalid FEEActivityV2 payload');
+    if (!ignoreDiscriminator) {
+        const invalidField = findInvalidFEEActivityV2Field(result);
+        if (invalidField !== null) {
+            throw new TypeError(
+                invalidField === 'payload'
+                    ? 'Invalid FEEActivityV2 payload'
+                    : `Invalid FEEActivityV2 payload: invalid field "${invalidField}"`,
+            );
+        }
     }
     return result;
 }

@@ -80,26 +80,30 @@ function containsInvalidDate(value: unknown): boolean {
     return false;
 }
 
+function findInvalidFixedIncomeRedemptionActivityV2Field(value: unknown): string | null {
+    if (!isPlainObject(value)) return 'payload';
+    if (value['groupId'] !== undefined && typeof value['groupId'] !== 'string') return 'group_id';
+    if (!('systemDate' in value) || value['systemDate'] === undefined) return 'system_date';
+    if (!(value['systemDate'] instanceof Date) || Number.isNaN(value['systemDate'].getTime())) return 'system_date';
+    if (!('caId' in value) || value['caId'] === undefined) return 'ca_id';
+    if (typeof value['caId'] !== 'string') return 'ca_id';
+    if (!('cashPayout' in value) || value['cashPayout'] === undefined) return 'cash_payout';
+    if (typeof value['cashPayout'] !== 'string') return 'cash_payout';
+    if (!('cusip' in value) || value['cusip'] === undefined) return 'cusip';
+    if (typeof value['cusip'] !== 'string') return 'cusip';
+    if (!('paymentDate' in value) || value['paymentDate'] === undefined) return 'payment_date';
+    if (!(value['paymentDate'] instanceof Date) || Number.isNaN(value['paymentDate'].getTime())) return 'payment_date';
+    if (!('qty' in value) || value['qty'] === undefined) return 'qty';
+    if (typeof value['qty'] !== 'string') return 'qty';
+    if (containsInvalidDate(value)) return 'payload';
+    return null;
+}
+
 /**
  * Check if a given object implements the FixedIncomeRedemptionActivityV2 interface.
  */
 export function instanceOfFixedIncomeRedemptionActivityV2(value: object): value is FixedIncomeRedemptionActivityV2 {
-    if (!isPlainObject(value)) return false;
-    if (value['groupId'] !== undefined && typeof value['groupId'] !== 'string') return false;
-    if (!('systemDate' in value) || value['systemDate'] === undefined) return false;
-    if (!(value['systemDate'] instanceof Date) || Number.isNaN(value['systemDate'].getTime())) return false;
-    if (!('caId' in value) || value['caId'] === undefined) return false;
-    if (typeof value['caId'] !== 'string') return false;
-    if (!('cashPayout' in value) || value['cashPayout'] === undefined) return false;
-    if (typeof value['cashPayout'] !== 'string') return false;
-    if (!('cusip' in value) || value['cusip'] === undefined) return false;
-    if (typeof value['cusip'] !== 'string') return false;
-    if (!('paymentDate' in value) || value['paymentDate'] === undefined) return false;
-    if (!(value['paymentDate'] instanceof Date) || Number.isNaN(value['paymentDate'].getTime())) return false;
-    if (!('qty' in value) || value['qty'] === undefined) return false;
-    if (typeof value['qty'] !== 'string') return false;
-    if (containsInvalidDate(value)) return false;
-    return true;
+    return findInvalidFixedIncomeRedemptionActivityV2Field(value) === null;
 }
 
 export function FixedIncomeRedemptionActivityV2FromJSON(json: any): FixedIncomeRedemptionActivityV2 {
@@ -123,8 +127,15 @@ export function FixedIncomeRedemptionActivityV2FromJSONTyped(json: any, ignoreDi
         'paymentDate': (typeof json['payment_date'] === 'string' ? new Date(json['payment_date']) : new Date(NaN)),
         'qty': json['qty'],
     };
-    if (!ignoreDiscriminator && !instanceOfFixedIncomeRedemptionActivityV2(result)) {
-        throw new TypeError('Invalid FixedIncomeRedemptionActivityV2 payload');
+    if (!ignoreDiscriminator) {
+        const invalidField = findInvalidFixedIncomeRedemptionActivityV2Field(result);
+        if (invalidField !== null) {
+            throw new TypeError(
+                invalidField === 'payload'
+                    ? 'Invalid FixedIncomeRedemptionActivityV2 payload'
+                    : `Invalid FixedIncomeRedemptionActivityV2 payload: invalid field "${invalidField}"`,
+            );
+        }
     }
     return result;
 }

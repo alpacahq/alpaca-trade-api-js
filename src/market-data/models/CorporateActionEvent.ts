@@ -179,112 +179,304 @@ export function CorporateActionEventFromJSONTyped(json: any, ignoreDiscriminator
     }
     switch (json['event_type']) {
         case 'capital_gains_distribution_corporateaction_event': {
-            const value = Object.assign({}, CorporateActionEventCapitalGainsDistributionFromJSONTyped(json, true), { eventType: 'capital_gains_distribution_corporateaction_event' } as const);
+            let base: CorporateActionEventCapitalGainsDistribution;
+            try {
+                base = CorporateActionEventCapitalGainsDistributionFromJSONTyped(json, false);
+            } catch (err) {
+                if (err instanceof TypeError) {
+                    const suffix = err.message.startsWith('Invalid CorporateActionEventCapitalGainsDistribution payload')
+                        ? err.message.slice('Invalid CorporateActionEventCapitalGainsDistribution payload'.length)
+                        : `: ${err.message}`;
+                    throw new TypeError(`Invalid CorporateActionEvent payload for discriminator "capital_gains_distribution_corporateaction_event"${suffix}`);
+                }
+                throw err;
+            }
+            const value = Object.assign({}, base, { eventType: 'capital_gains_distribution_corporateaction_event' } as const);
             if (!instanceOfCorporateActionEventCapitalGainsDistribution(value)) {
                 throw new TypeError('Invalid CorporateActionEvent payload for discriminator "capital_gains_distribution_corporateaction_event"');
             }
             return value;
         }
         case 'cash_dividend_corporateaction_event': {
-            const value = Object.assign({}, CorporateActionEventCashDividendFromJSONTyped(json, true), { eventType: 'cash_dividend_corporateaction_event' } as const);
+            let base: CorporateActionEventCashDividend;
+            try {
+                base = CorporateActionEventCashDividendFromJSONTyped(json, false);
+            } catch (err) {
+                if (err instanceof TypeError) {
+                    const suffix = err.message.startsWith('Invalid CorporateActionEventCashDividend payload')
+                        ? err.message.slice('Invalid CorporateActionEventCashDividend payload'.length)
+                        : `: ${err.message}`;
+                    throw new TypeError(`Invalid CorporateActionEvent payload for discriminator "cash_dividend_corporateaction_event"${suffix}`);
+                }
+                throw err;
+            }
+            const value = Object.assign({}, base, { eventType: 'cash_dividend_corporateaction_event' } as const);
             if (!instanceOfCorporateActionEventCashDividend(value)) {
                 throw new TypeError('Invalid CorporateActionEvent payload for discriminator "cash_dividend_corporateaction_event"');
             }
             return value;
         }
         case 'cash_merger_corporateaction_event': {
-            const value = Object.assign({}, CorporateActionEventCashMergerFromJSONTyped(json, true), { eventType: 'cash_merger_corporateaction_event' } as const);
+            let base: CorporateActionEventCashMerger;
+            try {
+                base = CorporateActionEventCashMergerFromJSONTyped(json, false);
+            } catch (err) {
+                if (err instanceof TypeError) {
+                    const suffix = err.message.startsWith('Invalid CorporateActionEventCashMerger payload')
+                        ? err.message.slice('Invalid CorporateActionEventCashMerger payload'.length)
+                        : `: ${err.message}`;
+                    throw new TypeError(`Invalid CorporateActionEvent payload for discriminator "cash_merger_corporateaction_event"${suffix}`);
+                }
+                throw err;
+            }
+            const value = Object.assign({}, base, { eventType: 'cash_merger_corporateaction_event' } as const);
             if (!instanceOfCorporateActionEventCashMerger(value)) {
                 throw new TypeError('Invalid CorporateActionEvent payload for discriminator "cash_merger_corporateaction_event"');
             }
             return value;
         }
         case 'equity_partial_call_corporateaction_event': {
-            const value = Object.assign({}, CorporateActionEventEquityPartialCallFromJSONTyped(json, true), { eventType: 'equity_partial_call_corporateaction_event' } as const);
+            let base: CorporateActionEventEquityPartialCall;
+            try {
+                base = CorporateActionEventEquityPartialCallFromJSONTyped(json, false);
+            } catch (err) {
+                if (err instanceof TypeError) {
+                    const suffix = err.message.startsWith('Invalid CorporateActionEventEquityPartialCall payload')
+                        ? err.message.slice('Invalid CorporateActionEventEquityPartialCall payload'.length)
+                        : `: ${err.message}`;
+                    throw new TypeError(`Invalid CorporateActionEvent payload for discriminator "equity_partial_call_corporateaction_event"${suffix}`);
+                }
+                throw err;
+            }
+            const value = Object.assign({}, base, { eventType: 'equity_partial_call_corporateaction_event' } as const);
             if (!instanceOfCorporateActionEventEquityPartialCall(value)) {
                 throw new TypeError('Invalid CorporateActionEvent payload for discriminator "equity_partial_call_corporateaction_event"');
             }
             return value;
         }
         case 'forward_split_corporateaction_event': {
-            const value = Object.assign({}, CorporateActionEventForwardSplitFromJSONTyped(json, true), { eventType: 'forward_split_corporateaction_event' } as const);
+            let base: CorporateActionEventForwardSplit;
+            try {
+                base = CorporateActionEventForwardSplitFromJSONTyped(json, false);
+            } catch (err) {
+                if (err instanceof TypeError) {
+                    const suffix = err.message.startsWith('Invalid CorporateActionEventForwardSplit payload')
+                        ? err.message.slice('Invalid CorporateActionEventForwardSplit payload'.length)
+                        : `: ${err.message}`;
+                    throw new TypeError(`Invalid CorporateActionEvent payload for discriminator "forward_split_corporateaction_event"${suffix}`);
+                }
+                throw err;
+            }
+            const value = Object.assign({}, base, { eventType: 'forward_split_corporateaction_event' } as const);
             if (!instanceOfCorporateActionEventForwardSplit(value)) {
                 throw new TypeError('Invalid CorporateActionEvent payload for discriminator "forward_split_corporateaction_event"');
             }
             return value;
         }
         case 'name_change_corporateaction_event': {
-            const value = Object.assign({}, CorporateActionEventNameChangeFromJSONTyped(json, true), { eventType: 'name_change_corporateaction_event' } as const);
+            let base: CorporateActionEventNameChange;
+            try {
+                base = CorporateActionEventNameChangeFromJSONTyped(json, false);
+            } catch (err) {
+                if (err instanceof TypeError) {
+                    const suffix = err.message.startsWith('Invalid CorporateActionEventNameChange payload')
+                        ? err.message.slice('Invalid CorporateActionEventNameChange payload'.length)
+                        : `: ${err.message}`;
+                    throw new TypeError(`Invalid CorporateActionEvent payload for discriminator "name_change_corporateaction_event"${suffix}`);
+                }
+                throw err;
+            }
+            const value = Object.assign({}, base, { eventType: 'name_change_corporateaction_event' } as const);
             if (!instanceOfCorporateActionEventNameChange(value)) {
                 throw new TypeError('Invalid CorporateActionEvent payload for discriminator "name_change_corporateaction_event"');
             }
             return value;
         }
         case 'redemption_corporateaction_event': {
-            const value = Object.assign({}, CorporateActionEventRedemptionFromJSONTyped(json, true), { eventType: 'redemption_corporateaction_event' } as const);
+            let base: CorporateActionEventRedemption;
+            try {
+                base = CorporateActionEventRedemptionFromJSONTyped(json, false);
+            } catch (err) {
+                if (err instanceof TypeError) {
+                    const suffix = err.message.startsWith('Invalid CorporateActionEventRedemption payload')
+                        ? err.message.slice('Invalid CorporateActionEventRedemption payload'.length)
+                        : `: ${err.message}`;
+                    throw new TypeError(`Invalid CorporateActionEvent payload for discriminator "redemption_corporateaction_event"${suffix}`);
+                }
+                throw err;
+            }
+            const value = Object.assign({}, base, { eventType: 'redemption_corporateaction_event' } as const);
             if (!instanceOfCorporateActionEventRedemption(value)) {
                 throw new TypeError('Invalid CorporateActionEvent payload for discriminator "redemption_corporateaction_event"');
             }
             return value;
         }
         case 'reorganization_corporateaction_event': {
-            const value = Object.assign({}, CorporateActionEventReorganizationFromJSONTyped(json, true), { eventType: 'reorganization_corporateaction_event' } as const);
+            let base: CorporateActionEventReorganization;
+            try {
+                base = CorporateActionEventReorganizationFromJSONTyped(json, false);
+            } catch (err) {
+                if (err instanceof TypeError) {
+                    const suffix = err.message.startsWith('Invalid CorporateActionEventReorganization payload')
+                        ? err.message.slice('Invalid CorporateActionEventReorganization payload'.length)
+                        : `: ${err.message}`;
+                    throw new TypeError(`Invalid CorporateActionEvent payload for discriminator "reorganization_corporateaction_event"${suffix}`);
+                }
+                throw err;
+            }
+            const value = Object.assign({}, base, { eventType: 'reorganization_corporateaction_event' } as const);
             if (!instanceOfCorporateActionEventReorganization(value)) {
                 throw new TypeError('Invalid CorporateActionEvent payload for discriminator "reorganization_corporateaction_event"');
             }
             return value;
         }
         case 'reverse_split_corporateaction_event': {
-            const value = Object.assign({}, CorporateActionEventReverseSplitFromJSONTyped(json, true), { eventType: 'reverse_split_corporateaction_event' } as const);
+            let base: CorporateActionEventReverseSplit;
+            try {
+                base = CorporateActionEventReverseSplitFromJSONTyped(json, false);
+            } catch (err) {
+                if (err instanceof TypeError) {
+                    const suffix = err.message.startsWith('Invalid CorporateActionEventReverseSplit payload')
+                        ? err.message.slice('Invalid CorporateActionEventReverseSplit payload'.length)
+                        : `: ${err.message}`;
+                    throw new TypeError(`Invalid CorporateActionEvent payload for discriminator "reverse_split_corporateaction_event"${suffix}`);
+                }
+                throw err;
+            }
+            const value = Object.assign({}, base, { eventType: 'reverse_split_corporateaction_event' } as const);
             if (!instanceOfCorporateActionEventReverseSplit(value)) {
                 throw new TypeError('Invalid CorporateActionEvent payload for discriminator "reverse_split_corporateaction_event"');
             }
             return value;
         }
         case 'rights_distribution_corporateaction_event': {
-            const value = Object.assign({}, CorporateActionEventRightsDistributionFromJSONTyped(json, true), { eventType: 'rights_distribution_corporateaction_event' } as const);
+            let base: CorporateActionEventRightsDistribution;
+            try {
+                base = CorporateActionEventRightsDistributionFromJSONTyped(json, false);
+            } catch (err) {
+                if (err instanceof TypeError) {
+                    const suffix = err.message.startsWith('Invalid CorporateActionEventRightsDistribution payload')
+                        ? err.message.slice('Invalid CorporateActionEventRightsDistribution payload'.length)
+                        : `: ${err.message}`;
+                    throw new TypeError(`Invalid CorporateActionEvent payload for discriminator "rights_distribution_corporateaction_event"${suffix}`);
+                }
+                throw err;
+            }
+            const value = Object.assign({}, base, { eventType: 'rights_distribution_corporateaction_event' } as const);
             if (!instanceOfCorporateActionEventRightsDistribution(value)) {
                 throw new TypeError('Invalid CorporateActionEvent payload for discriminator "rights_distribution_corporateaction_event"');
             }
             return value;
         }
         case 'spin_off_corporateaction_event': {
-            const value = Object.assign({}, CorporateActionEventSpinOffFromJSONTyped(json, true), { eventType: 'spin_off_corporateaction_event' } as const);
+            let base: CorporateActionEventSpinOff;
+            try {
+                base = CorporateActionEventSpinOffFromJSONTyped(json, false);
+            } catch (err) {
+                if (err instanceof TypeError) {
+                    const suffix = err.message.startsWith('Invalid CorporateActionEventSpinOff payload')
+                        ? err.message.slice('Invalid CorporateActionEventSpinOff payload'.length)
+                        : `: ${err.message}`;
+                    throw new TypeError(`Invalid CorporateActionEvent payload for discriminator "spin_off_corporateaction_event"${suffix}`);
+                }
+                throw err;
+            }
+            const value = Object.assign({}, base, { eventType: 'spin_off_corporateaction_event' } as const);
             if (!instanceOfCorporateActionEventSpinOff(value)) {
                 throw new TypeError('Invalid CorporateActionEvent payload for discriminator "spin_off_corporateaction_event"');
             }
             return value;
         }
         case 'stock_and_cash_merger_corporateaction_event': {
-            const value = Object.assign({}, CorporateActionEventStockAndCashMergerFromJSONTyped(json, true), { eventType: 'stock_and_cash_merger_corporateaction_event' } as const);
+            let base: CorporateActionEventStockAndCashMerger;
+            try {
+                base = CorporateActionEventStockAndCashMergerFromJSONTyped(json, false);
+            } catch (err) {
+                if (err instanceof TypeError) {
+                    const suffix = err.message.startsWith('Invalid CorporateActionEventStockAndCashMerger payload')
+                        ? err.message.slice('Invalid CorporateActionEventStockAndCashMerger payload'.length)
+                        : `: ${err.message}`;
+                    throw new TypeError(`Invalid CorporateActionEvent payload for discriminator "stock_and_cash_merger_corporateaction_event"${suffix}`);
+                }
+                throw err;
+            }
+            const value = Object.assign({}, base, { eventType: 'stock_and_cash_merger_corporateaction_event' } as const);
             if (!instanceOfCorporateActionEventStockAndCashMerger(value)) {
                 throw new TypeError('Invalid CorporateActionEvent payload for discriminator "stock_and_cash_merger_corporateaction_event"');
             }
             return value;
         }
         case 'stock_dividend_corporateaction_event': {
-            const value = Object.assign({}, CorporateActionEventStockDividendFromJSONTyped(json, true), { eventType: 'stock_dividend_corporateaction_event' } as const);
+            let base: CorporateActionEventStockDividend;
+            try {
+                base = CorporateActionEventStockDividendFromJSONTyped(json, false);
+            } catch (err) {
+                if (err instanceof TypeError) {
+                    const suffix = err.message.startsWith('Invalid CorporateActionEventStockDividend payload')
+                        ? err.message.slice('Invalid CorporateActionEventStockDividend payload'.length)
+                        : `: ${err.message}`;
+                    throw new TypeError(`Invalid CorporateActionEvent payload for discriminator "stock_dividend_corporateaction_event"${suffix}`);
+                }
+                throw err;
+            }
+            const value = Object.assign({}, base, { eventType: 'stock_dividend_corporateaction_event' } as const);
             if (!instanceOfCorporateActionEventStockDividend(value)) {
                 throw new TypeError('Invalid CorporateActionEvent payload for discriminator "stock_dividend_corporateaction_event"');
             }
             return value;
         }
         case 'stock_merger_corporateaction_event': {
-            const value = Object.assign({}, CorporateActionEventStockMergerFromJSONTyped(json, true), { eventType: 'stock_merger_corporateaction_event' } as const);
+            let base: CorporateActionEventStockMerger;
+            try {
+                base = CorporateActionEventStockMergerFromJSONTyped(json, false);
+            } catch (err) {
+                if (err instanceof TypeError) {
+                    const suffix = err.message.startsWith('Invalid CorporateActionEventStockMerger payload')
+                        ? err.message.slice('Invalid CorporateActionEventStockMerger payload'.length)
+                        : `: ${err.message}`;
+                    throw new TypeError(`Invalid CorporateActionEvent payload for discriminator "stock_merger_corporateaction_event"${suffix}`);
+                }
+                throw err;
+            }
+            const value = Object.assign({}, base, { eventType: 'stock_merger_corporateaction_event' } as const);
             if (!instanceOfCorporateActionEventStockMerger(value)) {
                 throw new TypeError('Invalid CorporateActionEvent payload for discriminator "stock_merger_corporateaction_event"');
             }
             return value;
         }
         case 'unit_split_corporateaction_event': {
-            const value = Object.assign({}, CorporateActionEventUnitSplitFromJSONTyped(json, true), { eventType: 'unit_split_corporateaction_event' } as const);
+            let base: CorporateActionEventUnitSplit;
+            try {
+                base = CorporateActionEventUnitSplitFromJSONTyped(json, false);
+            } catch (err) {
+                if (err instanceof TypeError) {
+                    const suffix = err.message.startsWith('Invalid CorporateActionEventUnitSplit payload')
+                        ? err.message.slice('Invalid CorporateActionEventUnitSplit payload'.length)
+                        : `: ${err.message}`;
+                    throw new TypeError(`Invalid CorporateActionEvent payload for discriminator "unit_split_corporateaction_event"${suffix}`);
+                }
+                throw err;
+            }
+            const value = Object.assign({}, base, { eventType: 'unit_split_corporateaction_event' } as const);
             if (!instanceOfCorporateActionEventUnitSplit(value)) {
                 throw new TypeError('Invalid CorporateActionEvent payload for discriminator "unit_split_corporateaction_event"');
             }
             return value;
         }
         case 'worthless_removal_corporateaction_event': {
-            const value = Object.assign({}, CorporateActionEventWorthlessRemovalFromJSONTyped(json, true), { eventType: 'worthless_removal_corporateaction_event' } as const);
+            let base: CorporateActionEventWorthlessRemoval;
+            try {
+                base = CorporateActionEventWorthlessRemovalFromJSONTyped(json, false);
+            } catch (err) {
+                if (err instanceof TypeError) {
+                    const suffix = err.message.startsWith('Invalid CorporateActionEventWorthlessRemoval payload')
+                        ? err.message.slice('Invalid CorporateActionEventWorthlessRemoval payload'.length)
+                        : `: ${err.message}`;
+                    throw new TypeError(`Invalid CorporateActionEvent payload for discriminator "worthless_removal_corporateaction_event"${suffix}`);
+                }
+                throw err;
+            }
+            const value = Object.assign({}, base, { eventType: 'worthless_removal_corporateaction_event' } as const);
             if (!instanceOfCorporateActionEventWorthlessRemoval(value)) {
                 throw new TypeError('Invalid CorporateActionEvent payload for discriminator "worthless_removal_corporateaction_event"');
             }

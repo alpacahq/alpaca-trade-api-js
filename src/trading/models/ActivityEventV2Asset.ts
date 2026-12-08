@@ -62,17 +62,21 @@ function containsInvalidDate(value: unknown): boolean {
     return false;
 }
 
+function findInvalidActivityEventV2AssetField(value: unknown): string | null {
+    if (!isPlainObject(value)) return 'payload';
+    if (value['cusip'] !== undefined && typeof value['cusip'] !== 'string') return 'cusip';
+    if (value['id'] !== undefined && typeof value['id'] !== 'string') return 'id';
+    if (value['isin'] !== undefined && typeof value['isin'] !== 'string') return 'isin';
+    if (value['symbol'] !== undefined && typeof value['symbol'] !== 'string') return 'symbol';
+    if (containsInvalidDate(value)) return 'payload';
+    return null;
+}
+
 /**
  * Check if a given object implements the ActivityEventV2Asset interface.
  */
 export function instanceOfActivityEventV2Asset(value: object): value is ActivityEventV2Asset {
-    if (!isPlainObject(value)) return false;
-    if (value['cusip'] !== undefined && typeof value['cusip'] !== 'string') return false;
-    if (value['id'] !== undefined && typeof value['id'] !== 'string') return false;
-    if (value['isin'] !== undefined && typeof value['isin'] !== 'string') return false;
-    if (value['symbol'] !== undefined && typeof value['symbol'] !== 'string') return false;
-    if (containsInvalidDate(value)) return false;
-    return true;
+    return findInvalidActivityEventV2AssetField(value) === null;
 }
 
 export function ActivityEventV2AssetFromJSON(json: any): ActivityEventV2Asset {
@@ -93,8 +97,15 @@ export function ActivityEventV2AssetFromJSONTyped(json: any, ignoreDiscriminator
         'isin': json['isin'] == null ? undefined : json['isin'],
         'symbol': json['symbol'] == null ? undefined : json['symbol'],
     };
-    if (!ignoreDiscriminator && !instanceOfActivityEventV2Asset(result)) {
-        throw new TypeError('Invalid ActivityEventV2Asset payload');
+    if (!ignoreDiscriminator) {
+        const invalidField = findInvalidActivityEventV2AssetField(result);
+        if (invalidField !== null) {
+            throw new TypeError(
+                invalidField === 'payload'
+                    ? 'Invalid ActivityEventV2Asset payload'
+                    : `Invalid ActivityEventV2Asset payload: invalid field "${invalidField}"`,
+            );
+        }
     }
     return result;
 }

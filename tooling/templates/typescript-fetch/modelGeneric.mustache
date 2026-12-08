@@ -333,14 +333,18 @@ function activityEventV2DetailsFromJSON(
         case 'nta':
             return ActivityV2DetailNTAFromJSON(json);
         case 'invalid':
-            throw new TypeError('Invalid ActivityEventV2 payload');
+            throw new TypeError(
+                typeof activityType !== 'string' || activityType.length === 0
+                    ? 'Invalid ActivityEventV2 payload: invalid field "activity_type"'
+                    : 'Invalid ActivityEventV2 payload: invalid field "activity_subtype"',
+            );
     }
 }
 
-function isValidActivityEventV2Details(value: Record<string, any>): boolean {
+function findInvalidActivityEventV2DetailsField(value: Record<string, any>): string | null {
     const details = value['details'];
     if (!isPlainObject(details)) {
-        return false;
+        return 'details';
     }
     const resolution = resolveActivityEventV2DetailVariant(
         value['activityType'],
@@ -348,77 +352,74 @@ function isValidActivityEventV2Details(value: Record<string, any>): boolean {
     );
     switch (resolution.kind) {
         case 'trd':
-            return instanceOfActivityV2DetailTRD(details);
+            return instanceOfActivityV2DetailTRD(details) ? null : 'details';
         case 'nta-variant':
             return instanceOfActivityV2DetailNTAForVariant(
                 details,
                 resolution.variant,
-            );
+            )
+                ? null
+                : 'details';
         case 'nta':
-            return instanceOfActivityV2DetailNTA(details);
+            return instanceOfActivityV2DetailNTA(details) ? null : 'details';
         case 'invalid':
-            return false;
+            return typeof value['activityType'] !== 'string' ||
+                value['activityType'].length === 0
+                ? 'activity_type'
+                : 'activity_subtype';
     }
 }
 {{/vendorExtensions.x-ts-activity-event-v2}}
 
-{{/vendorExtensions.x-ts-strict-sse-model}}
-/**
- * Check if a given object implements the {{classname}} interface.
- */
-export function instanceOf{{classname}}(value: object): value is {{classname}} {
-    {{#vendorExtensions.x-ts-travel-rule-info}}
-    return isValid{{classname}}(value as Record<string, unknown>);
-    {{/vendorExtensions.x-ts-travel-rule-info}}
-    {{^vendorExtensions.x-ts-travel-rule-info}}
-    {{#vendorExtensions.x-ts-strict-sse-model}}
-    if (!isPlainObject(value)) return false;
+{{^vendorExtensions.x-ts-travel-rule-info}}
+function findInvalid{{classname}}Field(value: unknown): string | null {
+    if (!isPlainObject(value)) return 'payload';
     {{#vars}}
     {{#required}}
-    if (!('{{name}}' in value) || value['{{name}}'] === undefined) return false;
+    if (!('{{name}}' in value) || value['{{name}}'] === undefined) return '{{baseName}}';
     {{#isDateType}}
-    if (!(value['{{name}}'] instanceof Date) || Number.isNaN(value['{{name}}'].getTime())) return false;
+    if (!(value['{{name}}'] instanceof Date) || Number.isNaN(value['{{name}}'].getTime())) return '{{baseName}}';
     {{/isDateType}}
     {{#isDateTimeType}}
-    if (!(value['{{name}}'] instanceof Date) || Number.isNaN(value['{{name}}'].getTime())) return false;
+    if (!(value['{{name}}'] instanceof Date) || Number.isNaN(value['{{name}}'].getTime())) return '{{baseName}}';
     {{/isDateTimeType}}
     {{^isDateType}}
     {{^isDateTimeType}}
     {{#isEnum}}
     {{^isArray}}
     {{^isMap}}
-    if (!(Object.values({{classname}}{{enumName}}) as unknown[]).includes(value['{{name}}'])) return false;
+    if (!(Object.values({{classname}}{{enumName}}) as unknown[]).includes(value['{{name}}'])) return '{{baseName}}';
     {{/isMap}}
     {{/isArray}}
     {{/isEnum}}
     {{^isEnum}}
     {{#isString}}
     {{^isEnumRef}}
-    if (typeof value['{{name}}'] !== 'string') return false;
+    if (typeof value['{{name}}'] !== 'string') return '{{baseName}}';
     {{/isEnumRef}}
     {{/isString}}
     {{#isBoolean}}
-    if (typeof value['{{name}}'] !== 'boolean') return false;
+    if (typeof value['{{name}}'] !== 'boolean') return '{{baseName}}';
     {{/isBoolean}}
     {{#isNumeric}}
-    if (typeof value['{{name}}'] !== 'number' || Number.isNaN(value['{{name}}'])) return false;
+    if (typeof value['{{name}}'] !== 'number' || Number.isNaN(value['{{name}}'])) return '{{baseName}}';
     {{/isNumeric}}
     {{/isEnum}}
     {{^isPrimitiveType}}
     {{#isArray}}
     {{^uniqueItems}}
-    if (!Array.isArray(value['{{name}}']) || !value['{{name}}'].every((item) => isPlainObject(item) && instanceOf{{#items}}{{datatype}}{{/items}}(item))) return false;
+    if (!Array.isArray(value['{{name}}']) || !value['{{name}}'].every((item) => isPlainObject(item) && instanceOf{{#items}}{{datatype}}{{/items}}(item))) return '{{baseName}}';
     {{/uniqueItems}}
     {{/isArray}}
     {{^isArray}}
     {{^isMap}}
     {{^isFreeFormObject}}
     {{#isEnumRef}}
-    if (!instanceOf{{datatype}}(value['{{name}}'])) return false;
+    if (!instanceOf{{datatype}}(value['{{name}}'])) return '{{baseName}}';
     {{/isEnumRef}}
     {{^isEnumRef}}
     {{^vendorExtensions.x-ts-activity-event-v2-details}}
-    if (!isPlainObject(value['{{name}}']) || !instanceOf{{datatype}}(value['{{name}}'])) return false;
+    if (!isPlainObject(value['{{name}}']) || !instanceOf{{datatype}}(value['{{name}}'])) return '{{baseName}}';
     {{/vendorExtensions.x-ts-activity-event-v2-details}}
     {{/isEnumRef}}
     {{/isFreeFormObject}}
@@ -430,17 +431,17 @@ export function instanceOf{{classname}}(value: object): value is {{classname}} {
     {{/required}}
     {{^required}}
     {{#isDateType}}
-    if (value['{{name}}'] !== undefined && (!(value['{{name}}'] instanceof Date) || Number.isNaN(value['{{name}}'].getTime()))) return false;
+    if (value['{{name}}'] !== undefined && (!(value['{{name}}'] instanceof Date) || Number.isNaN(value['{{name}}'].getTime()))) return '{{baseName}}';
     {{/isDateType}}
     {{#isDateTimeType}}
-    if (value['{{name}}'] !== undefined && (!(value['{{name}}'] instanceof Date) || Number.isNaN(value['{{name}}'].getTime()))) return false;
+    if (value['{{name}}'] !== undefined && (!(value['{{name}}'] instanceof Date) || Number.isNaN(value['{{name}}'].getTime()))) return '{{baseName}}';
     {{/isDateTimeType}}
     {{^isDateType}}
     {{^isDateTimeType}}
     {{#isEnum}}
     {{^isArray}}
     {{^isMap}}
-    if (value['{{name}}'] !== undefined{{#isNullable}} && value['{{name}}'] !== null{{/isNullable}} && !(Object.values({{classname}}{{enumName}}) as unknown[]).includes(value['{{name}}'])) return false;
+    if (value['{{name}}'] !== undefined{{#isNullable}} && value['{{name}}'] !== null{{/isNullable}} && !(Object.values({{classname}}{{enumName}}) as unknown[]).includes(value['{{name}}'])) return '{{baseName}}';
     {{/isMap}}
     {{/isArray}}
     {{/isEnum}}
@@ -448,32 +449,32 @@ export function instanceOf{{classname}}(value: object): value is {{classname}} {
     {{#isString}}
     {{^isEnumRef}}
     {{^vendorExtensions.x-ts-preserve-explicit-null}}
-    if (value['{{name}}'] !== undefined && typeof value['{{name}}'] !== 'string') return false;
+    if (value['{{name}}'] !== undefined && typeof value['{{name}}'] !== 'string') return '{{baseName}}';
     {{/vendorExtensions.x-ts-preserve-explicit-null}}
     {{/isEnumRef}}
     {{/isString}}
     {{#isBoolean}}
-    if (value['{{name}}'] !== undefined && typeof value['{{name}}'] !== 'boolean') return false;
+    if (value['{{name}}'] !== undefined && typeof value['{{name}}'] !== 'boolean') return '{{baseName}}';
     {{/isBoolean}}
     {{#isNumeric}}
-    if (value['{{name}}'] !== undefined && (typeof value['{{name}}'] !== 'number' || Number.isNaN(value['{{name}}']))) return false;
+    if (value['{{name}}'] !== undefined && (typeof value['{{name}}'] !== 'number' || Number.isNaN(value['{{name}}']))) return '{{baseName}}';
     {{/isNumeric}}
     {{/isEnum}}
     {{^isPrimitiveType}}
     {{#isArray}}
     {{^uniqueItems}}
-    if (value['{{name}}'] !== undefined && (!Array.isArray(value['{{name}}']) || !value['{{name}}'].every((item) => isPlainObject(item) && instanceOf{{#items}}{{datatype}}{{/items}}(item)))) return false;
+    if (value['{{name}}'] !== undefined && (!Array.isArray(value['{{name}}']) || !value['{{name}}'].every((item) => isPlainObject(item) && instanceOf{{#items}}{{datatype}}{{/items}}(item)))) return '{{baseName}}';
     {{/uniqueItems}}
     {{/isArray}}
     {{^isArray}}
     {{^isMap}}
     {{^isFreeFormObject}}
     {{#isEnumRef}}
-    if (value['{{name}}'] !== undefined && !instanceOf{{datatype}}(value['{{name}}'])) return false;
+    if (value['{{name}}'] !== undefined && !instanceOf{{datatype}}(value['{{name}}'])) return '{{baseName}}';
     {{/isEnumRef}}
     {{^isEnumRef}}
     {{^vendorExtensions.x-ts-activity-event-v2-details}}
-    if (value['{{name}}'] !== undefined && (!isPlainObject(value['{{name}}']) || !instanceOf{{datatype}}(value['{{name}}']))) return false;
+    if (value['{{name}}'] !== undefined && (!isPlainObject(value['{{name}}']) || !instanceOf{{datatype}}(value['{{name}}']))) return '{{baseName}}';
     {{/vendorExtensions.x-ts-activity-event-v2-details}}
     {{/isEnumRef}}
     {{/isFreeFormObject}}
@@ -485,10 +486,25 @@ export function instanceOf{{classname}}(value: object): value is {{classname}} {
     {{/required}}
     {{/vars}}
     {{#vendorExtensions.x-ts-activity-event-v2}}
-    if (!isValidActivityEventV2Details(value)) return false;
+    const invalidDetailsField = findInvalidActivityEventV2DetailsField(value);
+    if (invalidDetailsField !== null) return invalidDetailsField;
     {{/vendorExtensions.x-ts-activity-event-v2}}
-    if (containsInvalidDate(value)) return false;
-    return true;
+    if (containsInvalidDate(value)) return 'payload';
+    return null;
+}
+{{/vendorExtensions.x-ts-travel-rule-info}}
+
+{{/vendorExtensions.x-ts-strict-sse-model}}
+/**
+ * Check if a given object implements the {{classname}} interface.
+ */
+export function instanceOf{{classname}}(value: object): value is {{classname}} {
+    {{#vendorExtensions.x-ts-travel-rule-info}}
+    return isValid{{classname}}(value as Record<string, unknown>);
+    {{/vendorExtensions.x-ts-travel-rule-info}}
+    {{^vendorExtensions.x-ts-travel-rule-info}}
+    {{#vendorExtensions.x-ts-strict-sse-model}}
+    return findInvalid{{classname}}Field(value) === null;
     {{/vendorExtensions.x-ts-strict-sse-model}}
     {{^vendorExtensions.x-ts-strict-sse-model}}
     {{#vars}}
@@ -600,8 +616,15 @@ export function {{classname}}FromJSONTyped(json: any, ignoreDiscriminator: boole
         {{/isPrimitiveType}}
         {{/vars}}
     };
-    if (!ignoreDiscriminator && !instanceOf{{classname}}(result)) {
-        throw new TypeError('Invalid {{classname}} payload');
+    if (!ignoreDiscriminator) {
+        const invalidField = findInvalid{{classname}}Field(result);
+        if (invalidField !== null) {
+            throw new TypeError(
+                invalidField === 'payload'
+                    ? 'Invalid {{classname}} payload'
+                    : `Invalid {{classname}} payload: invalid field "${invalidField}"`,
+            );
+        }
     }
     return result;
     {{/vendorExtensions.x-ts-strict-sse-model}}

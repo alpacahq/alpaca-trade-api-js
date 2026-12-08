@@ -68,20 +68,24 @@ function containsInvalidDate(value: unknown): boolean {
     return false;
 }
 
+function findInvalidJNLSActivityV2Field(value: unknown): string | null {
+    if (!isPlainObject(value)) return 'payload';
+    if (value['groupId'] !== undefined && typeof value['groupId'] !== 'string') return 'group_id';
+    if (!('systemDate' in value) || value['systemDate'] === undefined) return 'system_date';
+    if (!(value['systemDate'] instanceof Date) || Number.isNaN(value['systemDate'].getTime())) return 'system_date';
+    if (value['journalId'] !== undefined && typeof value['journalId'] !== 'string') return 'journal_id';
+    if (value['issuer'] !== undefined && typeof value['issuer'] !== 'string') return 'issuer';
+    if (!('symbol' in value) || value['symbol'] === undefined) return 'symbol';
+    if (typeof value['symbol'] !== 'string') return 'symbol';
+    if (containsInvalidDate(value)) return 'payload';
+    return null;
+}
+
 /**
  * Check if a given object implements the JNLSActivityV2 interface.
  */
 export function instanceOfJNLSActivityV2(value: object): value is JNLSActivityV2 {
-    if (!isPlainObject(value)) return false;
-    if (value['groupId'] !== undefined && typeof value['groupId'] !== 'string') return false;
-    if (!('systemDate' in value) || value['systemDate'] === undefined) return false;
-    if (!(value['systemDate'] instanceof Date) || Number.isNaN(value['systemDate'].getTime())) return false;
-    if (value['journalId'] !== undefined && typeof value['journalId'] !== 'string') return false;
-    if (value['issuer'] !== undefined && typeof value['issuer'] !== 'string') return false;
-    if (!('symbol' in value) || value['symbol'] === undefined) return false;
-    if (typeof value['symbol'] !== 'string') return false;
-    if (containsInvalidDate(value)) return false;
-    return true;
+    return findInvalidJNLSActivityV2Field(value) === null;
 }
 
 export function JNLSActivityV2FromJSON(json: any): JNLSActivityV2 {
@@ -103,8 +107,15 @@ export function JNLSActivityV2FromJSONTyped(json: any, ignoreDiscriminator: bool
         'issuer': json['issuer'] == null ? undefined : json['issuer'],
         'symbol': json['symbol'],
     };
-    if (!ignoreDiscriminator && !instanceOfJNLSActivityV2(result)) {
-        throw new TypeError('Invalid JNLSActivityV2 payload');
+    if (!ignoreDiscriminator) {
+        const invalidField = findInvalidJNLSActivityV2Field(result);
+        if (invalidField !== null) {
+            throw new TypeError(
+                invalidField === 'payload'
+                    ? 'Invalid JNLSActivityV2 payload'
+                    : `Invalid JNLSActivityV2 payload: invalid field "${invalidField}"`,
+            );
+        }
     }
     return result;
 }

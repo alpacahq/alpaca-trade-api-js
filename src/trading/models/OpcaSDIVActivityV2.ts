@@ -140,37 +140,41 @@ function containsInvalidDate(value: unknown): boolean {
     return false;
 }
 
+function findInvalidOpcaSDIVActivityV2Field(value: unknown): string | null {
+    if (!isPlainObject(value)) return 'payload';
+    if (value['groupId'] !== undefined && typeof value['groupId'] !== 'string') return 'group_id';
+    if (!('systemDate' in value) || value['systemDate'] === undefined) return 'system_date';
+    if (!(value['systemDate'] instanceof Date) || Number.isNaN(value['systemDate'].getTime())) return 'system_date';
+    if (value['caId'] !== undefined && typeof value['caId'] !== 'string') return 'ca_id';
+    if (!('positionDate' in value) || value['positionDate'] === undefined) return 'position_date';
+    if (!(value['positionDate'] instanceof Date) || Number.isNaN(value['positionDate'].getTime())) return 'position_date';
+    if (value['reorgId'] !== undefined && typeof value['reorgId'] !== 'string') return 'reorg_id';
+    if (!('newContractSymbol' in value) || value['newContractSymbol'] === undefined) return 'new_contract_symbol';
+    if (typeof value['newContractSymbol'] !== 'string') return 'new_contract_symbol';
+    if (value['newQty'] !== undefined && typeof value['newQty'] !== 'string') return 'new_qty';
+    if (!('oldContractSymbol' in value) || value['oldContractSymbol'] === undefined) return 'old_contract_symbol';
+    if (typeof value['oldContractSymbol'] !== 'string') return 'old_contract_symbol';
+    if (value['oldQty'] !== undefined && typeof value['oldQty'] !== 'string') return 'old_qty';
+    if (value['qty'] !== undefined && typeof value['qty'] !== 'string') return 'qty';
+    if (!('cusip' in value) || value['cusip'] === undefined) return 'cusip';
+    if (typeof value['cusip'] !== 'string') return 'cusip';
+    if (value['exDate'] !== undefined && (!(value['exDate'] instanceof Date) || Number.isNaN(value['exDate'].getTime()))) return 'ex_date';
+    if (value['isin'] !== undefined && typeof value['isin'] !== 'string') return 'isin';
+    if (value['payableDate'] !== undefined && (!(value['payableDate'] instanceof Date) || Number.isNaN(value['payableDate'].getTime()))) return 'payable_date';
+    if (!('rate' in value) || value['rate'] === undefined) return 'rate';
+    if (typeof value['rate'] !== 'string') return 'rate';
+    if (value['recordDate'] !== undefined && (!(value['recordDate'] instanceof Date) || Number.isNaN(value['recordDate'].getTime()))) return 'record_date';
+    if (!('symbol' in value) || value['symbol'] === undefined) return 'symbol';
+    if (typeof value['symbol'] !== 'string') return 'symbol';
+    if (containsInvalidDate(value)) return 'payload';
+    return null;
+}
+
 /**
  * Check if a given object implements the OpcaSDIVActivityV2 interface.
  */
 export function instanceOfOpcaSDIVActivityV2(value: object): value is OpcaSDIVActivityV2 {
-    if (!isPlainObject(value)) return false;
-    if (value['groupId'] !== undefined && typeof value['groupId'] !== 'string') return false;
-    if (!('systemDate' in value) || value['systemDate'] === undefined) return false;
-    if (!(value['systemDate'] instanceof Date) || Number.isNaN(value['systemDate'].getTime())) return false;
-    if (value['caId'] !== undefined && typeof value['caId'] !== 'string') return false;
-    if (!('positionDate' in value) || value['positionDate'] === undefined) return false;
-    if (!(value['positionDate'] instanceof Date) || Number.isNaN(value['positionDate'].getTime())) return false;
-    if (value['reorgId'] !== undefined && typeof value['reorgId'] !== 'string') return false;
-    if (!('newContractSymbol' in value) || value['newContractSymbol'] === undefined) return false;
-    if (typeof value['newContractSymbol'] !== 'string') return false;
-    if (value['newQty'] !== undefined && typeof value['newQty'] !== 'string') return false;
-    if (!('oldContractSymbol' in value) || value['oldContractSymbol'] === undefined) return false;
-    if (typeof value['oldContractSymbol'] !== 'string') return false;
-    if (value['oldQty'] !== undefined && typeof value['oldQty'] !== 'string') return false;
-    if (value['qty'] !== undefined && typeof value['qty'] !== 'string') return false;
-    if (!('cusip' in value) || value['cusip'] === undefined) return false;
-    if (typeof value['cusip'] !== 'string') return false;
-    if (value['exDate'] !== undefined && (!(value['exDate'] instanceof Date) || Number.isNaN(value['exDate'].getTime()))) return false;
-    if (value['isin'] !== undefined && typeof value['isin'] !== 'string') return false;
-    if (value['payableDate'] !== undefined && (!(value['payableDate'] instanceof Date) || Number.isNaN(value['payableDate'].getTime()))) return false;
-    if (!('rate' in value) || value['rate'] === undefined) return false;
-    if (typeof value['rate'] !== 'string') return false;
-    if (value['recordDate'] !== undefined && (!(value['recordDate'] instanceof Date) || Number.isNaN(value['recordDate'].getTime()))) return false;
-    if (!('symbol' in value) || value['symbol'] === undefined) return false;
-    if (typeof value['symbol'] !== 'string') return false;
-    if (containsInvalidDate(value)) return false;
-    return true;
+    return findInvalidOpcaSDIVActivityV2Field(value) === null;
 }
 
 export function OpcaSDIVActivityV2FromJSON(json: any): OpcaSDIVActivityV2 {
@@ -204,8 +208,15 @@ export function OpcaSDIVActivityV2FromJSONTyped(json: any, ignoreDiscriminator: 
         'recordDate': json['record_date'] == null ? undefined : (typeof json['record_date'] === 'string' ? new Date(json['record_date']) : new Date(NaN)),
         'symbol': json['symbol'],
     };
-    if (!ignoreDiscriminator && !instanceOfOpcaSDIVActivityV2(result)) {
-        throw new TypeError('Invalid OpcaSDIVActivityV2 payload');
+    if (!ignoreDiscriminator) {
+        const invalidField = findInvalidOpcaSDIVActivityV2Field(result);
+        if (invalidField !== null) {
+            throw new TypeError(
+                invalidField === 'payload'
+                    ? 'Invalid OpcaSDIVActivityV2 payload'
+                    : `Invalid OpcaSDIVActivityV2 payload: invalid field "${invalidField}"`,
+            );
+        }
     }
     return result;
 }
