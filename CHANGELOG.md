@@ -1,8 +1,8 @@
 # @alpacahq/alpaca-trade-api
 
-## 6.2.1
+## 6.3.0
 
-### Patch Changes
+### Minor Changes
 
 - [#389](https://github.com/alpacahq/alpaca-trade-api-js/pull/389) [`e43b76e`](https://github.com/alpacahq/alpaca-trade-api-js/commit/e43b76e6acce97003b9ec44ecbae56cc181e15cc) Thanks [@Azein](https://github.com/Azein)! - Enforce strict runtime validation across generated Trading activity and Market Data corporate-action SSE models (`x-ts-strict-sse-model`), rejecting missing required fields, wrong scalar or array types, invalid date/timestamp strings, `null` on required non-nullable dates/timestamps, invalid enum values, and malformed nested `ca`, `details`, and `asset` payloads with `SseDeserializationError` and field-specific `TypeError` causes instead of delivering partially populated objects with `Invalid Date` or `undefined` properties (optional and nullable date/timestamp fields continue to accept `null`). Also validates `ActivityEventV2.details` deterministically against the envelope's `(activity_type, activity_subtype)` pair across `ActivityV2DetailTRD` and all 45 `ActivityV2DetailNTA` schemas while preserving forward-compatible fallback for unrecognized non-trade activity subtypes with a valid `system_date`.
 
