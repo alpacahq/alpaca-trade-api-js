@@ -111,19 +111,57 @@ export interface SDIVActivityV2 {
     paidQty: string;
 }
 
+function isPlainObject(value: unknown): value is Record<string, any> {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function containsInvalidDate(value: unknown): boolean {
+    if (value instanceof Date) {
+        return Number.isNaN(value.getTime());
+    }
+    if (Array.isArray(value)) {
+        return value.some(containsInvalidDate);
+    }
+    if (value !== null && typeof value === 'object') {
+        return Object.values(value).some(containsInvalidDate);
+    }
+    return false;
+}
+
+function findInvalidSDIVActivityV2Field(value: unknown): string | null {
+    if (!isPlainObject(value)) return 'payload';
+    if (value['groupId'] !== undefined && typeof value['groupId'] !== 'string') return 'group_id';
+    if (!('systemDate' in value) || value['systemDate'] === undefined) return 'system_date';
+    if (!(value['systemDate'] instanceof Date) || Number.isNaN(value['systemDate'].getTime())) return 'system_date';
+    if (value['caId'] !== undefined && typeof value['caId'] !== 'string') return 'ca_id';
+    if (!('positionDate' in value) || value['positionDate'] === undefined) return 'position_date';
+    if (!(value['positionDate'] instanceof Date) || Number.isNaN(value['positionDate'].getTime())) return 'position_date';
+    if (value['reorgId'] !== undefined && typeof value['reorgId'] !== 'string') return 'reorg_id';
+    if (!('cusip' in value) || value['cusip'] === undefined) return 'cusip';
+    if (typeof value['cusip'] !== 'string') return 'cusip';
+    if (value['exDate'] !== undefined && (!(value['exDate'] instanceof Date) || Number.isNaN(value['exDate'].getTime()))) return 'ex_date';
+    if (value['isin'] !== undefined && typeof value['isin'] !== 'string') return 'isin';
+    if (value['payableDate'] !== undefined && (!(value['payableDate'] instanceof Date) || Number.isNaN(value['payableDate'].getTime()))) return 'payable_date';
+    if (!('rate' in value) || value['rate'] === undefined) return 'rate';
+    if (typeof value['rate'] !== 'string') return 'rate';
+    if (value['recordDate'] !== undefined && (!(value['recordDate'] instanceof Date) || Number.isNaN(value['recordDate'].getTime()))) return 'record_date';
+    if (!('symbol' in value) || value['symbol'] === undefined) return 'symbol';
+    if (typeof value['symbol'] !== 'string') return 'symbol';
+    if (!('entitledQty' in value) || value['entitledQty'] === undefined) return 'entitled_qty';
+    if (typeof value['entitledQty'] !== 'string') return 'entitled_qty';
+    if (!('newQty' in value) || value['newQty'] === undefined) return 'new_qty';
+    if (typeof value['newQty'] !== 'string') return 'new_qty';
+    if (!('paidQty' in value) || value['paidQty'] === undefined) return 'paid_qty';
+    if (typeof value['paidQty'] !== 'string') return 'paid_qty';
+    if (containsInvalidDate(value)) return 'payload';
+    return null;
+}
+
 /**
  * Check if a given object implements the SDIVActivityV2 interface.
  */
 export function instanceOfSDIVActivityV2(value: object): value is SDIVActivityV2 {
-    if (!('systemDate' in value) || value['systemDate'] === undefined) return false;
-    if (!('positionDate' in value) || value['positionDate'] === undefined) return false;
-    if (!('cusip' in value) || value['cusip'] === undefined) return false;
-    if (!('rate' in value) || value['rate'] === undefined) return false;
-    if (!('symbol' in value) || value['symbol'] === undefined) return false;
-    if (!('entitledQty' in value) || value['entitledQty'] === undefined) return false;
-    if (!('newQty' in value) || value['newQty'] === undefined) return false;
-    if (!('paidQty' in value) || value['paidQty'] === undefined) return false;
-    return true;
+    return findInvalidSDIVActivityV2Field(value) === null;
 }
 
 export function SDIVActivityV2FromJSON(json: any): SDIVActivityV2 {
@@ -134,24 +172,38 @@ export function SDIVActivityV2FromJSONTyped(json: any, ignoreDiscriminator: bool
     if (json == null) {
         return json;
     }
-    return {
+    if (!isPlainObject(json)) {
+        throw new TypeError('Invalid SDIVActivityV2 payload');
+    }
+    const result = {
         
         'groupId': json['group_id'] == null ? undefined : json['group_id'],
-        'systemDate': (new Date(json['system_date'])),
+        'systemDate': (typeof json['system_date'] === 'string' ? new Date(json['system_date']) : new Date(NaN)),
         'caId': json['ca_id'] == null ? undefined : json['ca_id'],
-        'positionDate': (new Date(json['position_date'])),
+        'positionDate': (typeof json['position_date'] === 'string' ? new Date(json['position_date']) : new Date(NaN)),
         'reorgId': json['reorg_id'] == null ? undefined : json['reorg_id'],
         'cusip': json['cusip'],
-        'exDate': json['ex_date'] == null ? undefined : (new Date(json['ex_date'])),
+        'exDate': json['ex_date'] == null ? undefined : (typeof json['ex_date'] === 'string' ? new Date(json['ex_date']) : new Date(NaN)),
         'isin': json['isin'] == null ? undefined : json['isin'],
-        'payableDate': json['payable_date'] == null ? undefined : (new Date(json['payable_date'])),
+        'payableDate': json['payable_date'] == null ? undefined : (typeof json['payable_date'] === 'string' ? new Date(json['payable_date']) : new Date(NaN)),
         'rate': json['rate'],
-        'recordDate': json['record_date'] == null ? undefined : (new Date(json['record_date'])),
+        'recordDate': json['record_date'] == null ? undefined : (typeof json['record_date'] === 'string' ? new Date(json['record_date']) : new Date(NaN)),
         'symbol': json['symbol'],
         'entitledQty': json['entitled_qty'],
         'newQty': json['new_qty'],
         'paidQty': json['paid_qty'],
     };
+    if (!ignoreDiscriminator) {
+        const invalidField = findInvalidSDIVActivityV2Field(result);
+        if (invalidField !== null) {
+            throw new TypeError(
+                invalidField === 'payload'
+                    ? 'Invalid SDIVActivityV2 payload'
+                    : `Invalid SDIVActivityV2 payload: invalid field "${invalidField}"`,
+            );
+        }
+    }
+    return result;
 }
 
 export function SDIVActivityV2ToJSON(json: any): SDIVActivityV2 {

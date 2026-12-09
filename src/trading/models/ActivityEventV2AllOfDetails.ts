@@ -144,24 +144,32 @@ export function ActivityEventV2AllOfDetailsFromJSONTyped(json: any, ignoreDiscri
         return json;
     }
     const candidates: any[] = [];
-    if (typeof json !== 'object') {
-        return json;
+    if (typeof json !== 'object' || Array.isArray(json)) {
+        throw new TypeError('Invalid ActivityEventV2AllOfDetails payload');
     }
-    {
+    try {
         const value = ActivityV2DetailNTAFromJSONTyped(json, true);
-        if (instanceOfActivityV2DetailNTA(value) && !containsInvalidDate(value)) {
+        if (value != null && typeof value === 'object' && instanceOfActivityV2DetailNTA(value) && !containsInvalidDate(value)) {
             candidates.push({ name: 'ActivityV2DetailNTA', value });
         }
+    } catch {
+        // Variant conversion rejected this payload; continue trying remaining oneOf variants.
     }
-    {
+    try {
         const value = ActivityV2DetailTRDFromJSONTyped(json, true);
-        if (instanceOfActivityV2DetailTRD(value) && !containsInvalidDate(value)) {
+        if (value != null && typeof value === 'object' && instanceOfActivityV2DetailTRD(value) && !containsInvalidDate(value)) {
             candidates.push({ name: 'ActivityV2DetailTRD', value });
         }
+    } catch {
+        // Variant conversion rejected this payload; continue trying remaining oneOf variants.
     }
 
-    return selectMostSpecific(candidates, new Set([
-    ])) ?? json;
+    const selected = selectMostSpecific<ActivityEventV2AllOfDetails>(candidates, new Set([
+    ]));
+    if (selected === undefined) {
+        throw new TypeError('Invalid ActivityEventV2AllOfDetails payload: no matching variant');
+    }
+    return selected;
 }
 
 export function ActivityEventV2AllOfDetailsToJSON(json: any): any {

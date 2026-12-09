@@ -29,7 +29,14 @@ const document = (op: Record<string, unknown>) => ({
     { url: "https://api.alpaca.markets" },
   ],
   paths: { "/events": { get: op } },
-  components: { schemas: { Event: { type: "object" } } },
+  components: {
+    schemas: {
+      Event: {
+        type: "object",
+        "x-ts-strict-sse-model": true,
+      },
+    },
+  },
 });
 
 describe("SSE generation contract", () => {
@@ -499,6 +506,311 @@ describe("SSE generation contract", () => {
     );
   });
 
+  it("requires x-ts-strict-sse-model across SSE item, discriminator-mapped, and nested oneOf schemas", () => {
+    const missingTopLevel = document(
+      operation({ "x-typescript-fetch-sse": true }),
+    ) as Record<string, any>;
+    delete missingTopLevel.components.schemas.Event["x-ts-strict-sse-model"];
+    expect(() => assertSseContracts(missingTopLevel)).toThrowError(
+      /missing x-ts-strict-sse-model: true/,
+    );
+
+    const discriminated = document(
+      operation({ "x-typescript-fetch-sse": true }),
+    ) as Record<string, any>;
+    discriminated.components.schemas = {
+      Event: {
+        discriminator: {
+          propertyName: "event_type",
+          mapping: {
+            a: "#/components/schemas/EventA",
+            b: "#/components/schemas/EventB",
+          },
+        },
+        oneOf: [
+          { $ref: "#/components/schemas/EventA" },
+          { $ref: "#/components/schemas/EventB" },
+        ],
+      },
+      EventA: { type: "object", "x-ts-strict-sse-model": true },
+      EventB: { type: "object" },
+    };
+    expect(() => assertSseContracts(discriminated)).toThrowError(
+      /Event\[b\].*missing x-ts-strict-sse-model: true/,
+    );
+    discriminated.components.schemas.EventB["x-ts-strict-sse-model"] = true;
+    expect(() => assertSseContracts(discriminated)).not.toThrow();
+
+    const nestedOneOf = document(
+      operation({ "x-typescript-fetch-sse": true }),
+    ) as Record<string, any>;
+    nestedOneOf.components.schemas = {
+      Event: {
+        type: "object",
+        "x-ts-strict-sse-model": true,
+        allOf: [
+          {
+            type: "object",
+            properties: {
+              details: {
+                "x-ts-strict-sse-model": true,
+                oneOf: [{ $ref: "#/components/schemas/NestedUnion" }],
+              },
+              items: {
+                type: "array",
+                items: { $ref: "#/components/schemas/ArrayLeaf" },
+              },
+            },
+          },
+        ],
+      },
+      NestedUnion: {
+        oneOf: [{ $ref: "#/components/schemas/Leaf" }],
+      },
+      Leaf: { type: "object" },
+      ArrayLeaf: { type: "object" },
+    };
+    expect(() => assertSseContracts(nestedOneOf)).toThrowError(
+      /NestedUnion.*missing x-ts-strict-sse-model: true/,
+    );
+    nestedOneOf.components.schemas.NestedUnion["x-ts-strict-sse-model"] = true;
+    expect(() => assertSseContracts(nestedOneOf)).toThrowError(
+      /Leaf.*missing x-ts-strict-sse-model: true/,
+    );
+    nestedOneOf.components.schemas.Leaf["x-ts-strict-sse-model"] = true;
+    expect(() => assertSseContracts(nestedOneOf)).toThrowError(
+      /ArrayLeaf.*missing x-ts-strict-sse-model: true/,
+    );
+    nestedOneOf.components.schemas.ArrayLeaf["x-ts-strict-sse-model"] = true;
+    expect(() => assertSseContracts(nestedOneOf)).not.toThrow();
+  });
+
+  it("fails closed on unsupported strict SSE OpenAPI constructs", () => {
+    const withEventSchema = (eventSchema: Record<string, unknown>, extraSchemas?: Record<string, unknown>) => {
+      const doc = document(
+        operation({ "x-typescript-fetch-sse": true }),
+      ) as Record<string, any>;
+      doc.components.schemas = {
+        Event: eventSchema,
+        ...extraSchemas,
+      };
+      return doc;
+    };
+
+    // Schema-level and property-level anyOf
+    expect(() =>
+      assertSseContracts(
+        withEventSchema(
+          {
+            "x-ts-strict-sse-model": true,
+            anyOf: [{ $ref: "#/components/schemas/Leaf" }],
+          },
+          { Leaf: { type: "object", "x-ts-strict-sse-model": true } },
+        ),
+      ),
+    ).toThrowError(/unsupported anyOf union/);
+
+    expect(() =>
+      assertSseContracts(
+        withEventSchema(
+          {
+            type: "object",
+            "x-ts-strict-sse-model": true,
+            properties: {
+              payload: {
+                anyOf: [{ $ref: "#/components/schemas/Leaf" }],
+              },
+            },
+          },
+          { Leaf: { type: "object", "x-ts-strict-sse-model": true } },
+        ),
+      ),
+    ).toThrowError(/unsupported anyOf union/);
+
+    // additionalProperties: true and schema map fail closed, while false is permitted
+    expect(() =>
+      assertSseContracts(
+        withEventSchema({
+          type: "object",
+          "x-ts-strict-sse-model": true,
+          additionalProperties: true,
+        }),
+      ),
+    ).toThrowError(/unsupported additionalProperties/);
+
+    expect(() =>
+      assertSseContracts(
+        withEventSchema({
+          type: "object",
+          "x-ts-strict-sse-model": true,
+          properties: {
+            tags: {
+              type: "object",
+              additionalProperties: { type: "string" },
+            },
+          },
+        }),
+      ),
+    ).toThrowError(/unsupported additionalProperties/);
+
+    expect(() =>
+      assertSseContracts(
+        withEventSchema({
+          type: "object",
+          "x-ts-strict-sse-model": true,
+          additionalProperties: false,
+          properties: {
+            id: { type: "string" },
+          },
+        }),
+      ),
+    ).not.toThrow();
+
+    // Inline free-form object property fails closed
+    expect(() =>
+      assertSseContracts(
+        withEventSchema({
+          type: "object",
+          "x-ts-strict-sse-model": true,
+          properties: {
+            meta: { type: "object" },
+          },
+        }),
+      ),
+    ).toThrowError(/unsupported inline free-form object schema/);
+
+    // Unresolved property, allOf, and oneOf $refs fail closed
+    expect(() =>
+      assertSseContracts(
+        withEventSchema({
+          type: "object",
+          "x-ts-strict-sse-model": true,
+          properties: {
+            missing: { $ref: "#/components/schemas/DoesNotExist" },
+          },
+        }),
+      ),
+    ).toThrowError(/unresolved or cyclic/);
+
+    expect(() =>
+      assertSseContracts(
+        withEventSchema({
+          type: "object",
+          "x-ts-strict-sse-model": true,
+          allOf: [{ $ref: "#/components/schemas/DoesNotExist" }],
+        }),
+      ),
+    ).toThrowError(/unresolved or cyclic/);
+
+    expect(() =>
+      assertSseContracts(
+        withEventSchema({
+          "x-ts-strict-sse-model": true,
+          oneOf: [{ $ref: "#/components/schemas/DoesNotExist" }],
+        }),
+      ),
+    ).toThrowError(/unresolved or cyclic/);
+
+    // Non-composite oneOf variant fails closed
+    expect(() =>
+      assertSseContracts(
+        withEventSchema({
+          "x-ts-strict-sse-model": true,
+          oneOf: [{ type: "string" }],
+        }),
+      ),
+    ).toThrowError(/must be a composite object model/);
+
+    // uniqueItems: true (Set) fails closed
+    expect(() =>
+      assertSseContracts(
+        withEventSchema(
+          {
+            type: "object",
+            "x-ts-strict-sse-model": true,
+            properties: {
+              items: {
+                type: "array",
+                uniqueItems: true,
+                items: { $ref: "#/components/schemas/Leaf" },
+              },
+            },
+          },
+          { Leaf: { type: "object", "x-ts-strict-sse-model": true } },
+        ),
+      ),
+    ).toThrowError(/unsupported uniqueItems/);
+
+    // Non-composite and missing array items fail closed
+    expect(() =>
+      assertSseContracts(
+        withEventSchema({
+          type: "object",
+          "x-ts-strict-sse-model": true,
+          properties: {
+            labels: {
+              type: "array",
+              items: { type: "string" },
+            },
+          },
+        }),
+      ),
+    ).toThrowError(/unsupported non-composite items schema/);
+
+    expect(() =>
+      assertSseContracts(
+        withEventSchema({
+          type: "object",
+          "x-ts-strict-sse-model": true,
+          properties: {
+            untyped: {
+              type: "array",
+            },
+          },
+        }),
+      ),
+    ).toThrowError(/missing or unresolved items schema/);
+
+    // Required nullable properties fail closed; optional nullable properties remain allowed
+    expect(() =>
+      assertSseContracts(
+        withEventSchema({
+          type: "object",
+          "x-ts-strict-sse-model": true,
+          required: ["note"],
+          properties: {
+            note: { type: "string", nullable: true },
+          },
+        }),
+      ),
+    ).toThrowError(/required SSE property .* is nullable/);
+
+    expect(() =>
+      assertSseContracts(
+        withEventSchema({
+          type: "object",
+          "x-ts-strict-sse-model": true,
+          required: ["note"],
+          properties: {
+            note: { type: ["string", "null"] },
+          },
+        }),
+      ),
+    ).toThrowError(/required SSE property .* is nullable/);
+
+    expect(() =>
+      assertSseContracts(
+        withEventSchema({
+          type: "object",
+          "x-ts-strict-sse-model": true,
+          properties: {
+            note: { type: "string", nullable: true },
+          },
+        }),
+      ),
+    ).not.toThrow();
+  });
+
   it("rejects unsafe server URL components", () => {
     for (const url of [
       "https://user@example.com",
@@ -551,6 +863,104 @@ describe("SSE generation contract", () => {
     };
     expect(() => assertSseContracts(document(nonSse))).toThrowError(
       /requires x-typescript-fetch-sse: true/,
+    );
+  });
+
+  it("enforces x-ts-activity-event-v2 and x-ts-activity-event-v2-details placement and NTA variant pin", () => {
+    const marketDataDoc = document(
+      operation({ "x-typescript-fetch-sse": true }),
+    ) as Record<string, any>;
+    marketDataDoc.servers = [
+      { url: "https://data.alpaca.markets" },
+      { url: "https://data.sandbox.alpaca.markets" },
+    ];
+    marketDataDoc.components.schemas.Event["x-ts-activity-event-v2"] = true;
+    expect(() =>
+      assertSseContracts(marketDataDoc, "market-data"),
+    ).toThrowError(/x-ts-activity-event-v2 is only supported on the trading target/);
+
+    const misplacedDetails = document(
+      operation({ "x-typescript-fetch-sse": true }),
+    ) as Record<string, any>;
+    misplacedDetails.components.schemas.Event.properties = {
+      details: {
+        type: "object",
+        "x-ts-strict-sse-model": true,
+        "x-ts-activity-event-v2-details": true,
+      },
+    };
+    expect(() => assertSseContracts(misplacedDetails, "trading")).toThrowError(
+      /x-ts-activity-event-v2-details is not allowed at Event\.properties\.details/,
+    );
+
+    const driftedNta = document(
+      operation({
+        "x-typescript-fetch-sse": true,
+        responses: {
+          "200": {
+            content: {
+              "text/event-stream": {
+                schema: {
+                  type: "array",
+                  items: { $ref: "#/components/schemas/ActivityEventV2" },
+                },
+              },
+            },
+          },
+        },
+      }),
+    ) as Record<string, any>;
+    driftedNta.components.schemas = {
+      ActivityEventV2: {
+        type: "object",
+        "x-ts-strict-sse-model": true,
+        "x-ts-activity-event-v2": true,
+        required: ["activity_type", "details"],
+        properties: {
+          activity_type: { type: "string" },
+          activity_subtype: { type: "string" },
+          details: {
+            "x-ts-strict-sse-model": true,
+            "x-ts-activity-event-v2-details": true,
+            oneOf: [
+              { $ref: "#/components/schemas/ActivityV2DetailTRD" },
+              { $ref: "#/components/schemas/ActivityV2DetailNTA" },
+            ],
+          },
+        },
+      },
+      ActivityV2DetailTRD: {
+        type: "object",
+        "x-ts-strict-sse-model": true,
+      },
+      ActivityV2DetailNTA: {
+        "x-ts-strict-sse-model": true,
+        "x-ts-variant-dispatch-oneof": true,
+        oneOf: [{ $ref: "#/components/schemas/FEEActivityV2" }],
+      },
+      FEEActivityV2: {
+        type: "object",
+        "x-ts-strict-sse-model": true,
+      },
+    };
+    expect(() => assertSseContracts(driftedNta, "trading")).toThrowError(
+      /ActivityV2DetailNTA\.oneOf variants drifted/,
+    );
+
+    delete driftedNta.components.schemas.ActivityV2DetailNTA[
+      "x-ts-variant-dispatch-oneof"
+    ];
+    expect(() => assertSseContracts(driftedNta, "trading")).toThrowError(
+      /ActivityV2DetailNTA must remain a oneOf schema marked with x-ts-variant-dispatch-oneof: true/,
+    );
+
+    const misplacedDispatch = document(
+      operation({ "x-typescript-fetch-sse": true }),
+    ) as Record<string, any>;
+    misplacedDispatch.components.schemas.Event["x-ts-variant-dispatch-oneof"] =
+      true;
+    expect(() => assertSseContracts(misplacedDispatch, "trading")).toThrowError(
+      /x-ts-variant-dispatch-oneof is not allowed at Event/,
     );
   });
 });

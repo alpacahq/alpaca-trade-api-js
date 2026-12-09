@@ -15,6 +15,7 @@
 import { mapValues } from '../runtime';
 import type { FixedIncomeInterestType } from './FixedIncomeInterestType';
 import {
+    instanceOfFixedIncomeInterestType,
     FixedIncomeInterestTypeFromJSON,
     FixedIncomeInterestTypeFromJSONTyped,
     FixedIncomeInterestTypeToJSON,
@@ -133,17 +134,57 @@ export interface FixedIncomeInterestActivityV2 {
 
 
 
+function isPlainObject(value: unknown): value is Record<string, any> {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function containsInvalidDate(value: unknown): boolean {
+    if (value instanceof Date) {
+        return Number.isNaN(value.getTime());
+    }
+    if (Array.isArray(value)) {
+        return value.some(containsInvalidDate);
+    }
+    if (value !== null && typeof value === 'object') {
+        return Object.values(value).some(containsInvalidDate);
+    }
+    return false;
+}
+
+function findInvalidFixedIncomeInterestActivityV2Field(value: unknown): string | null {
+    if (!isPlainObject(value)) return 'payload';
+    if (value['groupId'] !== undefined && typeof value['groupId'] !== 'string') return 'group_id';
+    if (!('systemDate' in value) || value['systemDate'] === undefined) return 'system_date';
+    if (!(value['systemDate'] instanceof Date) || Number.isNaN(value['systemDate'].getTime())) return 'system_date';
+    if (value['caId'] !== undefined && typeof value['caId'] !== 'string') return 'ca_id';
+    if (!('positionDate' in value) || value['positionDate'] === undefined) return 'position_date';
+    if (!(value['positionDate'] instanceof Date) || Number.isNaN(value['positionDate'].getTime())) return 'position_date';
+    if (value['reorgId'] !== undefined && typeof value['reorgId'] !== 'string') return 'reorg_id';
+    if (value['accruedInterestRate'] !== undefined && typeof value['accruedInterestRate'] !== 'string') return 'accrued_interest_rate';
+    if (!('cashPayout' in value) || value['cashPayout'] === undefined) return 'cash_payout';
+    if (typeof value['cashPayout'] !== 'string') return 'cash_payout';
+    if (!('cusip' in value) || value['cusip'] === undefined) return 'cusip';
+    if (typeof value['cusip'] !== 'string') return 'cusip';
+    if (!('entitledQty' in value) || value['entitledQty'] === undefined) return 'entitled_qty';
+    if (typeof value['entitledQty'] !== 'string') return 'entitled_qty';
+    if (!('interestType' in value) || value['interestType'] === undefined) return 'interest_type';
+    if (!instanceOfFixedIncomeInterestType(value['interestType'])) return 'interest_type';
+    if (value['isin'] !== undefined && typeof value['isin'] !== 'string') return 'isin';
+    if (value['orderId'] !== undefined && typeof value['orderId'] !== 'string') return 'order_id';
+    if (value['parentId'] !== undefined && typeof value['parentId'] !== 'string') return 'parent_id';
+    if (value['paymentDate'] !== undefined && (!(value['paymentDate'] instanceof Date) || Number.isNaN(value['paymentDate'].getTime()))) return 'payment_date';
+    if (value['price'] !== undefined && typeof value['price'] !== 'string') return 'price';
+    if (value['rate'] !== undefined && typeof value['rate'] !== 'string') return 'rate';
+    if (value['recordDate'] !== undefined && (!(value['recordDate'] instanceof Date) || Number.isNaN(value['recordDate'].getTime()))) return 'record_date';
+    if (containsInvalidDate(value)) return 'payload';
+    return null;
+}
+
 /**
  * Check if a given object implements the FixedIncomeInterestActivityV2 interface.
  */
 export function instanceOfFixedIncomeInterestActivityV2(value: object): value is FixedIncomeInterestActivityV2 {
-    if (!('systemDate' in value) || value['systemDate'] === undefined) return false;
-    if (!('positionDate' in value) || value['positionDate'] === undefined) return false;
-    if (!('cashPayout' in value) || value['cashPayout'] === undefined) return false;
-    if (!('cusip' in value) || value['cusip'] === undefined) return false;
-    if (!('entitledQty' in value) || value['entitledQty'] === undefined) return false;
-    if (!('interestType' in value) || value['interestType'] === undefined) return false;
-    return true;
+    return findInvalidFixedIncomeInterestActivityV2Field(value) === null;
 }
 
 export function FixedIncomeInterestActivityV2FromJSON(json: any): FixedIncomeInterestActivityV2 {
@@ -154,12 +195,15 @@ export function FixedIncomeInterestActivityV2FromJSONTyped(json: any, ignoreDisc
     if (json == null) {
         return json;
     }
-    return {
+    if (!isPlainObject(json)) {
+        throw new TypeError('Invalid FixedIncomeInterestActivityV2 payload');
+    }
+    const result = {
         
         'groupId': json['group_id'] == null ? undefined : json['group_id'],
-        'systemDate': (new Date(json['system_date'])),
+        'systemDate': (typeof json['system_date'] === 'string' ? new Date(json['system_date']) : new Date(NaN)),
         'caId': json['ca_id'] == null ? undefined : json['ca_id'],
-        'positionDate': (new Date(json['position_date'])),
+        'positionDate': (typeof json['position_date'] === 'string' ? new Date(json['position_date']) : new Date(NaN)),
         'reorgId': json['reorg_id'] == null ? undefined : json['reorg_id'],
         'accruedInterestRate': json['accrued_interest_rate'] == null ? undefined : json['accrued_interest_rate'],
         'cashPayout': json['cash_payout'],
@@ -169,11 +213,22 @@ export function FixedIncomeInterestActivityV2FromJSONTyped(json: any, ignoreDisc
         'isin': json['isin'] == null ? undefined : json['isin'],
         'orderId': json['order_id'] == null ? undefined : json['order_id'],
         'parentId': json['parent_id'] == null ? undefined : json['parent_id'],
-        'paymentDate': json['payment_date'] == null ? undefined : (new Date(json['payment_date'])),
+        'paymentDate': json['payment_date'] == null ? undefined : (typeof json['payment_date'] === 'string' ? new Date(json['payment_date']) : new Date(NaN)),
         'price': json['price'] == null ? undefined : json['price'],
         'rate': json['rate'] == null ? undefined : json['rate'],
-        'recordDate': json['record_date'] == null ? undefined : (new Date(json['record_date'])),
+        'recordDate': json['record_date'] == null ? undefined : (typeof json['record_date'] === 'string' ? new Date(json['record_date']) : new Date(NaN)),
     };
+    if (!ignoreDiscriminator) {
+        const invalidField = findInvalidFixedIncomeInterestActivityV2Field(result);
+        if (invalidField !== null) {
+            throw new TypeError(
+                invalidField === 'payload'
+                    ? 'Invalid FixedIncomeInterestActivityV2 payload'
+                    : `Invalid FixedIncomeInterestActivityV2 payload: invalid field "${invalidField}"`,
+            );
+        }
+    }
+    return result;
 }
 
 export function FixedIncomeInterestActivityV2ToJSON(json: any): FixedIncomeInterestActivityV2 {

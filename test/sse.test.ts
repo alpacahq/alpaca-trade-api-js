@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -2874,18 +2876,115 @@ describe('generated SSE operation metadata', () => {
         });
     });
 
-    it('rejects HTTP-header-unsafe or whitespace-only extracted JSON event_id values without poisoning reconnects', async () => {
-        const seenRequests: Array<{
-            since: string | null;
-            lastEventId: string | null;
-        }> = [];
-        const failures: SseDeserializationError[] = [];
-        let call = 0;
+    it('enforces deep SSE model validation on activities and corporate actions while keeping unknown NTA subtypes with system_date forward-compatible', async () => {
+        const tradingFailures: SseDeserializationError[] = [];
+        const forwardCompatibleNta = {
+            activity_type: 'FUTURE_NTA',
+            at: '2026-01-02T14:43:59Z',
+            currency: 'USD',
+            event_id: '01J00000000000000000000050',
+            executed_at: '2026-01-02T14:43:59Z',
+            ref_id: 'ref-future',
+            settle_date: '2026-01-05',
+            status: 'executed',
+            details: {
+                system_date: '2026-01-02',
+            },
+        };
+        const badDetails = {
+            ...forwardCompatibleNta,
+            event_id: '01J00000000000000000000051',
+            details: {},
+        };
+        const badAsset = {
+            ...forwardCompatibleNta,
+            event_id: '01J00000000000000000000052',
+            asset: 'not-an-object',
+        };
+        const badDate = {
+            ...forwardCompatibleNta,
+            event_id: '01J00000000000000000000053',
+            at: 'not-a-timestamp',
+        };
+        const nullDate = {
+            ...forwardCompatibleNta,
+            event_id: '01J00000000000000000000054',
+            settle_date: null,
+        };
+        const nullLeafSystemDate = {
+            ...forwardCompatibleNta,
+            event_id: '01J00000000000000000000055',
+            details: { system_date: null },
+        };
+        const badLeafAssetScalar = {
+            ...forwardCompatibleNta,
+            event_id: '01J00000000000000000000056',
+            asset: { symbol: 123 },
+        };
+        const badLeafGroupIdScalar = {
+            ...forwardCompatibleNta,
+            event_id: '01J00000000000000000000057',
+            details: {
+                system_date: '2026-01-02',
+                group_id: 123,
+            },
+        };
+        const badTrdLeafScalar = {
+            ...forwardCompatibleNta,
+            activity_type: 'FILL',
+            event_id: '01J00000000000000000000058',
+            details: {
+                asset_id: 'asset-1',
+                cum_qty: 1,
+                execution_type: 'fill',
+                leaves_qty: '0',
+                order_id: 'order-1',
+                order_status: 'filled',
+                side: 'buy',
+                symbol: 'AAPL',
+            },
+        };
+        const tradingApi = new trading.EventsApi(
+            new trading.Configuration({
+                fetchApi: async () =>
+                    chunkedResponse([
+                        'data: {}\n\n' +
+                            `data: ${JSON.stringify(badDetails)}\n\n` +
+                            `data: ${JSON.stringify(badAsset)}\n\n` +
+                            `data: ${JSON.stringify(badDate)}\n\n` +
+                            `data: ${JSON.stringify(nullDate)}\n\n` +
+                            `data: ${JSON.stringify(nullLeafSystemDate)}\n\n` +
+                            `data: ${JSON.stringify(badLeafAssetScalar)}\n\n` +
+                            `data: ${JSON.stringify(badLeafGroupIdScalar)}\n\n` +
+                            `data: ${JSON.stringify(badTrdLeafScalar)}\n\n` +
+                            `data: ${JSON.stringify(forwardCompatibleNta)}\n\n`,
+                    ]),
+            }),
+        );
+        const activityStream = await tradingApi.subscribeToActivitiesSSE(
+            { untilId: '01J00000000000000000000050' },
+            { onEventFailure: (error) => tradingFailures.push(error) },
+        );
+        const activities = await collect(activityStream);
+        expect(activities).toHaveLength(1);
+        expect(activities[0]?.eventId).toBe('01J00000000000000000000050');
+        expect(tradingFailures.map((error) => error.eventId)).toEqual([
+            undefined,
+            '01J00000000000000000000051',
+            '01J00000000000000000000052',
+            '01J00000000000000000000053',
+            '01J00000000000000000000054',
+            '01J00000000000000000000055',
+            '01J00000000000000000000056',
+            '01J00000000000000000000057',
+            '01J00000000000000000000058',
+        ]);
 
-        const validCa = {
+        const caFailures: SseDeserializationError[] = [];
+        const baseCa = {
             action: 'insert',
             at: '2026-09-25T12:00:00Z',
-            event_id: '01K00000000000000000000077',
+            event_id: '01K00000000000000000000060',
             event_type: 'cash_dividend_corporateaction_event',
             region: 'us',
             ca: {
@@ -2899,9 +2998,268 @@ describe('generated SSE operation metadata', () => {
                 symbol: 'AAPL',
             },
         };
-
-        const api = new marketData.CorporateActionsApi(
+        const caEmptyPayload = {
+            ...baseCa,
+            event_id: '01K00000000000000000000061',
+            ca: {},
+        };
+        const caInvalidAction = {
+            ...baseCa,
+            event_id: '01K00000000000000000000062',
+            action: 'bogus_action',
+        };
+        const caInvalidNestedDate = {
+            ...baseCa,
+            event_id: '01K00000000000000000000063',
+            ca: { ...baseCa.ca, ex_date: 'invalid-date' },
+        };
+        const caNonObjectPayload = {
+            ...baseCa,
+            event_id: '01K00000000000000000000064',
+            ca: 'not-an-object',
+        };
+        const caNullNestedDate = {
+            ...baseCa,
+            event_id: '01K00000000000000000000065',
+            ca: { ...baseCa.ca, ex_date: null },
+        };
+        const caStringInsteadOfBoolean = {
+            ...baseCa,
+            event_id: '01K00000000000000000000066',
+            ca: { ...baseCa.ca, foreign: 'false' },
+        };
+        const caBadReorgMovementsItem = {
+            action: 'insert',
+            at: '2026-09-25T12:00:00Z',
+            event_id: '01K00000000000000000000067',
+            event_type: 'reorganization_corporateaction_event',
+            region: 'us',
+            ca: {
+                id: 'reorg-1',
+                process_date: '2026-09-25',
+                cusip: '037833100',
+                effective_date: '2026-09-25',
+                symbol: 'AAPL',
+                stock_movements: [{}],
+            },
+        };
+        const caBadReorgMovementsType = {
+            ...caBadReorgMovementsItem,
+            event_id: '01K00000000000000000000068',
+            ca: {
+                ...caBadReorgMovementsItem.ca,
+                stock_movements: 'not-an-array',
+            },
+        };
+        const caApi = new marketData.CorporateActionsApi(
             new marketData.Configuration({
+                fetchApi: async () =>
+                    chunkedResponse([
+                        `data: ${JSON.stringify(caEmptyPayload)}\n\n` +
+                            `data: ${JSON.stringify(caInvalidAction)}\n\n` +
+                            `data: ${JSON.stringify(caInvalidNestedDate)}\n\n` +
+                            `data: ${JSON.stringify(caNonObjectPayload)}\n\n` +
+                            `data: ${JSON.stringify(caNullNestedDate)}\n\n` +
+                            `data: ${JSON.stringify(caStringInsteadOfBoolean)}\n\n` +
+                            `data: ${JSON.stringify(caBadReorgMovementsItem)}\n\n` +
+                            `data: ${JSON.stringify(caBadReorgMovementsType)}\n\n` +
+                            `data: ${JSON.stringify(baseCa)}\n\n`,
+                    ]),
+            }),
+        );
+        const caStream = await caApi.subscribeToCorporateActionsEventsSSE(
+            { untilId: '01K00000000000000000000060' },
+            { onEventFailure: (error) => caFailures.push(error) },
+        );
+        const caEvents = await collect(caStream);
+        expect(caEvents).toHaveLength(1);
+        expect(caEvents[0]?.eventId).toBe('01K00000000000000000000060');
+        expect(caFailures.map((error) => error.eventId)).toEqual([
+            '01K00000000000000000000061',
+            '01K00000000000000000000062',
+            '01K00000000000000000000063',
+            '01K00000000000000000000064',
+            '01K00000000000000000000065',
+            '01K00000000000000000000066',
+            '01K00000000000000000000067',
+            '01K00000000000000000000068',
+        ]);
+    });
+
+    it('rejects invalid inline enum values on required and optional strict SSE model fields', async () => {
+        const baseActivity = {
+            at: '2026-01-02T14:43:59Z',
+            currency: 'USD',
+            executed_at: '2026-01-02T14:43:59Z',
+            ref_id: 'ref-enum',
+            settle_date: '2026-01-05',
+            status: 'executed',
+        };
+        const validFillDetails = {
+            asset_id: 'asset-1',
+            cum_qty: '1',
+            execution_type: 'fill',
+            leaves_qty: '0',
+            order_id: 'order-1',
+            order_status: 'filled',
+            side: 'buy',
+            symbol: 'AAPL',
+        };
+        const badSide = {
+            ...baseActivity,
+            activity_type: 'FILL',
+            event_id: '01J00000000000000000000201',
+            details: { ...validFillDetails, side: 'hold' },
+        };
+        const badExecutionType = {
+            ...baseActivity,
+            activity_type: 'FILL',
+            event_id: '01J00000000000000000000202',
+            details: { ...validFillDetails, execution_type: 'bogus' },
+        };
+        const badDividendForeign = {
+            ...baseActivity,
+            activity_type: 'DIV',
+            activity_subtype: 'CDIV',
+            event_id: '01J00000000000000000000203',
+            details: {
+                system_date: '2026-01-02',
+                position_date: '2026-01-02',
+                cusip: '037833100',
+                rate: '0.24',
+                foreign: 'banana',
+                special: 'false',
+                symbol: 'AAPL',
+                cash_payout: '24',
+                entitled_qty: '100',
+            },
+        };
+        const validFill = {
+            ...baseActivity,
+            activity_type: 'FILL',
+            event_id: '01J00000000000000000000204',
+            details: validFillDetails,
+        };
+
+        const tradingFailures: SseDeserializationError[] = [];
+        const tradingApi = new trading.EventsApi(
+            new trading.Configuration({
+                fetchApi: async () =>
+                    chunkedResponse([
+                        `data: ${JSON.stringify(badSide)}\n\n` +
+                            `data: ${JSON.stringify(badExecutionType)}\n\n` +
+                            `data: ${JSON.stringify(badDividendForeign)}\n\n` +
+                            `data: ${JSON.stringify(validFill)}\n\n`,
+                    ]),
+            }),
+        );
+        const activityStream = await tradingApi.subscribeToActivitiesSSE(
+            { untilId: '01J00000000000000000000204' },
+            { onEventFailure: (err) => tradingFailures.push(err) },
+        );
+        const activities = await collect(activityStream);
+        expect(activities.map((e) => e.eventId)).toEqual([
+            '01J00000000000000000000204',
+        ]);
+        expect(tradingFailures.map((f) => f.eventId)).toEqual([
+            '01J00000000000000000000201',
+            '01J00000000000000000000202',
+            '01J00000000000000000000203',
+        ]);
+
+        // Also rejects under deserializationFailure: "terminate".
+        const terminatingApi = new trading.EventsApi(
+            new trading.Configuration({
+                fetchApi: async () =>
+                    chunkedResponse([`data: ${JSON.stringify(badSide)}\n\n`]),
+            }),
+        );
+        const terminatingStream = await terminatingApi.subscribeToActivitiesSSE(
+            { untilId: '01J00000000000000000000204' },
+            { deserializationFailure: 'terminate' },
+        );
+        await expect(collect(terminatingStream)).rejects.toBeInstanceOf(
+            SseDeserializationError,
+        );
+
+        // Optional inline enums on Market Data corporate-action models (sub_type, lottery_type) and envelope eventType.
+        const validCaDividend = {
+            action: 'insert',
+            at: '2026-09-25T12:00:00Z',
+            event_id: '01K00000000000000000000210',
+            event_type: 'cash_dividend_corporateaction_event',
+            region: 'us',
+            ca: {
+                id: 'ca-id-1',
+                process_date: '2026-09-25',
+                cusip: '037833100',
+                ex_date: '2026-09-25',
+                foreign: false,
+                rate: '0.24',
+                special: false,
+                sub_type: 'interest',
+                symbol: 'AAPL',
+            },
+        };
+        const badCaSubType = {
+            ...validCaDividend,
+            event_id: '01K00000000000000000000208',
+            ca: { ...validCaDividend.ca, sub_type: 'bogus_sub_type' },
+        };
+        const badCaLotteryType = {
+            action: 'insert',
+            at: '2026-09-25T12:00:00Z',
+            event_id: '01K00000000000000000000209',
+            event_type: 'equity_partial_call_corporateaction_event',
+            region: 'us',
+            ca: {
+                id: 'pc-1',
+                process_date: '2026-09-25',
+                symbol: 'AAPL',
+                lottery_type: 'bogus_lottery',
+            },
+        };
+        const caFailures: SseDeserializationError[] = [];
+        const caApi = new marketData.CorporateActionsApi(
+            new marketData.Configuration({
+                fetchApi: async () =>
+                    chunkedResponse([
+                        `data: ${JSON.stringify(badCaSubType)}\n\n` +
+                            `data: ${JSON.stringify(badCaLotteryType)}\n\n` +
+                            `data: ${JSON.stringify(validCaDividend)}\n\n`,
+                    ]),
+            }),
+        );
+        const caStream = await caApi.subscribeToCorporateActionsEventsSSE(
+            { untilId: '01K00000000000000000000210' },
+            { onEventFailure: (err) => caFailures.push(err) },
+        );
+        const caEvents = await collect(caStream);
+        expect(caEvents.map((e) => e.eventId)).toEqual([
+            '01K00000000000000000000210',
+        ]);
+        expect(caFailures.map((f) => f.eventId)).toEqual([
+            '01K00000000000000000000208',
+            '01K00000000000000000000209',
+        ]);
+        expect(
+            marketData.instanceOfCorporateActionEventCashDividend({
+                ...caEvents[0]!,
+                eventType: 'wrong_corporateaction_event',
+            }),
+        ).toBe(false);
+    });
+
+    it('rejects HTTP-header-unsafe or whitespace-only extracted JSON event_id values without poisoning reconnects', async () => {
+        const seenRequests: Array<{
+            since: string | null;
+            lastEventId: string | null;
+        }> = [];
+        const failures: SseDeserializationError[] = [];
+        let call = 0;
+
+        const api = new trading.EventsApi(
+            new trading.Configuration({
                 fetchApi: async (url, init) => {
                     call += 1;
                     const parsed = new URL(String(url));
@@ -2912,16 +3270,16 @@ describe('generated SSE operation metadata', () => {
                     });
                     if (call === 1) {
                         return chunkedResponse([
-                            `data: ${JSON.stringify({ event_id: 'bad\nid', event_type: 'unknown' })}\n\n` +
-                                `data: ${JSON.stringify({ event_id: 'bad\rid', event_type: 'unknown' })}\n\n` +
-                                `data: ${JSON.stringify({ event_id: 'bad\u0000id', event_type: 'unknown' })}\n\n` +
-                                `data: ${JSON.stringify({ event_id: 'emoji🚀id', event_type: 'unknown' })}\n\n` +
-                                `data: ${JSON.stringify({ event_id: '   ', event_type: 'unknown' })}\n\n`,
+                            `data: ${JSON.stringify({ event_id: 'bad\nid' })}\n\n` +
+                                `data: ${JSON.stringify({ event_id: 'bad\rid' })}\n\n` +
+                                `data: ${JSON.stringify({ event_id: 'bad\u0000id' })}\n\n` +
+                                `data: ${JSON.stringify({ event_id: 'emoji🚀id' })}\n\n` +
+                                `data: ${JSON.stringify({ event_id: '   ' })}\n\n`,
                         ]);
                     }
                     if (call === 2) {
                         return chunkedResponse([
-                            `data: ${JSON.stringify(validCa)}\n\n`,
+                            `data: ${validActivityPayload('01J00000000000000000000077')}\n\n`,
                         ]);
                     }
                     return new Response(null, { status: 204 });
@@ -2929,8 +3287,8 @@ describe('generated SSE operation metadata', () => {
             }),
         );
 
-        const since = new Date('2026-09-25T00:00:00.000Z');
-        const stream = await api.subscribeToCorporateActionsEventsSSE(
+        const since = new Date('2026-01-02T00:00:00.000Z');
+        const stream = await api.subscribeToActivitiesSSE(
             { since },
             {
                 reconnect: { initialDelayMs: 0, maxDelayMs: 0 },
@@ -2940,7 +3298,7 @@ describe('generated SSE operation metadata', () => {
 
         const events = await collect(stream);
         expect(events.map((event) => event.eventId)).toEqual([
-            '01K00000000000000000000077',
+            '01J00000000000000000000077',
         ]);
         expect(failures).toHaveLength(5);
         expect(failures.map((error) => error.eventId)).toEqual([
@@ -2951,11 +3309,11 @@ describe('generated SSE operation metadata', () => {
             undefined,
         ]);
         // Call 2 had no valid Last-Event-ID yet, so `since` remained intact and Headers.set did not throw.
-        // Call 3 resumed from valid cursor 01K...77, stripping `since` cleanly.
+        // Call 3 resumed from valid cursor 01J...77, stripping `since` cleanly.
         expect(seenRequests).toEqual([
             { since: since.toISOString(), lastEventId: null },
             { since: since.toISOString(), lastEventId: null },
-            { since: null, lastEventId: '01K00000000000000000000077' },
+            { since: null, lastEventId: '01J00000000000000000000077' },
         ]);
 
         // Direct SseTransformContext.setEventId also ignores unsafe values.
@@ -3595,6 +3953,378 @@ describe('generated SSE operation metadata', () => {
         } finally {
             vi.useRealTimers();
         }
+    });
+
+    it('validates ActivityEventV2.details against (activity_type, activity_subtype) and maps all 45 NTA schemas', async () => {
+        const baseEnvelope = {
+            at: '2026-01-02T14:43:59Z',
+            currency: 'USD',
+            executed_at: '2026-01-02T14:43:59Z',
+            ref_id: 'ref-1',
+            settle_date: '2026-01-05',
+            status: 'executed',
+        };
+
+        // Corrupted DIV/CDIV (boolean foreign, missing rate) must fail instead of falling back to FEEActivityV2.
+        const corruptedCdiv = {
+            ...baseEnvelope,
+            activity_type: 'DIV',
+            activity_subtype: 'CDIV',
+            event_id: '01J00000000000000000000101',
+            details: {
+                system_date: '2026-01-02',
+                foreign: false,
+            },
+        };
+        // Corrupted FILL with stray system_date and missing TRD fields must fail instead of matching NTA.
+        const corruptedFillWithSystemDate = {
+            ...baseEnvelope,
+            activity_type: 'FILL',
+            event_id: '01J00000000000000000000102',
+            details: {
+                system_date: '2026-01-02',
+                symbol: 'AAPL',
+            },
+        };
+        // Valid DIV/SPD dispatches deterministically to DIVSPDActivityV2.
+        const validSpd = {
+            ...baseEnvelope,
+            activity_type: 'DIV',
+            activity_subtype: 'SPD',
+            event_id: '01J00000000000000000000103',
+            details: {
+                system_date: '2026-01-02',
+                position_date: '2026-01-02',
+                cusip: '037833100',
+                rate: '0.50',
+                foreign: 'false',
+                special: 'true',
+                symbol: 'AAPL',
+                cash_payout: '50',
+                entitled_qty: '100',
+            },
+        };
+        // Valid unmapped NTA type (CSD) remains forward-compatible with system_date.
+        const validCsd = {
+            ...baseEnvelope,
+            activity_type: 'CSD',
+            event_id: '01J00000000000000000000104',
+            details: {
+                system_date: '2026-01-02',
+            },
+        };
+
+        const failures: SseDeserializationError[] = [];
+        const api = new trading.EventsApi(
+            new trading.Configuration({
+                fetchApi: async () =>
+                    chunkedResponse([
+                        `data: ${JSON.stringify(corruptedCdiv)}\n\n` +
+                            `data: ${JSON.stringify(corruptedFillWithSystemDate)}\n\n` +
+                            `data: ${JSON.stringify(validSpd)}\n\n` +
+                            `data: ${JSON.stringify(validCsd)}\n\n`,
+                    ]),
+            }),
+        );
+        const stream = await api.subscribeToActivitiesSSE(
+            { untilId: '01J00000000000000000000104' },
+            { onEventFailure: (err) => failures.push(err) },
+        );
+        const events = await collect(stream);
+        expect(events.map((e) => e.eventId)).toEqual([
+            '01J00000000000000000000103',
+            '01J00000000000000000000104',
+        ]);
+        expect(failures.map((f) => f.eventId)).toEqual([
+            '01J00000000000000000000101',
+            '01J00000000000000000000102',
+        ]);
+
+        // instanceOfActivityEventV2 rejects mismatched envelope + details pairs.
+        expect(
+            trading.instanceOfActivityEventV2({
+                activityType: 'FILL',
+                at: new Date('2026-01-02T14:43:59Z'),
+                currency: 'USD',
+                eventId: 'evt-bad',
+                executedAt: new Date('2026-01-02T14:43:59Z'),
+                refId: 'ref-bad',
+                settleDate: new Date('2026-01-05'),
+                status: 'executed',
+                details: { systemDate: new Date('2026-01-02') },
+            }),
+        ).toBe(false);
+
+        // Verify every schema in pinned trading-api.json ActivityV2DetailNTA.oneOf is reachable.
+        const spec = JSON.parse(
+            readFileSync(
+                resolve(process.cwd(), 'tooling/specs/trading-api.json'),
+                'utf8',
+            ),
+        );
+        const specVariants = new Set<string>(
+            spec.components.schemas.ActivityV2DetailNTA.oneOf.map(
+                (entry: { $ref: string }) =>
+                    entry.$ref.replace('#/components/schemas/', ''),
+            ),
+        );
+        const samplePairs: Array<[string, string | undefined]> = [
+            ['ACATC', undefined],
+            ['ACATS', undefined],
+            ['CGD', 'LTCG'],
+            ['CSW', undefined],
+            ['DIV', 'CDIV'],
+            ['DIV', 'SDIV'],
+            ['DIV', 'SPD'],
+            ['DIVNRA', undefined],
+            ['DIVWH', undefined],
+            ['FEE', undefined],
+            ['FIMAT', undefined],
+            ['FOPT', undefined],
+            ['FXTRD', undefined],
+            ['INT', 'FI'],
+            ['JNLC', undefined],
+            ['JNLS', undefined],
+            ['MA', undefined],
+            ['MEM', undefined],
+            ['NC', undefined],
+            ['OCT', undefined],
+            ['OPASN', undefined],
+            ['OPCA', 'DIV.CDIV'],
+            ['OPCA', 'DIV.SDIV'],
+            ['OPCA', 'CGD.LTCG'],
+            ['OPCA', 'MA.CMA'],
+            ['OPCA', 'NC.CNC'],
+            ['OPCA', 'SPIN'],
+            ['OPCA', 'SPLIT.FSPLIT'],
+            ['OPCA', 'SPLIT.RSPLIT'],
+            ['OPCA', 'SPLIT.USPLIT'],
+            ['OPCSH', undefined],
+            ['OPEXC', undefined],
+            ['OPEXP', undefined],
+            ['OPTRD', undefined],
+            ['REO', undefined],
+            ['REORG', 'WRM'],
+            ['SPIN', undefined],
+            ['SPLIT', 'FSPLIT'],
+            ['SPLIT', 'RSPLIT'],
+            ['SPLIT', 'USPLIT'],
+            ['VOF', 'VDST'],
+            ['VOF', 'VRGT'],
+            ['VOF', 'VTND'],
+            ['VOF', 'VEXH'],
+            ['VOF', 'VWRT'],
+        ];
+        expect('resolveActivityEventV2DetailVariant' in trading).toBe(false);
+        expect('resolveActivityEventV2DetailVariant' in marketData).toBe(false);
+        expect('instanceOfActivityEventV2AllOfDetailsForVariant' in trading).toBe(
+            false,
+        );
+        expect('ActivityEventV2AllOfDetailsFromJSONForVariant' in trading).toBe(
+            false,
+        );
+
+        const resolvedVariants = new Set<string>();
+        for (const [type, subtype] of samplePairs) {
+            let caughtMessage = '';
+            try {
+                trading.ActivityEventV2FromJSON({
+                    ...baseEnvelope,
+                    activity_type: type,
+                    ...(subtype !== undefined ? { activity_subtype: subtype } : {}),
+                    event_id: '01J00000000000000000000999',
+                    details: {},
+                });
+            } catch (err) {
+                caughtMessage = err instanceof Error ? err.message : String(err);
+            }
+            const match =
+                /^Invalid ActivityV2DetailNTA payload for variant "([^"]+)": invalid field "([^"]+)"$/.exec(
+                    caughtMessage,
+                );
+            expect(match?.[1]).toBeDefined();
+            expect(match?.[2]).toBe('system_date');
+            if (match?.[1]) {
+                resolvedVariants.add(match[1]);
+            }
+        }
+        expect(resolvedVariants).toEqual(specVariants);
+    });
+
+    it('includes the offending field name in strict SSE TypeError causes', async () => {
+        const activityCauses: string[] = [];
+        const activityApi = new trading.EventsApi(
+            new trading.Configuration({
+                fetchApi: async () =>
+                    chunkedResponse([
+                        `id: a1\ndata: ${JSON.stringify({
+                            activity_type: 'FILL',
+                            at: 'not-a-timestamp',
+                            currency: 'USD',
+                            event_id: '01J00000000000000000000001',
+                            executed_at: '2026-06-01T12:00:00Z',
+                            ref_id: 'ref-1',
+                            settle_date: '2026-06-02',
+                            status: 'executed',
+                            details: {
+                                asset_id: 'b0b6dd9d-8b9b-48a9-ba46-b9d54906e415',
+                                cum_qty: '1',
+                                execution_type: 'fill',
+                                leaves_qty: '0',
+                                order_id: 'ord-1',
+                                order_status: 'filled',
+                                side: 'buy',
+                                symbol: 'AAPL',
+                            },
+                        })}\n\n`,
+                        `id: a2\ndata: ${JSON.stringify({
+                            activity_type: 'FILL',
+                            at: '2026-06-01T12:00:00Z',
+                            currency: 'USD',
+                            event_id: '01J00000000000000000000002',
+                            executed_at: '2026-06-01T12:00:00Z',
+                            ref_id: 'ref-2',
+                            settle_date: '2026-06-02',
+                            status: 'executed',
+                            details: {
+                                asset_id: 'b0b6dd9d-8b9b-48a9-ba46-b9d54906e415',
+                                cum_qty: '1',
+                                execution_type: 'unrecognized_exec_type',
+                                leaves_qty: '0',
+                                order_id: 'ord-2',
+                                order_status: 'filled',
+                                side: 'buy',
+                                symbol: 'AAPL',
+                            },
+                        })}\n\n`,
+                        `id: a3\ndata: ${JSON.stringify({
+                            activity_type: 'DIV',
+                            activity_subtype: 'CDIV',
+                            at: '2026-06-01T12:00:00Z',
+                            currency: 'USD',
+                            event_id: '01J00000000000000000000003',
+                            executed_at: '2026-06-01T12:00:00Z',
+                            ref_id: 'ref-3',
+                            settle_date: '2026-06-02',
+                            status: 'executed',
+                            details: {
+                                system_date: '2026-06-01',
+                                position_date: '2026-05-29',
+                                cusip: '',
+                                rate: '0.25',
+                                symbol: 'AAPL',
+                                cash_payout: '25.00',
+                                entitled_qty: '100',
+                                foreign: 'unexpected_enum',
+                                special: 'false',
+                            },
+                        })}\n\n`,
+                        `id: a4\ndata: ${JSON.stringify({
+                            activity_type: 'FILL',
+                            at: '2026-06-01T12:00:00Z',
+                            asset: { id: 123, symbol: 'AAPL' },
+                            currency: 'USD',
+                            event_id: '01J00000000000000000000004',
+                            executed_at: '2026-06-01T12:00:00Z',
+                            ref_id: 'ref-4',
+                            settle_date: '2026-06-02',
+                            status: 'executed',
+                            details: {
+                                asset_id: 'b0b6dd9d-8b9b-48a9-ba46-b9d54906e415',
+                                cum_qty: '1',
+                                execution_type: 'fill',
+                                leaves_qty: '0',
+                                order_id: 'ord-4',
+                                order_status: 'filled',
+                                side: 'buy',
+                                symbol: 'AAPL',
+                            },
+                        })}\n\n`,
+                    ]),
+            }),
+        );
+        const activitySub = await activityApi.subscribeToActivitiesSSE(
+            {},
+            {
+                reconnect: false,
+                onEventFailure: (err) => {
+                    activityCauses.push(
+                        err.cause instanceof Error
+                            ? err.cause.message
+                            : String(err.cause),
+                    );
+                },
+            },
+        );
+        await collect(activitySub);
+        expect(activityCauses).toEqual([
+            'Invalid ActivityEventV2 payload: invalid field "at"',
+            'Invalid ActivityV2DetailTRD payload: invalid field "execution_type"',
+            'Invalid ActivityV2DetailNTA payload for variant "CDIVActivityV2": invalid field "foreign"',
+            'Invalid ActivityEventV2Asset payload: invalid field "id"',
+        ]);
+
+        const caCauses: string[] = [];
+        const caApi = new marketData.CorporateActionsApi(
+            new marketData.Configuration({
+                fetchApi: async () =>
+                    chunkedResponse([
+                        `id: c1\ndata: ${JSON.stringify({
+                            action: 'future_action',
+                            at: '2026-06-01T12:00:00Z',
+                            event_id: '01J00000000000000000000010',
+                            event_type:
+                                'capital_gains_distribution_corporateaction_event',
+                            region: 'us',
+                            ca: {
+                                id: 'ca-1',
+                                symbol: 'VFINX',
+                                cusip: '922908108',
+                                long_term_rate: '1.5',
+                                process_date: '2026-06-10',
+                                ex_date: '2026-06-05',
+                            },
+                        })}\n\n`,
+                        `id: c2\ndata: ${JSON.stringify({
+                            action: 'insert',
+                            at: '2026-06-01T12:00:00Z',
+                            event_id: '01J00000000000000000000011',
+                            event_type: 'cash_dividend_corporateaction_event',
+                            region: 'us',
+                            ca: {
+                                id: 'ca-2',
+                                symbol: 'AAPL',
+                                cusip: '037833100',
+                                rate: '0.25',
+                                special: false,
+                                foreign: false,
+                                billable: false,
+                                sub_type: 'future_sub_type',
+                                process_date: '2026-06-10',
+                                ex_date: '2026-06-05',
+                            },
+                        })}\n\n`,
+                    ]),
+            }),
+        );
+        const caSub = await caApi.subscribeToCorporateActionsEventsSSE(
+            {},
+            {
+                reconnect: false,
+                onEventFailure: (err) => {
+                    caCauses.push(
+                        err.cause instanceof Error
+                            ? err.cause.message
+                            : String(err.cause),
+                    );
+                },
+            },
+        );
+        await collect(caSub);
+        expect(caCauses).toEqual([
+            'Invalid CorporateActionEvent payload for discriminator "capital_gains_distribution_corporateaction_event": invalid field "action"',
+            'Invalid CorporateActionEvent payload for discriminator "cash_dividend_corporateaction_event": Invalid CaEventCashDividend payload: invalid field "sub_type"',
+        ]);
     });
 
     it('enforces Last-Event-ID precedence, ByteString validation, whitespace normalization, and Trading lastEventId parity', async () => {

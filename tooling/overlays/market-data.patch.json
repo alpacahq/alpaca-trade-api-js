@@ -168,6 +168,171 @@
     "value": 1
   },
   {
+    "op": "add",
+    "path": "/components/schemas/corporate_action_event_capital_gains_distribution/x-ts-strict-sse-model",
+    "value": true
+  },
+  {
+    "op": "add",
+    "path": "/components/schemas/corporate_action_event_cash_dividend/x-ts-strict-sse-model",
+    "value": true
+  },
+  {
+    "op": "add",
+    "path": "/components/schemas/corporate_action_event_cash_merger/x-ts-strict-sse-model",
+    "value": true
+  },
+  {
+    "op": "add",
+    "path": "/components/schemas/corporate_action_event_equity_partial_call/x-ts-strict-sse-model",
+    "value": true
+  },
+  {
+    "op": "add",
+    "path": "/components/schemas/corporate_action_event_forward_split/x-ts-strict-sse-model",
+    "value": true
+  },
+  {
+    "op": "add",
+    "path": "/components/schemas/corporate_action_event_name_change/x-ts-strict-sse-model",
+    "value": true
+  },
+  {
+    "op": "add",
+    "path": "/components/schemas/corporate_action_event_redemption/x-ts-strict-sse-model",
+    "value": true
+  },
+  {
+    "op": "add",
+    "path": "/components/schemas/corporate_action_event_reorganization/x-ts-strict-sse-model",
+    "value": true
+  },
+  {
+    "op": "add",
+    "path": "/components/schemas/corporate_action_event_reverse_split/x-ts-strict-sse-model",
+    "value": true
+  },
+  {
+    "op": "add",
+    "path": "/components/schemas/corporate_action_event_rights_distribution/x-ts-strict-sse-model",
+    "value": true
+  },
+  {
+    "op": "add",
+    "path": "/components/schemas/corporate_action_event_spin_off/x-ts-strict-sse-model",
+    "value": true
+  },
+  {
+    "op": "add",
+    "path": "/components/schemas/corporate_action_event_stock_and_cash_merger/x-ts-strict-sse-model",
+    "value": true
+  },
+  {
+    "op": "add",
+    "path": "/components/schemas/corporate_action_event_stock_dividend/x-ts-strict-sse-model",
+    "value": true
+  },
+  {
+    "op": "add",
+    "path": "/components/schemas/corporate_action_event_stock_merger/x-ts-strict-sse-model",
+    "value": true
+  },
+  {
+    "op": "add",
+    "path": "/components/schemas/corporate_action_event_unit_split/x-ts-strict-sse-model",
+    "value": true
+  },
+  {
+    "op": "add",
+    "path": "/components/schemas/corporate_action_event_worthless_removal/x-ts-strict-sse-model",
+    "value": true
+  },
+  {
+    "op": "add",
+    "path": "/components/schemas/ca_event_capital_gains_distribution/x-ts-strict-sse-model",
+    "value": true
+  },
+  {
+    "op": "add",
+    "path": "/components/schemas/ca_event_cash_dividend/x-ts-strict-sse-model",
+    "value": true
+  },
+  {
+    "op": "add",
+    "path": "/components/schemas/ca_event_cash_merger/x-ts-strict-sse-model",
+    "value": true
+  },
+  {
+    "op": "add",
+    "path": "/components/schemas/ca_event_equity_partial_call/x-ts-strict-sse-model",
+    "value": true
+  },
+  {
+    "op": "add",
+    "path": "/components/schemas/ca_event_forward_split/x-ts-strict-sse-model",
+    "value": true
+  },
+  {
+    "op": "add",
+    "path": "/components/schemas/ca_event_name_change/x-ts-strict-sse-model",
+    "value": true
+  },
+  {
+    "op": "add",
+    "path": "/components/schemas/ca_event_redemption/x-ts-strict-sse-model",
+    "value": true
+  },
+  {
+    "op": "add",
+    "path": "/components/schemas/ca_event_reorganization/x-ts-strict-sse-model",
+    "value": true
+  },
+  {
+    "op": "add",
+    "path": "/components/schemas/ca_event_reorganization_stock_movement/x-ts-strict-sse-model",
+    "value": true
+  },
+  {
+    "op": "add",
+    "path": "/components/schemas/ca_event_reverse_split/x-ts-strict-sse-model",
+    "value": true
+  },
+  {
+    "op": "add",
+    "path": "/components/schemas/ca_event_rights_distribution/x-ts-strict-sse-model",
+    "value": true
+  },
+  {
+    "op": "add",
+    "path": "/components/schemas/ca_event_spin_off/x-ts-strict-sse-model",
+    "value": true
+  },
+  {
+    "op": "add",
+    "path": "/components/schemas/ca_event_stock_and_cash_merger/x-ts-strict-sse-model",
+    "value": true
+  },
+  {
+    "op": "add",
+    "path": "/components/schemas/ca_event_stock_dividend/x-ts-strict-sse-model",
+    "value": true
+  },
+  {
+    "op": "add",
+    "path": "/components/schemas/ca_event_stock_merger/x-ts-strict-sse-model",
+    "value": true
+  },
+  {
+    "op": "add",
+    "path": "/components/schemas/ca_event_unit_split/x-ts-strict-sse-model",
+    "value": true
+  },
+  {
+    "op": "add",
+    "path": "/components/schemas/ca_event_worthless_removal/x-ts-strict-sse-model",
+    "value": true
+  },
+  {
     "op": "replace",
     "path": "/components/schemas/corporate_action_event/description",
     "value": "A single corporate-action mutation delivered over the\n[Corporate Actions Events Stream](#operation/SubscribeToCorporateActionsEventsSSE).\n\nEvery event uses the same envelope. The `event_type` field selects which of\nthe 16 per-type schemas populates `ca`; see\n[`corporate_action_event_type`](#/components/schemas/corporate_action_event_type)\nfor the full mapping and follow the link on each row to the per-type `ca`\npayload schema.\n\nOptional fields (including `currency` and, on most CA types, `isin`) are\nomitted from the JSON when empty; `null` is never emitted.\n"
