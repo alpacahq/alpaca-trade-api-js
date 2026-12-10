@@ -147,23 +147,67 @@ export interface SpinoffActivityV2 {
     sourceQty: string;
 }
 
+function isPlainObject(value: unknown): value is Record<string, any> {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function containsInvalidDate(value: unknown): boolean {
+    if (value instanceof Date) {
+        return Number.isNaN(value.getTime());
+    }
+    if (Array.isArray(value)) {
+        return value.some(containsInvalidDate);
+    }
+    if (value !== null && typeof value === 'object') {
+        return Object.values(value).some(containsInvalidDate);
+    }
+    return false;
+}
+
+function findInvalidSpinoffActivityV2Field(value: unknown): string | null {
+    if (!isPlainObject(value)) return 'payload';
+    if (value['groupId'] !== undefined && typeof value['groupId'] !== 'string') return 'group_id';
+    if (!('systemDate' in value) || value['systemDate'] === undefined) return 'system_date';
+    if (!(value['systemDate'] instanceof Date) || Number.isNaN(value['systemDate'].getTime())) return 'system_date';
+    if (value['caId'] !== undefined && typeof value['caId'] !== 'string') return 'ca_id';
+    if (!('positionDate' in value) || value['positionDate'] === undefined) return 'position_date';
+    if (!(value['positionDate'] instanceof Date) || Number.isNaN(value['positionDate'].getTime())) return 'position_date';
+    if (value['reorgId'] !== undefined && typeof value['reorgId'] !== 'string') return 'reorg_id';
+    if (value['dueBillRedemptionDate'] !== undefined && (!(value['dueBillRedemptionDate'] instanceof Date) || Number.isNaN(value['dueBillRedemptionDate'].getTime()))) return 'due_bill_redemption_date';
+    if (value['exDate'] !== undefined && (!(value['exDate'] instanceof Date) || Number.isNaN(value['exDate'].getTime()))) return 'ex_date';
+    if (!('newCusip' in value) || value['newCusip'] === undefined) return 'new_cusip';
+    if (typeof value['newCusip'] !== 'string') return 'new_cusip';
+    if (value['newIsin'] !== undefined && typeof value['newIsin'] !== 'string') return 'new_isin';
+    if (!('newPrice' in value) || value['newPrice'] === undefined) return 'new_price';
+    if (typeof value['newPrice'] !== 'string') return 'new_price';
+    if (!('newRate' in value) || value['newRate'] === undefined) return 'new_rate';
+    if (typeof value['newRate'] !== 'string') return 'new_rate';
+    if (!('newSymbol' in value) || value['newSymbol'] === undefined) return 'new_symbol';
+    if (typeof value['newSymbol'] !== 'string') return 'new_symbol';
+    if (value['payableDate'] !== undefined && (!(value['payableDate'] instanceof Date) || Number.isNaN(value['payableDate'].getTime()))) return 'payable_date';
+    if (value['recordDate'] !== undefined && (!(value['recordDate'] instanceof Date) || Number.isNaN(value['recordDate'].getTime()))) return 'record_date';
+    if (!('sourceCusip' in value) || value['sourceCusip'] === undefined) return 'source_cusip';
+    if (typeof value['sourceCusip'] !== 'string') return 'source_cusip';
+    if (value['sourceIsin'] !== undefined && typeof value['sourceIsin'] !== 'string') return 'source_isin';
+    if (!('sourcePrice' in value) || value['sourcePrice'] === undefined) return 'source_price';
+    if (typeof value['sourcePrice'] !== 'string') return 'source_price';
+    if (!('sourceRate' in value) || value['sourceRate'] === undefined) return 'source_rate';
+    if (typeof value['sourceRate'] !== 'string') return 'source_rate';
+    if (!('sourceSymbol' in value) || value['sourceSymbol'] === undefined) return 'source_symbol';
+    if (typeof value['sourceSymbol'] !== 'string') return 'source_symbol';
+    if (!('newQty' in value) || value['newQty'] === undefined) return 'new_qty';
+    if (typeof value['newQty'] !== 'string') return 'new_qty';
+    if (!('sourceQty' in value) || value['sourceQty'] === undefined) return 'source_qty';
+    if (typeof value['sourceQty'] !== 'string') return 'source_qty';
+    if (containsInvalidDate(value)) return 'payload';
+    return null;
+}
+
 /**
  * Check if a given object implements the SpinoffActivityV2 interface.
  */
 export function instanceOfSpinoffActivityV2(value: object): value is SpinoffActivityV2 {
-    if (!('systemDate' in value) || value['systemDate'] === undefined) return false;
-    if (!('positionDate' in value) || value['positionDate'] === undefined) return false;
-    if (!('newCusip' in value) || value['newCusip'] === undefined) return false;
-    if (!('newPrice' in value) || value['newPrice'] === undefined) return false;
-    if (!('newRate' in value) || value['newRate'] === undefined) return false;
-    if (!('newSymbol' in value) || value['newSymbol'] === undefined) return false;
-    if (!('sourceCusip' in value) || value['sourceCusip'] === undefined) return false;
-    if (!('sourcePrice' in value) || value['sourcePrice'] === undefined) return false;
-    if (!('sourceRate' in value) || value['sourceRate'] === undefined) return false;
-    if (!('sourceSymbol' in value) || value['sourceSymbol'] === undefined) return false;
-    if (!('newQty' in value) || value['newQty'] === undefined) return false;
-    if (!('sourceQty' in value) || value['sourceQty'] === undefined) return false;
-    return true;
+    return findInvalidSpinoffActivityV2Field(value) === null;
 }
 
 export function SpinoffActivityV2FromJSON(json: any): SpinoffActivityV2 {
@@ -174,22 +218,25 @@ export function SpinoffActivityV2FromJSONTyped(json: any, ignoreDiscriminator: b
     if (json == null) {
         return json;
     }
-    return {
+    if (!isPlainObject(json)) {
+        throw new TypeError('Invalid SpinoffActivityV2 payload');
+    }
+    const result = {
         
         'groupId': json['group_id'] == null ? undefined : json['group_id'],
-        'systemDate': (new Date(json['system_date'])),
+        'systemDate': (typeof json['system_date'] === 'string' ? new Date(json['system_date']) : new Date(NaN)),
         'caId': json['ca_id'] == null ? undefined : json['ca_id'],
-        'positionDate': (new Date(json['position_date'])),
+        'positionDate': (typeof json['position_date'] === 'string' ? new Date(json['position_date']) : new Date(NaN)),
         'reorgId': json['reorg_id'] == null ? undefined : json['reorg_id'],
-        'dueBillRedemptionDate': json['due_bill_redemption_date'] == null ? undefined : (new Date(json['due_bill_redemption_date'])),
-        'exDate': json['ex_date'] == null ? undefined : (new Date(json['ex_date'])),
+        'dueBillRedemptionDate': json['due_bill_redemption_date'] == null ? undefined : (typeof json['due_bill_redemption_date'] === 'string' ? new Date(json['due_bill_redemption_date']) : new Date(NaN)),
+        'exDate': json['ex_date'] == null ? undefined : (typeof json['ex_date'] === 'string' ? new Date(json['ex_date']) : new Date(NaN)),
         'newCusip': json['new_cusip'],
         'newIsin': json['new_isin'] == null ? undefined : json['new_isin'],
         'newPrice': json['new_price'],
         'newRate': json['new_rate'],
         'newSymbol': json['new_symbol'],
-        'payableDate': json['payable_date'] == null ? undefined : (new Date(json['payable_date'])),
-        'recordDate': json['record_date'] == null ? undefined : (new Date(json['record_date'])),
+        'payableDate': json['payable_date'] == null ? undefined : (typeof json['payable_date'] === 'string' ? new Date(json['payable_date']) : new Date(NaN)),
+        'recordDate': json['record_date'] == null ? undefined : (typeof json['record_date'] === 'string' ? new Date(json['record_date']) : new Date(NaN)),
         'sourceCusip': json['source_cusip'],
         'sourceIsin': json['source_isin'] == null ? undefined : json['source_isin'],
         'sourcePrice': json['source_price'],
@@ -198,6 +245,17 @@ export function SpinoffActivityV2FromJSONTyped(json: any, ignoreDiscriminator: b
         'newQty': json['new_qty'],
         'sourceQty': json['source_qty'],
     };
+    if (!ignoreDiscriminator) {
+        const invalidField = findInvalidSpinoffActivityV2Field(result);
+        if (invalidField !== null) {
+            throw new TypeError(
+                invalidField === 'payload'
+                    ? 'Invalid SpinoffActivityV2 payload'
+                    : `Invalid SpinoffActivityV2 payload: invalid field "${invalidField}"`,
+            );
+        }
+    }
+    return result;
 }
 
 export function SpinoffActivityV2ToJSON(json: any): SpinoffActivityV2 {

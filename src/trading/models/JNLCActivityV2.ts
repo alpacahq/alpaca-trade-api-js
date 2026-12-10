@@ -39,12 +39,38 @@ export interface JNLCActivityV2 {
     journalId?: string;
 }
 
+function isPlainObject(value: unknown): value is Record<string, any> {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function containsInvalidDate(value: unknown): boolean {
+    if (value instanceof Date) {
+        return Number.isNaN(value.getTime());
+    }
+    if (Array.isArray(value)) {
+        return value.some(containsInvalidDate);
+    }
+    if (value !== null && typeof value === 'object') {
+        return Object.values(value).some(containsInvalidDate);
+    }
+    return false;
+}
+
+function findInvalidJNLCActivityV2Field(value: unknown): string | null {
+    if (!isPlainObject(value)) return 'payload';
+    if (value['groupId'] !== undefined && typeof value['groupId'] !== 'string') return 'group_id';
+    if (!('systemDate' in value) || value['systemDate'] === undefined) return 'system_date';
+    if (!(value['systemDate'] instanceof Date) || Number.isNaN(value['systemDate'].getTime())) return 'system_date';
+    if (value['journalId'] !== undefined && typeof value['journalId'] !== 'string') return 'journal_id';
+    if (containsInvalidDate(value)) return 'payload';
+    return null;
+}
+
 /**
  * Check if a given object implements the JNLCActivityV2 interface.
  */
 export function instanceOfJNLCActivityV2(value: object): value is JNLCActivityV2 {
-    if (!('systemDate' in value) || value['systemDate'] === undefined) return false;
-    return true;
+    return findInvalidJNLCActivityV2Field(value) === null;
 }
 
 export function JNLCActivityV2FromJSON(json: any): JNLCActivityV2 {
@@ -55,12 +81,26 @@ export function JNLCActivityV2FromJSONTyped(json: any, ignoreDiscriminator: bool
     if (json == null) {
         return json;
     }
-    return {
+    if (!isPlainObject(json)) {
+        throw new TypeError('Invalid JNLCActivityV2 payload');
+    }
+    const result = {
         
         'groupId': json['group_id'] == null ? undefined : json['group_id'],
-        'systemDate': (new Date(json['system_date'])),
+        'systemDate': (typeof json['system_date'] === 'string' ? new Date(json['system_date']) : new Date(NaN)),
         'journalId': json['journal_id'] == null ? undefined : json['journal_id'],
     };
+    if (!ignoreDiscriminator) {
+        const invalidField = findInvalidJNLCActivityV2Field(result);
+        if (invalidField !== null) {
+            throw new TypeError(
+                invalidField === 'payload'
+                    ? 'Invalid JNLCActivityV2 payload'
+                    : `Invalid JNLCActivityV2 payload: invalid field "${invalidField}"`,
+            );
+        }
+    }
+    return result;
 }
 
 export function JNLCActivityV2ToJSON(json: any): JNLCActivityV2 {

@@ -15,6 +15,7 @@
 import { mapValues } from '../runtime';
 import type { CorporateActionEventRegion } from './CorporateActionEventRegion';
 import {
+    instanceOfCorporateActionEventRegion,
     CorporateActionEventRegionFromJSON,
     CorporateActionEventRegionFromJSONTyped,
     CorporateActionEventRegionToJSON,
@@ -22,6 +23,7 @@ import {
 } from './CorporateActionEventRegion';
 import type { CaEventRightsDistribution } from './CaEventRightsDistribution';
 import {
+    instanceOfCaEventRightsDistribution,
     CaEventRightsDistributionFromJSON,
     CaEventRightsDistributionFromJSONTyped,
     CaEventRightsDistributionToJSON,
@@ -29,6 +31,7 @@ import {
 } from './CaEventRightsDistribution';
 import type { CorporateActionEventAction } from './CorporateActionEventAction';
 import {
+    instanceOfCorporateActionEventAction,
     CorporateActionEventActionFromJSON,
     CorporateActionEventActionFromJSONTyped,
     CorporateActionEventActionToJSON,
@@ -99,17 +102,46 @@ export const CorporateActionEventRightsDistributionEventTypeEnum = {
 export type CorporateActionEventRightsDistributionEventTypeEnum = typeof CorporateActionEventRightsDistributionEventTypeEnum[keyof typeof CorporateActionEventRightsDistributionEventTypeEnum];
 
 
+function isPlainObject(value: unknown): value is Record<string, any> {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function containsInvalidDate(value: unknown): boolean {
+    if (value instanceof Date) {
+        return Number.isNaN(value.getTime());
+    }
+    if (Array.isArray(value)) {
+        return value.some(containsInvalidDate);
+    }
+    if (value !== null && typeof value === 'object') {
+        return Object.values(value).some(containsInvalidDate);
+    }
+    return false;
+}
+
+function findInvalidCorporateActionEventRightsDistributionField(value: unknown): string | null {
+    if (!isPlainObject(value)) return 'payload';
+    if (!('action' in value) || value['action'] === undefined) return 'action';
+    if (!instanceOfCorporateActionEventAction(value['action'])) return 'action';
+    if (!('at' in value) || value['at'] === undefined) return 'at';
+    if (!(value['at'] instanceof Date) || Number.isNaN(value['at'].getTime())) return 'at';
+    if (!('eventId' in value) || value['eventId'] === undefined) return 'event_id';
+    if (typeof value['eventId'] !== 'string') return 'event_id';
+    if (!('region' in value) || value['region'] === undefined) return 'region';
+    if (!instanceOfCorporateActionEventRegion(value['region'])) return 'region';
+    if (!('ca' in value) || value['ca'] === undefined) return 'ca';
+    if (!isPlainObject(value['ca']) || !instanceOfCaEventRightsDistribution(value['ca'])) return 'ca';
+    if (!('eventType' in value) || value['eventType'] === undefined) return 'event_type';
+    if (!(Object.values(CorporateActionEventRightsDistributionEventTypeEnum) as unknown[]).includes(value['eventType'])) return 'event_type';
+    if (containsInvalidDate(value)) return 'payload';
+    return null;
+}
+
 /**
  * Check if a given object implements the CorporateActionEventRightsDistribution interface.
  */
 export function instanceOfCorporateActionEventRightsDistribution(value: object): value is CorporateActionEventRightsDistribution {
-    if (!('action' in value) || value['action'] === undefined) return false;
-    if (!('at' in value) || value['at'] === undefined) return false;
-    if (!('eventId' in value) || value['eventId'] === undefined) return false;
-    if (!('region' in value) || value['region'] === undefined) return false;
-    if (!('ca' in value) || value['ca'] === undefined) return false;
-    if (!('eventType' in value) || value['eventType'] === undefined) return false;
-    return true;
+    return findInvalidCorporateActionEventRightsDistributionField(value) === null;
 }
 
 export function CorporateActionEventRightsDistributionFromJSON(json: any): CorporateActionEventRightsDistribution {
@@ -120,15 +152,29 @@ export function CorporateActionEventRightsDistributionFromJSONTyped(json: any, i
     if (json == null) {
         return json;
     }
-    return {
+    if (!isPlainObject(json)) {
+        throw new TypeError('Invalid CorporateActionEventRightsDistribution payload');
+    }
+    const result = {
         
         'action': CorporateActionEventActionFromJSON(json['action']),
-        'at': (new Date(json['at'])),
+        'at': (typeof json['at'] === 'string' ? new Date(json['at']) : new Date(NaN)),
         'eventId': json['event_id'],
         'region': CorporateActionEventRegionFromJSON(json['region']),
-        'ca': CaEventRightsDistributionFromJSON(json['ca']),
+        'ca': (isPlainObject(json['ca']) ? CaEventRightsDistributionFromJSON(json['ca']) : (json['ca'] as any)),
         'eventType': json['event_type'],
     };
+    if (!ignoreDiscriminator) {
+        const invalidField = findInvalidCorporateActionEventRightsDistributionField(result);
+        if (invalidField !== null) {
+            throw new TypeError(
+                invalidField === 'payload'
+                    ? 'Invalid CorporateActionEventRightsDistribution payload'
+                    : `Invalid CorporateActionEventRightsDistribution payload: invalid field "${invalidField}"`,
+            );
+        }
+    }
+    return result;
 }
 
 export function CorporateActionEventRightsDistributionToJSON(json: any): CorporateActionEventRightsDistribution {

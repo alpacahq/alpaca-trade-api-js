@@ -57,15 +57,43 @@ export interface CaEventReorganizationStockMovement {
     symbol: string;
 }
 
+function isPlainObject(value: unknown): value is Record<string, any> {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function containsInvalidDate(value: unknown): boolean {
+    if (value instanceof Date) {
+        return Number.isNaN(value.getTime());
+    }
+    if (Array.isArray(value)) {
+        return value.some(containsInvalidDate);
+    }
+    if (value !== null && typeof value === 'object') {
+        return Object.values(value).some(containsInvalidDate);
+    }
+    return false;
+}
+
+function findInvalidCaEventReorganizationStockMovementField(value: unknown): string | null {
+    if (!isPlainObject(value)) return 'payload';
+    if (!('cusip' in value) || value['cusip'] === undefined) return 'cusip';
+    if (typeof value['cusip'] !== 'string') return 'cusip';
+    if (value['isin'] !== undefined && typeof value['isin'] !== 'string') return 'isin';
+    if (!('newRate' in value) || value['newRate'] === undefined) return 'new_rate';
+    if (typeof value['newRate'] !== 'string') return 'new_rate';
+    if (!('sourceRate' in value) || value['sourceRate'] === undefined) return 'source_rate';
+    if (typeof value['sourceRate'] !== 'string') return 'source_rate';
+    if (!('symbol' in value) || value['symbol'] === undefined) return 'symbol';
+    if (typeof value['symbol'] !== 'string') return 'symbol';
+    if (containsInvalidDate(value)) return 'payload';
+    return null;
+}
+
 /**
  * Check if a given object implements the CaEventReorganizationStockMovement interface.
  */
 export function instanceOfCaEventReorganizationStockMovement(value: object): value is CaEventReorganizationStockMovement {
-    if (!('cusip' in value) || value['cusip'] === undefined) return false;
-    if (!('newRate' in value) || value['newRate'] === undefined) return false;
-    if (!('sourceRate' in value) || value['sourceRate'] === undefined) return false;
-    if (!('symbol' in value) || value['symbol'] === undefined) return false;
-    return true;
+    return findInvalidCaEventReorganizationStockMovementField(value) === null;
 }
 
 export function CaEventReorganizationStockMovementFromJSON(json: any): CaEventReorganizationStockMovement {
@@ -76,7 +104,10 @@ export function CaEventReorganizationStockMovementFromJSONTyped(json: any, ignor
     if (json == null) {
         return json;
     }
-    return {
+    if (!isPlainObject(json)) {
+        throw new TypeError('Invalid CaEventReorganizationStockMovement payload');
+    }
+    const result = {
         
         'cusip': json['cusip'],
         'isin': json['isin'] == null ? undefined : json['isin'],
@@ -84,6 +115,17 @@ export function CaEventReorganizationStockMovementFromJSONTyped(json: any, ignor
         'sourceRate': json['source_rate'],
         'symbol': json['symbol'],
     };
+    if (!ignoreDiscriminator) {
+        const invalidField = findInvalidCaEventReorganizationStockMovementField(result);
+        if (invalidField !== null) {
+            throw new TypeError(
+                invalidField === 'payload'
+                    ? 'Invalid CaEventReorganizationStockMovement payload'
+                    : `Invalid CaEventReorganizationStockMovement payload: invalid field "${invalidField}"`,
+            );
+        }
+    }
+    return result;
 }
 
 export function CaEventReorganizationStockMovementToJSON(json: any): CaEventReorganizationStockMovement {

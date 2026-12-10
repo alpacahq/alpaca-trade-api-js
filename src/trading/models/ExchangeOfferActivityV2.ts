@@ -57,14 +57,43 @@ export interface ExchangeOfferActivityV2 {
     sourceSymbol: string;
 }
 
+function isPlainObject(value: unknown): value is Record<string, any> {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function containsInvalidDate(value: unknown): boolean {
+    if (value instanceof Date) {
+        return Number.isNaN(value.getTime());
+    }
+    if (Array.isArray(value)) {
+        return value.some(containsInvalidDate);
+    }
+    if (value !== null && typeof value === 'object') {
+        return Object.values(value).some(containsInvalidDate);
+    }
+    return false;
+}
+
+function findInvalidExchangeOfferActivityV2Field(value: unknown): string | null {
+    if (!isPlainObject(value)) return 'payload';
+    if (value['groupId'] !== undefined && typeof value['groupId'] !== 'string') return 'group_id';
+    if (!('systemDate' in value) || value['systemDate'] === undefined) return 'system_date';
+    if (!(value['systemDate'] instanceof Date) || Number.isNaN(value['systemDate'].getTime())) return 'system_date';
+    if (value['newCusip'] !== undefined && typeof value['newCusip'] !== 'string') return 'new_cusip';
+    if (value['newSymbol'] !== undefined && typeof value['newSymbol'] !== 'string') return 'new_symbol';
+    if (!('sourceCusip' in value) || value['sourceCusip'] === undefined) return 'source_cusip';
+    if (typeof value['sourceCusip'] !== 'string') return 'source_cusip';
+    if (!('sourceSymbol' in value) || value['sourceSymbol'] === undefined) return 'source_symbol';
+    if (typeof value['sourceSymbol'] !== 'string') return 'source_symbol';
+    if (containsInvalidDate(value)) return 'payload';
+    return null;
+}
+
 /**
  * Check if a given object implements the ExchangeOfferActivityV2 interface.
  */
 export function instanceOfExchangeOfferActivityV2(value: object): value is ExchangeOfferActivityV2 {
-    if (!('systemDate' in value) || value['systemDate'] === undefined) return false;
-    if (!('sourceCusip' in value) || value['sourceCusip'] === undefined) return false;
-    if (!('sourceSymbol' in value) || value['sourceSymbol'] === undefined) return false;
-    return true;
+    return findInvalidExchangeOfferActivityV2Field(value) === null;
 }
 
 export function ExchangeOfferActivityV2FromJSON(json: any): ExchangeOfferActivityV2 {
@@ -75,15 +104,29 @@ export function ExchangeOfferActivityV2FromJSONTyped(json: any, ignoreDiscrimina
     if (json == null) {
         return json;
     }
-    return {
+    if (!isPlainObject(json)) {
+        throw new TypeError('Invalid ExchangeOfferActivityV2 payload');
+    }
+    const result = {
         
         'groupId': json['group_id'] == null ? undefined : json['group_id'],
-        'systemDate': (new Date(json['system_date'])),
+        'systemDate': (typeof json['system_date'] === 'string' ? new Date(json['system_date']) : new Date(NaN)),
         'newCusip': json['new_cusip'] == null ? undefined : json['new_cusip'],
         'newSymbol': json['new_symbol'] == null ? undefined : json['new_symbol'],
         'sourceCusip': json['source_cusip'],
         'sourceSymbol': json['source_symbol'],
     };
+    if (!ignoreDiscriminator) {
+        const invalidField = findInvalidExchangeOfferActivityV2Field(result);
+        if (invalidField !== null) {
+            throw new TypeError(
+                invalidField === 'payload'
+                    ? 'Invalid ExchangeOfferActivityV2 payload'
+                    : `Invalid ExchangeOfferActivityV2 payload: invalid field "${invalidField}"`,
+            );
+        }
+    }
+    return result;
 }
 
 export function ExchangeOfferActivityV2ToJSON(json: any): ExchangeOfferActivityV2 {

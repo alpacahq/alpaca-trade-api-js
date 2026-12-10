@@ -104,18 +104,53 @@ export interface CaEventForwardSplit {
     symbol: string;
 }
 
+function isPlainObject(value: unknown): value is Record<string, any> {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function containsInvalidDate(value: unknown): boolean {
+    if (value instanceof Date) {
+        return Number.isNaN(value.getTime());
+    }
+    if (Array.isArray(value)) {
+        return value.some(containsInvalidDate);
+    }
+    if (value !== null && typeof value === 'object') {
+        return Object.values(value).some(containsInvalidDate);
+    }
+    return false;
+}
+
+function findInvalidCaEventForwardSplitField(value: unknown): string | null {
+    if (!isPlainObject(value)) return 'payload';
+    if (!('id' in value) || value['id'] === undefined) return 'id';
+    if (typeof value['id'] !== 'string') return 'id';
+    if (!('processDate' in value) || value['processDate'] === undefined) return 'process_date';
+    if (!(value['processDate'] instanceof Date) || Number.isNaN(value['processDate'].getTime())) return 'process_date';
+    if (value['currency'] !== undefined && typeof value['currency'] !== 'string') return 'currency';
+    if (!('cusip' in value) || value['cusip'] === undefined) return 'cusip';
+    if (typeof value['cusip'] !== 'string') return 'cusip';
+    if (value['dueBillRedemptionDate'] !== undefined && (!(value['dueBillRedemptionDate'] instanceof Date) || Number.isNaN(value['dueBillRedemptionDate'].getTime()))) return 'due_bill_redemption_date';
+    if (!('exDate' in value) || value['exDate'] === undefined) return 'ex_date';
+    if (!(value['exDate'] instanceof Date) || Number.isNaN(value['exDate'].getTime())) return 'ex_date';
+    if (value['isin'] !== undefined && typeof value['isin'] !== 'string') return 'isin';
+    if (!('newRate' in value) || value['newRate'] === undefined) return 'new_rate';
+    if (typeof value['newRate'] !== 'string') return 'new_rate';
+    if (!('oldRate' in value) || value['oldRate'] === undefined) return 'old_rate';
+    if (typeof value['oldRate'] !== 'string') return 'old_rate';
+    if (value['payableDate'] !== undefined && (!(value['payableDate'] instanceof Date) || Number.isNaN(value['payableDate'].getTime()))) return 'payable_date';
+    if (value['recordDate'] !== undefined && (!(value['recordDate'] instanceof Date) || Number.isNaN(value['recordDate'].getTime()))) return 'record_date';
+    if (!('symbol' in value) || value['symbol'] === undefined) return 'symbol';
+    if (typeof value['symbol'] !== 'string') return 'symbol';
+    if (containsInvalidDate(value)) return 'payload';
+    return null;
+}
+
 /**
  * Check if a given object implements the CaEventForwardSplit interface.
  */
 export function instanceOfCaEventForwardSplit(value: object): value is CaEventForwardSplit {
-    if (!('id' in value) || value['id'] === undefined) return false;
-    if (!('processDate' in value) || value['processDate'] === undefined) return false;
-    if (!('cusip' in value) || value['cusip'] === undefined) return false;
-    if (!('exDate' in value) || value['exDate'] === undefined) return false;
-    if (!('newRate' in value) || value['newRate'] === undefined) return false;
-    if (!('oldRate' in value) || value['oldRate'] === undefined) return false;
-    if (!('symbol' in value) || value['symbol'] === undefined) return false;
-    return true;
+    return findInvalidCaEventForwardSplitField(value) === null;
 }
 
 export function CaEventForwardSplitFromJSON(json: any): CaEventForwardSplit {
@@ -126,21 +161,35 @@ export function CaEventForwardSplitFromJSONTyped(json: any, ignoreDiscriminator:
     if (json == null) {
         return json;
     }
-    return {
+    if (!isPlainObject(json)) {
+        throw new TypeError('Invalid CaEventForwardSplit payload');
+    }
+    const result = {
         
         'id': json['id'],
-        'processDate': (new Date(json['process_date'])),
+        'processDate': (typeof json['process_date'] === 'string' ? new Date(json['process_date']) : new Date(NaN)),
         'currency': json['currency'] == null ? undefined : json['currency'],
         'cusip': json['cusip'],
-        'dueBillRedemptionDate': json['due_bill_redemption_date'] == null ? undefined : (new Date(json['due_bill_redemption_date'])),
-        'exDate': (new Date(json['ex_date'])),
+        'dueBillRedemptionDate': json['due_bill_redemption_date'] == null ? undefined : (typeof json['due_bill_redemption_date'] === 'string' ? new Date(json['due_bill_redemption_date']) : new Date(NaN)),
+        'exDate': (typeof json['ex_date'] === 'string' ? new Date(json['ex_date']) : new Date(NaN)),
         'isin': json['isin'] == null ? undefined : json['isin'],
         'newRate': json['new_rate'],
         'oldRate': json['old_rate'],
-        'payableDate': json['payable_date'] == null ? undefined : (new Date(json['payable_date'])),
-        'recordDate': json['record_date'] == null ? undefined : (new Date(json['record_date'])),
+        'payableDate': json['payable_date'] == null ? undefined : (typeof json['payable_date'] === 'string' ? new Date(json['payable_date']) : new Date(NaN)),
+        'recordDate': json['record_date'] == null ? undefined : (typeof json['record_date'] === 'string' ? new Date(json['record_date']) : new Date(NaN)),
         'symbol': json['symbol'],
     };
+    if (!ignoreDiscriminator) {
+        const invalidField = findInvalidCaEventForwardSplitField(result);
+        if (invalidField !== null) {
+            throw new TypeError(
+                invalidField === 'payload'
+                    ? 'Invalid CaEventForwardSplit payload'
+                    : `Invalid CaEventForwardSplit payload: invalid field "${invalidField}"`,
+            );
+        }
+    }
+    return result;
 }
 
 export function CaEventForwardSplitToJSON(json: any): CaEventForwardSplit {

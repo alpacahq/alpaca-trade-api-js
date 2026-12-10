@@ -148,6 +148,53 @@ export function instanceOf{{classname}}(value: object): value is {{classname}} {
 export function {{classname}}FromJSON(json: any): {{classname}} {
     return {{classname}}FromJSONTyped(json, false);
 }
+{{^discriminator}}
+{{#vendorExtensions.x-ts-variant-dispatch-oneof}}
+
+export function instanceOf{{classname}}ForVariant(value: object, variant: string): value is {{classname}} {
+    switch (variant) {
+{{#oneOfModels}}
+        case '{{{.}}}':
+            return instanceOf{{{.}}}(value);
+{{/oneOfModels}}
+        default:
+            return false;
+    }
+}
+
+export function {{classname}}FromJSONForVariant(json: any, variant: string): {{classname}} {
+    if (json == null) {
+        return json;
+    }
+    if (typeof json !== 'object'{{^oneOfArrays}} || Array.isArray(json){{/oneOfArrays}}) {
+        throw new TypeError('Invalid {{classname}} payload');
+    }
+    switch (variant) {
+{{#oneOfModels}}
+        case '{{{.}}}': {
+            try {
+                const value = {{{.}}}FromJSONTyped(json, false);
+                if (value != null && typeof value === 'object' && instanceOf{{{.}}}(value) && !containsInvalidDate(value)) {
+                    return value;
+                }
+            } catch (err) {
+                if (err instanceof TypeError) {
+                    const suffix = err.message.startsWith('Invalid {{{.}}} payload')
+                        ? err.message.slice('Invalid {{{.}}} payload'.length)
+                        : `: ${err.message}`;
+                    throw new TypeError(`Invalid {{classname}} payload for variant "{{{.}}}"${suffix}`);
+                }
+                throw err;
+            }
+            throw new TypeError('Invalid {{classname}} payload for variant "{{{.}}}"');
+        }
+{{/oneOfModels}}
+        default:
+            throw new TypeError(`Unknown {{classname}} variant: ${variant}`);
+    }
+}
+{{/vendorExtensions.x-ts-variant-dispatch-oneof}}
+{{/discriminator}}
 
 export function {{classname}}FromJSONTyped(json: any, ignoreDiscriminator: boolean): {{classname}} {
     if (json == null) {
@@ -157,7 +204,19 @@ export function {{classname}}FromJSONTyped(json: any, ignoreDiscriminator: boole
     switch (json['{{discriminator.propertyBaseName}}']) {
 {{#discriminator.mappedModels}}
         case '{{mappingName}}': {
-            const value = Object.assign({}, {{modelName}}FromJSONTyped(json, true), { {{discriminator.propertyName}}: '{{mappingName}}' } as const);
+            let base: {{modelName}};
+            try {
+                base = {{modelName}}FromJSONTyped(json, false);
+            } catch (err) {
+                if (err instanceof TypeError) {
+                    const suffix = err.message.startsWith('Invalid {{modelName}} payload')
+                        ? err.message.slice('Invalid {{modelName}} payload'.length)
+                        : `: ${err.message}`;
+                    throw new TypeError(`Invalid {{classname}} payload for discriminator "{{mappingName}}"${suffix}`);
+                }
+                throw err;
+            }
+            const value = Object.assign({}, base, { {{discriminator.propertyName}}: '{{mappingName}}' } as const);
             if (!instanceOf{{modelName}}(value)) {
                 throw new TypeError('Invalid {{classname}} payload for discriminator "{{mappingName}}"');
             }
@@ -169,6 +228,52 @@ export function {{classname}}FromJSONTyped(json: any, ignoreDiscriminator: boole
     }
 {{/discriminator}}
 {{^discriminator}}
+{{#vendorExtensions.x-ts-strict-sse-model}}
+    const candidates: any[] = [];
+    {{#oneOfModels}}
+    {{#-first}}
+    if (typeof json !== 'object'{{^oneOfArrays}} || Array.isArray(json){{/oneOfArrays}}) {
+        throw new TypeError('Invalid {{classname}} payload');
+    }
+    {{/-first}}
+    try {
+        const value = {{{.}}}FromJSONTyped(json, true);
+        if (value != null && typeof value === 'object' && instanceOf{{{.}}}(value) && !containsInvalidDate(value)) {
+            candidates.push({ name: '{{{.}}}', value });
+        }
+    } catch {
+        // Variant conversion rejected this payload; continue trying remaining oneOf variants.
+    }
+    {{/oneOfModels}}
+    {{#oneOfArrays}}
+    {{#-first}}
+    if (Array.isArray(json)) {
+        if (json.every(item => typeof item === 'object')) {
+    {{/-first}}
+            const values = json.map(value => {{{.}}}FromJSONTyped(value, true));
+            if (values.every(item => instanceOf{{{.}}}(item) && !containsInvalidDate(item))) {
+                candidates.push({ name: '{{{.}}}', value: values });
+            }
+    {{#-last}}
+        }
+        if (candidates.length === 0) {
+            throw new TypeError('Invalid {{classname}} payload: no matching variant');
+        }
+    }
+    {{/-last}}
+    {{/oneOfArrays}}
+
+    const selected = selectMostSpecific<{{classname}}>(candidates, new Set([
+{{#vendorExtensions.x-ts-one-of-merge-models}}
+        '{{{.}}}',
+{{/vendorExtensions.x-ts-one-of-merge-models}}
+    ]));
+    if (selected === undefined) {
+        throw new TypeError('Invalid {{classname}} payload: no matching variant');
+    }
+    return selected;
+{{/vendorExtensions.x-ts-strict-sse-model}}
+{{^vendorExtensions.x-ts-strict-sse-model}}
     const candidates: any[] = [];
     {{#oneOfModels}}
     {{#-first}}
@@ -204,6 +309,7 @@ export function {{classname}}FromJSONTyped(json: any, ignoreDiscriminator: boole
         '{{{.}}}',
 {{/vendorExtensions.x-ts-one-of-merge-models}}
     ])) ?? json;
+{{/vendorExtensions.x-ts-strict-sse-model}}
 {{/discriminator}}
 }
 

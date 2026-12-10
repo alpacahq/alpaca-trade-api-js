@@ -141,19 +141,62 @@ export interface OpcaMAActivityV2 {
     payableDate: Date;
 }
 
+function isPlainObject(value: unknown): value is Record<string, any> {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function containsInvalidDate(value: unknown): boolean {
+    if (value instanceof Date) {
+        return Number.isNaN(value.getTime());
+    }
+    if (Array.isArray(value)) {
+        return value.some(containsInvalidDate);
+    }
+    if (value !== null && typeof value === 'object') {
+        return Object.values(value).some(containsInvalidDate);
+    }
+    return false;
+}
+
+function findInvalidOpcaMAActivityV2Field(value: unknown): string | null {
+    if (!isPlainObject(value)) return 'payload';
+    if (value['groupId'] !== undefined && typeof value['groupId'] !== 'string') return 'group_id';
+    if (!('systemDate' in value) || value['systemDate'] === undefined) return 'system_date';
+    if (!(value['systemDate'] instanceof Date) || Number.isNaN(value['systemDate'].getTime())) return 'system_date';
+    if (value['caId'] !== undefined && typeof value['caId'] !== 'string') return 'ca_id';
+    if (!('positionDate' in value) || value['positionDate'] === undefined) return 'position_date';
+    if (!(value['positionDate'] instanceof Date) || Number.isNaN(value['positionDate'].getTime())) return 'position_date';
+    if (value['reorgId'] !== undefined && typeof value['reorgId'] !== 'string') return 'reorg_id';
+    if (!('newContractSymbol' in value) || value['newContractSymbol'] === undefined) return 'new_contract_symbol';
+    if (typeof value['newContractSymbol'] !== 'string') return 'new_contract_symbol';
+    if (value['newQty'] !== undefined && typeof value['newQty'] !== 'string') return 'new_qty';
+    if (!('oldContractSymbol' in value) || value['oldContractSymbol'] === undefined) return 'old_contract_symbol';
+    if (typeof value['oldContractSymbol'] !== 'string') return 'old_contract_symbol';
+    if (value['oldQty'] !== undefined && typeof value['oldQty'] !== 'string') return 'old_qty';
+    if (value['qty'] !== undefined && typeof value['qty'] !== 'string') return 'qty';
+    if (!('acquireeCusip' in value) || value['acquireeCusip'] === undefined) return 'acquiree_cusip';
+    if (typeof value['acquireeCusip'] !== 'string') return 'acquiree_cusip';
+    if (value['acquireeIsin'] !== undefined && typeof value['acquireeIsin'] !== 'string') return 'acquiree_isin';
+    if (value['acquireeRate'] !== undefined && typeof value['acquireeRate'] !== 'string') return 'acquiree_rate';
+    if (!('acquireeSymbol' in value) || value['acquireeSymbol'] === undefined) return 'acquiree_symbol';
+    if (typeof value['acquireeSymbol'] !== 'string') return 'acquiree_symbol';
+    if (value['acquirerCusip'] !== undefined && typeof value['acquirerCusip'] !== 'string') return 'acquirer_cusip';
+    if (value['acquirerIsin'] !== undefined && typeof value['acquirerIsin'] !== 'string') return 'acquirer_isin';
+    if (value['acquirerRate'] !== undefined && typeof value['acquirerRate'] !== 'string') return 'acquirer_rate';
+    if (value['acquirerSymbol'] !== undefined && typeof value['acquirerSymbol'] !== 'string') return 'acquirer_symbol';
+    if (!('effectiveDate' in value) || value['effectiveDate'] === undefined) return 'effective_date';
+    if (!(value['effectiveDate'] instanceof Date) || Number.isNaN(value['effectiveDate'].getTime())) return 'effective_date';
+    if (!('payableDate' in value) || value['payableDate'] === undefined) return 'payable_date';
+    if (!(value['payableDate'] instanceof Date) || Number.isNaN(value['payableDate'].getTime())) return 'payable_date';
+    if (containsInvalidDate(value)) return 'payload';
+    return null;
+}
+
 /**
  * Check if a given object implements the OpcaMAActivityV2 interface.
  */
 export function instanceOfOpcaMAActivityV2(value: object): value is OpcaMAActivityV2 {
-    if (!('systemDate' in value) || value['systemDate'] === undefined) return false;
-    if (!('positionDate' in value) || value['positionDate'] === undefined) return false;
-    if (!('newContractSymbol' in value) || value['newContractSymbol'] === undefined) return false;
-    if (!('oldContractSymbol' in value) || value['oldContractSymbol'] === undefined) return false;
-    if (!('acquireeCusip' in value) || value['acquireeCusip'] === undefined) return false;
-    if (!('acquireeSymbol' in value) || value['acquireeSymbol'] === undefined) return false;
-    if (!('effectiveDate' in value) || value['effectiveDate'] === undefined) return false;
-    if (!('payableDate' in value) || value['payableDate'] === undefined) return false;
-    return true;
+    return findInvalidOpcaMAActivityV2Field(value) === null;
 }
 
 export function OpcaMAActivityV2FromJSON(json: any): OpcaMAActivityV2 {
@@ -164,12 +207,15 @@ export function OpcaMAActivityV2FromJSONTyped(json: any, ignoreDiscriminator: bo
     if (json == null) {
         return json;
     }
-    return {
+    if (!isPlainObject(json)) {
+        throw new TypeError('Invalid OpcaMAActivityV2 payload');
+    }
+    const result = {
         
         'groupId': json['group_id'] == null ? undefined : json['group_id'],
-        'systemDate': (new Date(json['system_date'])),
+        'systemDate': (typeof json['system_date'] === 'string' ? new Date(json['system_date']) : new Date(NaN)),
         'caId': json['ca_id'] == null ? undefined : json['ca_id'],
-        'positionDate': (new Date(json['position_date'])),
+        'positionDate': (typeof json['position_date'] === 'string' ? new Date(json['position_date']) : new Date(NaN)),
         'reorgId': json['reorg_id'] == null ? undefined : json['reorg_id'],
         'newContractSymbol': json['new_contract_symbol'],
         'newQty': json['new_qty'] == null ? undefined : json['new_qty'],
@@ -184,9 +230,20 @@ export function OpcaMAActivityV2FromJSONTyped(json: any, ignoreDiscriminator: bo
         'acquirerIsin': json['acquirer_isin'] == null ? undefined : json['acquirer_isin'],
         'acquirerRate': json['acquirer_rate'] == null ? undefined : json['acquirer_rate'],
         'acquirerSymbol': json['acquirer_symbol'] == null ? undefined : json['acquirer_symbol'],
-        'effectiveDate': (new Date(json['effective_date'])),
-        'payableDate': (new Date(json['payable_date'])),
+        'effectiveDate': (typeof json['effective_date'] === 'string' ? new Date(json['effective_date']) : new Date(NaN)),
+        'payableDate': (typeof json['payable_date'] === 'string' ? new Date(json['payable_date']) : new Date(NaN)),
     };
+    if (!ignoreDiscriminator) {
+        const invalidField = findInvalidOpcaMAActivityV2Field(result);
+        if (invalidField !== null) {
+            throw new TypeError(
+                invalidField === 'payload'
+                    ? 'Invalid OpcaMAActivityV2 payload'
+                    : `Invalid OpcaMAActivityV2 payload: invalid field "${invalidField}"`,
+            );
+        }
+    }
+    return result;
 }
 
 export function OpcaMAActivityV2ToJSON(json: any): OpcaMAActivityV2 {
