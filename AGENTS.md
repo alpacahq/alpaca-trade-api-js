@@ -144,7 +144,6 @@ performed by GitHub Actions, not from a contributor laptop.
 ```bash
 npm run changeset          # add a changeset: pick patch/minor/major + write the summary
 npm run changeset:version  # consume changesets -> bump version + update CHANGELOG.md
-npm run release            # build, then `changeset publish`
 ```
 
 Workflow:
@@ -155,8 +154,7 @@ Workflow:
    and internal refactors with no SDK-consumer impact need no changeset.
 2. **Merge to `master`**: `.github/workflows/release.yaml` opens or updates the
    dedicated **"chore: version packages"** PR when unreleased changesets exist.
-3. **Publish**: merging the version PR runs `npm run release` and publishes the
-   new version to the **`latest`** dist-tag.
+3. **Publish**: merging the version PR triggers `.github/workflows/release.yaml` to build, verify, pack, and publish the new version to the **`latest`** dist-tag via npm Trusted Publishing.
 4. **Local dry run**: `npm run changeset:version` then inspect the computed version
    and `CHANGELOG.md` before discarding (the release workflow is the source of
    truth for real publishes).
@@ -170,18 +168,13 @@ Notes:
   provides this automatically.
 - `access` is `public` in `.changeset/config.json` (the package is scoped
   `@alpacahq/*`).
+- Before the first OIDC release runs, repository and npm administrators must pre-create the `npm-publish` GitHub Environment with "Selected branches and tags" restricted solely to branch `master` and configure the matching GitHub Actions Trusted Publisher on `npmjs.com` (`alpacahq/alpaca-trade-api-js`, workflow `release.yaml`, environment `npm-publish`).
 
 ### Automated release flow on `master`
 
 Releases are automated by GitHub Actions:
 
-- **`.github/workflows/release.yaml`** runs on every push to `master` via the
-  [`changesets/action`](https://github.com/changesets/action). When unreleased
-  changesets exist it opens/updates a **"chore: version packages"** PR (bumping
-  the version + `CHANGELOG.md`). Merging that PR triggers `npm run release`
-  (build → `changeset publish`) to the **`latest`** dist-tag, with npm
-  **provenance** enabled (`id-token: write` + `NPM_CONFIG_PROVENANCE`). Requires
-  the `NPM_KEY` repo secret.
+- **`.github/workflows/release.yaml`** runs on every push to `master` via [`changesets/action`](https://github.com/changesets/action) v2 split into four least-privilege jobs (`select-mode`, `version`, `pack`, `publish`). When unreleased changesets exist, `version` opens or updates the **"chore: version packages"** PR (bumping `package.json` and `CHANGELOG.md`). Merging that PR causes `pack` to verify the `npm-publish` environment's `master`-only deployment-branch policy before `publish` starts (preventing GitHub from auto-creating an unrestricted environment), install dependencies with `npm ci --ignore-scripts`, build, run `npm run verify:package`, and pack the tarball without `id-token` access, and `publish` to publish the pre-packed tarball from the `npm-publish` GitHub Environment to the **`latest`** dist-tag via npm **Trusted Publishing** (`id-token: write` GitHub Actions OIDC, no static `NPM_KEY` secret) with fail-closed SLSA **provenance** attestation (`NPM_CONFIG_PROVENANCE: "true"`) plus idempotent reconciliation and verification of the `v<version>` git tag (pinned to `github.sha`) and GitHub Release.
 - **`.github/workflows/ci.yaml`** runs on PRs and pushes to `master`: typecheck,
   lint, test, build; a docs build (`onBrokenLinks: "throw"`); and a
   regeneration-invariant job that runs `npm run generate:offline` and asserts the
