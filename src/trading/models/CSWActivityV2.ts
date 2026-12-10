@@ -39,12 +39,38 @@ export interface CSWActivityV2 {
     bankTransactionId?: string;
 }
 
+function isPlainObject(value: unknown): value is Record<string, any> {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function containsInvalidDate(value: unknown): boolean {
+    if (value instanceof Date) {
+        return Number.isNaN(value.getTime());
+    }
+    if (Array.isArray(value)) {
+        return value.some(containsInvalidDate);
+    }
+    if (value !== null && typeof value === 'object') {
+        return Object.values(value).some(containsInvalidDate);
+    }
+    return false;
+}
+
+function findInvalidCSWActivityV2Field(value: unknown): string | null {
+    if (!isPlainObject(value)) return 'payload';
+    if (value['groupId'] !== undefined && typeof value['groupId'] !== 'string') return 'group_id';
+    if (!('systemDate' in value) || value['systemDate'] === undefined) return 'system_date';
+    if (!(value['systemDate'] instanceof Date) || Number.isNaN(value['systemDate'].getTime())) return 'system_date';
+    if (value['bankTransactionId'] !== undefined && typeof value['bankTransactionId'] !== 'string') return 'bank_transaction_id';
+    if (containsInvalidDate(value)) return 'payload';
+    return null;
+}
+
 /**
  * Check if a given object implements the CSWActivityV2 interface.
  */
 export function instanceOfCSWActivityV2(value: object): value is CSWActivityV2 {
-    if (!('systemDate' in value) || value['systemDate'] === undefined) return false;
-    return true;
+    return findInvalidCSWActivityV2Field(value) === null;
 }
 
 export function CSWActivityV2FromJSON(json: any): CSWActivityV2 {
@@ -55,12 +81,26 @@ export function CSWActivityV2FromJSONTyped(json: any, ignoreDiscriminator: boole
     if (json == null) {
         return json;
     }
-    return {
+    if (!isPlainObject(json)) {
+        throw new TypeError('Invalid CSWActivityV2 payload');
+    }
+    const result = {
         
         'groupId': json['group_id'] == null ? undefined : json['group_id'],
-        'systemDate': (new Date(json['system_date'])),
+        'systemDate': (typeof json['system_date'] === 'string' ? new Date(json['system_date']) : new Date(NaN)),
         'bankTransactionId': json['bank_transaction_id'] == null ? undefined : json['bank_transaction_id'],
     };
+    if (!ignoreDiscriminator) {
+        const invalidField = findInvalidCSWActivityV2Field(result);
+        if (invalidField !== null) {
+            throw new TypeError(
+                invalidField === 'payload'
+                    ? 'Invalid CSWActivityV2 payload'
+                    : `Invalid CSWActivityV2 payload: invalid field "${invalidField}"`,
+            );
+        }
+    }
+    return result;
 }
 
 export function CSWActivityV2ToJSON(json: any): CSWActivityV2 {

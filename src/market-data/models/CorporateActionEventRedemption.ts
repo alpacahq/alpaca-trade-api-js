@@ -15,6 +15,7 @@
 import { mapValues } from '../runtime';
 import type { CorporateActionEventRegion } from './CorporateActionEventRegion';
 import {
+    instanceOfCorporateActionEventRegion,
     CorporateActionEventRegionFromJSON,
     CorporateActionEventRegionFromJSONTyped,
     CorporateActionEventRegionToJSON,
@@ -22,6 +23,7 @@ import {
 } from './CorporateActionEventRegion';
 import type { CaEventRedemption } from './CaEventRedemption';
 import {
+    instanceOfCaEventRedemption,
     CaEventRedemptionFromJSON,
     CaEventRedemptionFromJSONTyped,
     CaEventRedemptionToJSON,
@@ -29,6 +31,7 @@ import {
 } from './CaEventRedemption';
 import type { CorporateActionEventAction } from './CorporateActionEventAction';
 import {
+    instanceOfCorporateActionEventAction,
     CorporateActionEventActionFromJSON,
     CorporateActionEventActionFromJSONTyped,
     CorporateActionEventActionToJSON,
@@ -99,17 +102,46 @@ export const CorporateActionEventRedemptionEventTypeEnum = {
 export type CorporateActionEventRedemptionEventTypeEnum = typeof CorporateActionEventRedemptionEventTypeEnum[keyof typeof CorporateActionEventRedemptionEventTypeEnum];
 
 
+function isPlainObject(value: unknown): value is Record<string, any> {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function containsInvalidDate(value: unknown): boolean {
+    if (value instanceof Date) {
+        return Number.isNaN(value.getTime());
+    }
+    if (Array.isArray(value)) {
+        return value.some(containsInvalidDate);
+    }
+    if (value !== null && typeof value === 'object') {
+        return Object.values(value).some(containsInvalidDate);
+    }
+    return false;
+}
+
+function findInvalidCorporateActionEventRedemptionField(value: unknown): string | null {
+    if (!isPlainObject(value)) return 'payload';
+    if (!('action' in value) || value['action'] === undefined) return 'action';
+    if (!instanceOfCorporateActionEventAction(value['action'])) return 'action';
+    if (!('at' in value) || value['at'] === undefined) return 'at';
+    if (!(value['at'] instanceof Date) || Number.isNaN(value['at'].getTime())) return 'at';
+    if (!('eventId' in value) || value['eventId'] === undefined) return 'event_id';
+    if (typeof value['eventId'] !== 'string') return 'event_id';
+    if (!('region' in value) || value['region'] === undefined) return 'region';
+    if (!instanceOfCorporateActionEventRegion(value['region'])) return 'region';
+    if (!('ca' in value) || value['ca'] === undefined) return 'ca';
+    if (!isPlainObject(value['ca']) || !instanceOfCaEventRedemption(value['ca'])) return 'ca';
+    if (!('eventType' in value) || value['eventType'] === undefined) return 'event_type';
+    if (!(Object.values(CorporateActionEventRedemptionEventTypeEnum) as unknown[]).includes(value['eventType'])) return 'event_type';
+    if (containsInvalidDate(value)) return 'payload';
+    return null;
+}
+
 /**
  * Check if a given object implements the CorporateActionEventRedemption interface.
  */
 export function instanceOfCorporateActionEventRedemption(value: object): value is CorporateActionEventRedemption {
-    if (!('action' in value) || value['action'] === undefined) return false;
-    if (!('at' in value) || value['at'] === undefined) return false;
-    if (!('eventId' in value) || value['eventId'] === undefined) return false;
-    if (!('region' in value) || value['region'] === undefined) return false;
-    if (!('ca' in value) || value['ca'] === undefined) return false;
-    if (!('eventType' in value) || value['eventType'] === undefined) return false;
-    return true;
+    return findInvalidCorporateActionEventRedemptionField(value) === null;
 }
 
 export function CorporateActionEventRedemptionFromJSON(json: any): CorporateActionEventRedemption {
@@ -120,15 +152,29 @@ export function CorporateActionEventRedemptionFromJSONTyped(json: any, ignoreDis
     if (json == null) {
         return json;
     }
-    return {
+    if (!isPlainObject(json)) {
+        throw new TypeError('Invalid CorporateActionEventRedemption payload');
+    }
+    const result = {
         
         'action': CorporateActionEventActionFromJSON(json['action']),
-        'at': (new Date(json['at'])),
+        'at': (typeof json['at'] === 'string' ? new Date(json['at']) : new Date(NaN)),
         'eventId': json['event_id'],
         'region': CorporateActionEventRegionFromJSON(json['region']),
-        'ca': CaEventRedemptionFromJSON(json['ca']),
+        'ca': (isPlainObject(json['ca']) ? CaEventRedemptionFromJSON(json['ca']) : (json['ca'] as any)),
         'eventType': json['event_type'],
     };
+    if (!ignoreDiscriminator) {
+        const invalidField = findInvalidCorporateActionEventRedemptionField(result);
+        if (invalidField !== null) {
+            throw new TypeError(
+                invalidField === 'payload'
+                    ? 'Invalid CorporateActionEventRedemption payload'
+                    : `Invalid CorporateActionEventRedemption payload: invalid field "${invalidField}"`,
+            );
+        }
+    }
+    return result;
 }
 
 export function CorporateActionEventRedemptionToJSON(json: any): CorporateActionEventRedemption {

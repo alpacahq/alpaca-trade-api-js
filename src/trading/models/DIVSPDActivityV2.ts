@@ -149,20 +149,61 @@ export const DIVSPDActivityV2SpecialEnum = {
 export type DIVSPDActivityV2SpecialEnum = typeof DIVSPDActivityV2SpecialEnum[keyof typeof DIVSPDActivityV2SpecialEnum];
 
 
+function isPlainObject(value: unknown): value is Record<string, any> {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function containsInvalidDate(value: unknown): boolean {
+    if (value instanceof Date) {
+        return Number.isNaN(value.getTime());
+    }
+    if (Array.isArray(value)) {
+        return value.some(containsInvalidDate);
+    }
+    if (value !== null && typeof value === 'object') {
+        return Object.values(value).some(containsInvalidDate);
+    }
+    return false;
+}
+
+function findInvalidDIVSPDActivityV2Field(value: unknown): string | null {
+    if (!isPlainObject(value)) return 'payload';
+    if (value['groupId'] !== undefined && typeof value['groupId'] !== 'string') return 'group_id';
+    if (!('systemDate' in value) || value['systemDate'] === undefined) return 'system_date';
+    if (!(value['systemDate'] instanceof Date) || Number.isNaN(value['systemDate'].getTime())) return 'system_date';
+    if (value['caId'] !== undefined && typeof value['caId'] !== 'string') return 'ca_id';
+    if (!('positionDate' in value) || value['positionDate'] === undefined) return 'position_date';
+    if (!(value['positionDate'] instanceof Date) || Number.isNaN(value['positionDate'].getTime())) return 'position_date';
+    if (value['reorgId'] !== undefined && typeof value['reorgId'] !== 'string') return 'reorg_id';
+    if (!('cashPayout' in value) || value['cashPayout'] === undefined) return 'cash_payout';
+    if (typeof value['cashPayout'] !== 'string') return 'cash_payout';
+    if (!('cusip' in value) || value['cusip'] === undefined) return 'cusip';
+    if (typeof value['cusip'] !== 'string') return 'cusip';
+    if (value['dueBillOffDate'] !== undefined && (!(value['dueBillOffDate'] instanceof Date) || Number.isNaN(value['dueBillOffDate'].getTime()))) return 'due_bill_off_date';
+    if (value['dueBillOnDate'] !== undefined && (!(value['dueBillOnDate'] instanceof Date) || Number.isNaN(value['dueBillOnDate'].getTime()))) return 'due_bill_on_date';
+    if (!('entitledQty' in value) || value['entitledQty'] === undefined) return 'entitled_qty';
+    if (typeof value['entitledQty'] !== 'string') return 'entitled_qty';
+    if (value['exDate'] !== undefined && (!(value['exDate'] instanceof Date) || Number.isNaN(value['exDate'].getTime()))) return 'ex_date';
+    if (!('foreign' in value) || value['foreign'] === undefined) return 'foreign';
+    if (!(Object.values(DIVSPDActivityV2ForeignEnum) as unknown[]).includes(value['foreign'])) return 'foreign';
+    if (value['isin'] !== undefined && typeof value['isin'] !== 'string') return 'isin';
+    if (value['payableDate'] !== undefined && (!(value['payableDate'] instanceof Date) || Number.isNaN(value['payableDate'].getTime()))) return 'payable_date';
+    if (!('rate' in value) || value['rate'] === undefined) return 'rate';
+    if (typeof value['rate'] !== 'string') return 'rate';
+    if (value['recordDate'] !== undefined && (!(value['recordDate'] instanceof Date) || Number.isNaN(value['recordDate'].getTime()))) return 'record_date';
+    if (!('special' in value) || value['special'] === undefined) return 'special';
+    if (!(Object.values(DIVSPDActivityV2SpecialEnum) as unknown[]).includes(value['special'])) return 'special';
+    if (!('symbol' in value) || value['symbol'] === undefined) return 'symbol';
+    if (typeof value['symbol'] !== 'string') return 'symbol';
+    if (containsInvalidDate(value)) return 'payload';
+    return null;
+}
+
 /**
  * Check if a given object implements the DIVSPDActivityV2 interface.
  */
 export function instanceOfDIVSPDActivityV2(value: object): value is DIVSPDActivityV2 {
-    if (!('systemDate' in value) || value['systemDate'] === undefined) return false;
-    if (!('positionDate' in value) || value['positionDate'] === undefined) return false;
-    if (!('cashPayout' in value) || value['cashPayout'] === undefined) return false;
-    if (!('cusip' in value) || value['cusip'] === undefined) return false;
-    if (!('entitledQty' in value) || value['entitledQty'] === undefined) return false;
-    if (!('foreign' in value) || value['foreign'] === undefined) return false;
-    if (!('rate' in value) || value['rate'] === undefined) return false;
-    if (!('special' in value) || value['special'] === undefined) return false;
-    if (!('symbol' in value) || value['symbol'] === undefined) return false;
-    return true;
+    return findInvalidDIVSPDActivityV2Field(value) === null;
 }
 
 export function DIVSPDActivityV2FromJSON(json: any): DIVSPDActivityV2 {
@@ -173,27 +214,41 @@ export function DIVSPDActivityV2FromJSONTyped(json: any, ignoreDiscriminator: bo
     if (json == null) {
         return json;
     }
-    return {
+    if (!isPlainObject(json)) {
+        throw new TypeError('Invalid DIVSPDActivityV2 payload');
+    }
+    const result = {
         
         'groupId': json['group_id'] == null ? undefined : json['group_id'],
-        'systemDate': (new Date(json['system_date'])),
+        'systemDate': (typeof json['system_date'] === 'string' ? new Date(json['system_date']) : new Date(NaN)),
         'caId': json['ca_id'] == null ? undefined : json['ca_id'],
-        'positionDate': (new Date(json['position_date'])),
+        'positionDate': (typeof json['position_date'] === 'string' ? new Date(json['position_date']) : new Date(NaN)),
         'reorgId': json['reorg_id'] == null ? undefined : json['reorg_id'],
         'cashPayout': json['cash_payout'],
         'cusip': json['cusip'],
-        'dueBillOffDate': json['due_bill_off_date'] == null ? undefined : (new Date(json['due_bill_off_date'])),
-        'dueBillOnDate': json['due_bill_on_date'] == null ? undefined : (new Date(json['due_bill_on_date'])),
+        'dueBillOffDate': json['due_bill_off_date'] == null ? undefined : (typeof json['due_bill_off_date'] === 'string' ? new Date(json['due_bill_off_date']) : new Date(NaN)),
+        'dueBillOnDate': json['due_bill_on_date'] == null ? undefined : (typeof json['due_bill_on_date'] === 'string' ? new Date(json['due_bill_on_date']) : new Date(NaN)),
         'entitledQty': json['entitled_qty'],
-        'exDate': json['ex_date'] == null ? undefined : (new Date(json['ex_date'])),
+        'exDate': json['ex_date'] == null ? undefined : (typeof json['ex_date'] === 'string' ? new Date(json['ex_date']) : new Date(NaN)),
         'foreign': json['foreign'],
         'isin': json['isin'] == null ? undefined : json['isin'],
-        'payableDate': json['payable_date'] == null ? undefined : (new Date(json['payable_date'])),
+        'payableDate': json['payable_date'] == null ? undefined : (typeof json['payable_date'] === 'string' ? new Date(json['payable_date']) : new Date(NaN)),
         'rate': json['rate'],
-        'recordDate': json['record_date'] == null ? undefined : (new Date(json['record_date'])),
+        'recordDate': json['record_date'] == null ? undefined : (typeof json['record_date'] === 'string' ? new Date(json['record_date']) : new Date(NaN)),
         'special': json['special'],
         'symbol': json['symbol'],
     };
+    if (!ignoreDiscriminator) {
+        const invalidField = findInvalidDIVSPDActivityV2Field(result);
+        if (invalidField !== null) {
+            throw new TypeError(
+                invalidField === 'payload'
+                    ? 'Invalid DIVSPDActivityV2 payload'
+                    : `Invalid DIVSPDActivityV2 payload: invalid field "${invalidField}"`,
+            );
+        }
+    }
+    return result;
 }
 
 export function DIVSPDActivityV2ToJSON(json: any): DIVSPDActivityV2 {

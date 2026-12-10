@@ -39,13 +39,39 @@ export interface MEMActivityV2 {
     transferId: string;
 }
 
+function isPlainObject(value: unknown): value is Record<string, any> {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function containsInvalidDate(value: unknown): boolean {
+    if (value instanceof Date) {
+        return Number.isNaN(value.getTime());
+    }
+    if (Array.isArray(value)) {
+        return value.some(containsInvalidDate);
+    }
+    if (value !== null && typeof value === 'object') {
+        return Object.values(value).some(containsInvalidDate);
+    }
+    return false;
+}
+
+function findInvalidMEMActivityV2Field(value: unknown): string | null {
+    if (!isPlainObject(value)) return 'payload';
+    if (value['groupId'] !== undefined && typeof value['groupId'] !== 'string') return 'group_id';
+    if (!('systemDate' in value) || value['systemDate'] === undefined) return 'system_date';
+    if (!(value['systemDate'] instanceof Date) || Number.isNaN(value['systemDate'].getTime())) return 'system_date';
+    if (!('transferId' in value) || value['transferId'] === undefined) return 'transfer_id';
+    if (typeof value['transferId'] !== 'string') return 'transfer_id';
+    if (containsInvalidDate(value)) return 'payload';
+    return null;
+}
+
 /**
  * Check if a given object implements the MEMActivityV2 interface.
  */
 export function instanceOfMEMActivityV2(value: object): value is MEMActivityV2 {
-    if (!('systemDate' in value) || value['systemDate'] === undefined) return false;
-    if (!('transferId' in value) || value['transferId'] === undefined) return false;
-    return true;
+    return findInvalidMEMActivityV2Field(value) === null;
 }
 
 export function MEMActivityV2FromJSON(json: any): MEMActivityV2 {
@@ -56,12 +82,26 @@ export function MEMActivityV2FromJSONTyped(json: any, ignoreDiscriminator: boole
     if (json == null) {
         return json;
     }
-    return {
+    if (!isPlainObject(json)) {
+        throw new TypeError('Invalid MEMActivityV2 payload');
+    }
+    const result = {
         
         'groupId': json['group_id'] == null ? undefined : json['group_id'],
-        'systemDate': (new Date(json['system_date'])),
+        'systemDate': (typeof json['system_date'] === 'string' ? new Date(json['system_date']) : new Date(NaN)),
         'transferId': json['transfer_id'],
     };
+    if (!ignoreDiscriminator) {
+        const invalidField = findInvalidMEMActivityV2Field(result);
+        if (invalidField !== null) {
+            throw new TypeError(
+                invalidField === 'payload'
+                    ? 'Invalid MEMActivityV2 payload'
+                    : `Invalid MEMActivityV2 payload: invalid field "${invalidField}"`,
+            );
+        }
+    }
+    return result;
 }
 
 export function MEMActivityV2ToJSON(json: any): MEMActivityV2 {

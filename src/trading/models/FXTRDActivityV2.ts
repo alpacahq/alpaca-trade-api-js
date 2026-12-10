@@ -45,12 +45,39 @@ export interface FXTRDActivityV2 {
     swapRate?: string;
 }
 
+function isPlainObject(value: unknown): value is Record<string, any> {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function containsInvalidDate(value: unknown): boolean {
+    if (value instanceof Date) {
+        return Number.isNaN(value.getTime());
+    }
+    if (Array.isArray(value)) {
+        return value.some(containsInvalidDate);
+    }
+    if (value !== null && typeof value === 'object') {
+        return Object.values(value).some(containsInvalidDate);
+    }
+    return false;
+}
+
+function findInvalidFXTRDActivityV2Field(value: unknown): string | null {
+    if (!isPlainObject(value)) return 'payload';
+    if (value['groupId'] !== undefined && typeof value['groupId'] !== 'string') return 'group_id';
+    if (!('systemDate' in value) || value['systemDate'] === undefined) return 'system_date';
+    if (!(value['systemDate'] instanceof Date) || Number.isNaN(value['systemDate'].getTime())) return 'system_date';
+    if (value['orderId'] !== undefined && typeof value['orderId'] !== 'string') return 'order_id';
+    if (value['swapRate'] !== undefined && typeof value['swapRate'] !== 'string') return 'swap_rate';
+    if (containsInvalidDate(value)) return 'payload';
+    return null;
+}
+
 /**
  * Check if a given object implements the FXTRDActivityV2 interface.
  */
 export function instanceOfFXTRDActivityV2(value: object): value is FXTRDActivityV2 {
-    if (!('systemDate' in value) || value['systemDate'] === undefined) return false;
-    return true;
+    return findInvalidFXTRDActivityV2Field(value) === null;
 }
 
 export function FXTRDActivityV2FromJSON(json: any): FXTRDActivityV2 {
@@ -61,13 +88,27 @@ export function FXTRDActivityV2FromJSONTyped(json: any, ignoreDiscriminator: boo
     if (json == null) {
         return json;
     }
-    return {
+    if (!isPlainObject(json)) {
+        throw new TypeError('Invalid FXTRDActivityV2 payload');
+    }
+    const result = {
         
         'groupId': json['group_id'] == null ? undefined : json['group_id'],
-        'systemDate': (new Date(json['system_date'])),
+        'systemDate': (typeof json['system_date'] === 'string' ? new Date(json['system_date']) : new Date(NaN)),
         'orderId': json['order_id'] == null ? undefined : json['order_id'],
         'swapRate': json['swap_rate'] == null ? undefined : json['swap_rate'],
     };
+    if (!ignoreDiscriminator) {
+        const invalidField = findInvalidFXTRDActivityV2Field(result);
+        if (invalidField !== null) {
+            throw new TypeError(
+                invalidField === 'payload'
+                    ? 'Invalid FXTRDActivityV2 payload'
+                    : `Invalid FXTRDActivityV2 payload: invalid field "${invalidField}"`,
+            );
+        }
+    }
+    return result;
 }
 
 export function FXTRDActivityV2ToJSON(json: any): FXTRDActivityV2 {

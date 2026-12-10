@@ -45,11 +45,38 @@ export interface ActivityEventV2Asset {
     symbol?: string;
 }
 
+function isPlainObject(value: unknown): value is Record<string, any> {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function containsInvalidDate(value: unknown): boolean {
+    if (value instanceof Date) {
+        return Number.isNaN(value.getTime());
+    }
+    if (Array.isArray(value)) {
+        return value.some(containsInvalidDate);
+    }
+    if (value !== null && typeof value === 'object') {
+        return Object.values(value).some(containsInvalidDate);
+    }
+    return false;
+}
+
+function findInvalidActivityEventV2AssetField(value: unknown): string | null {
+    if (!isPlainObject(value)) return 'payload';
+    if (value['cusip'] !== undefined && typeof value['cusip'] !== 'string') return 'cusip';
+    if (value['id'] !== undefined && typeof value['id'] !== 'string') return 'id';
+    if (value['isin'] !== undefined && typeof value['isin'] !== 'string') return 'isin';
+    if (value['symbol'] !== undefined && typeof value['symbol'] !== 'string') return 'symbol';
+    if (containsInvalidDate(value)) return 'payload';
+    return null;
+}
+
 /**
  * Check if a given object implements the ActivityEventV2Asset interface.
  */
 export function instanceOfActivityEventV2Asset(value: object): value is ActivityEventV2Asset {
-    return true;
+    return findInvalidActivityEventV2AssetField(value) === null;
 }
 
 export function ActivityEventV2AssetFromJSON(json: any): ActivityEventV2Asset {
@@ -60,13 +87,27 @@ export function ActivityEventV2AssetFromJSONTyped(json: any, ignoreDiscriminator
     if (json == null) {
         return json;
     }
-    return {
+    if (!isPlainObject(json)) {
+        throw new TypeError('Invalid ActivityEventV2Asset payload');
+    }
+    const result = {
         
         'cusip': json['cusip'] == null ? undefined : json['cusip'],
         'id': json['id'] == null ? undefined : json['id'],
         'isin': json['isin'] == null ? undefined : json['isin'],
         'symbol': json['symbol'] == null ? undefined : json['symbol'],
     };
+    if (!ignoreDiscriminator) {
+        const invalidField = findInvalidActivityEventV2AssetField(result);
+        if (invalidField !== null) {
+            throw new TypeError(
+                invalidField === 'payload'
+                    ? 'Invalid ActivityEventV2Asset payload'
+                    : `Invalid ActivityEventV2Asset payload: invalid field "${invalidField}"`,
+            );
+        }
+    }
+    return result;
 }
 
 export function ActivityEventV2AssetToJSON(json: any): ActivityEventV2Asset {

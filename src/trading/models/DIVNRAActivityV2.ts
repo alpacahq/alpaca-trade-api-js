@@ -65,15 +65,45 @@ export interface DIVNRAActivityV2 {
     taxRate?: string;
 }
 
+function isPlainObject(value: unknown): value is Record<string, any> {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function containsInvalidDate(value: unknown): boolean {
+    if (value instanceof Date) {
+        return Number.isNaN(value.getTime());
+    }
+    if (Array.isArray(value)) {
+        return value.some(containsInvalidDate);
+    }
+    if (value !== null && typeof value === 'object') {
+        return Object.values(value).some(containsInvalidDate);
+    }
+    return false;
+}
+
+function findInvalidDIVNRAActivityV2Field(value: unknown): string | null {
+    if (!isPlainObject(value)) return 'payload';
+    if (value['groupId'] !== undefined && typeof value['groupId'] !== 'string') return 'group_id';
+    if (!('systemDate' in value) || value['systemDate'] === undefined) return 'system_date';
+    if (!(value['systemDate'] instanceof Date) || Number.isNaN(value['systemDate'].getTime())) return 'system_date';
+    if (!('cusip' in value) || value['cusip'] === undefined) return 'cusip';
+    if (typeof value['cusip'] !== 'string') return 'cusip';
+    if (!('parentId' in value) || value['parentId'] === undefined) return 'parent_id';
+    if (typeof value['parentId'] !== 'string') return 'parent_id';
+    if (!('symbol' in value) || value['symbol'] === undefined) return 'symbol';
+    if (typeof value['symbol'] !== 'string') return 'symbol';
+    if (value['taxCountry'] !== undefined && typeof value['taxCountry'] !== 'string') return 'tax_country';
+    if (value['taxRate'] !== undefined && typeof value['taxRate'] !== 'string') return 'tax_rate';
+    if (containsInvalidDate(value)) return 'payload';
+    return null;
+}
+
 /**
  * Check if a given object implements the DIVNRAActivityV2 interface.
  */
 export function instanceOfDIVNRAActivityV2(value: object): value is DIVNRAActivityV2 {
-    if (!('systemDate' in value) || value['systemDate'] === undefined) return false;
-    if (!('cusip' in value) || value['cusip'] === undefined) return false;
-    if (!('parentId' in value) || value['parentId'] === undefined) return false;
-    if (!('symbol' in value) || value['symbol'] === undefined) return false;
-    return true;
+    return findInvalidDIVNRAActivityV2Field(value) === null;
 }
 
 export function DIVNRAActivityV2FromJSON(json: any): DIVNRAActivityV2 {
@@ -84,16 +114,30 @@ export function DIVNRAActivityV2FromJSONTyped(json: any, ignoreDiscriminator: bo
     if (json == null) {
         return json;
     }
-    return {
+    if (!isPlainObject(json)) {
+        throw new TypeError('Invalid DIVNRAActivityV2 payload');
+    }
+    const result = {
         
         'groupId': json['group_id'] == null ? undefined : json['group_id'],
-        'systemDate': (new Date(json['system_date'])),
+        'systemDate': (typeof json['system_date'] === 'string' ? new Date(json['system_date']) : new Date(NaN)),
         'cusip': json['cusip'],
         'parentId': json['parent_id'],
         'symbol': json['symbol'],
         'taxCountry': json['tax_country'] == null ? undefined : json['tax_country'],
         'taxRate': json['tax_rate'] == null ? undefined : json['tax_rate'],
     };
+    if (!ignoreDiscriminator) {
+        const invalidField = findInvalidDIVNRAActivityV2Field(result);
+        if (invalidField !== null) {
+            throw new TypeError(
+                invalidField === 'payload'
+                    ? 'Invalid DIVNRAActivityV2 payload'
+                    : `Invalid DIVNRAActivityV2 payload: invalid field "${invalidField}"`,
+            );
+        }
+    }
+    return result;
 }
 
 export function DIVNRAActivityV2ToJSON(json: any): DIVNRAActivityV2 {
