@@ -773,6 +773,62 @@ describe('TradingClient.submitAndWait', () => {
         });
     });
 
+    it('resolves immediately when postOrder returns an order already in a terminal state', async () => {
+        const alpaca = new Alpaca({
+            ...CREDS,
+            rateLimit: false,
+            fetchApi: routedFetch((method, url) => {
+                if (method === 'POST' && url.includes('/v2/orders')) {
+                    return json({
+                        id: 'oid-instant-fill',
+                        client_order_id: 'cid-instant-fill',
+                        status: 'filled',
+                    });
+                }
+                return undefined;
+            }),
+        });
+        const { stream, sock } = readyStream();
+        const p = alpaca.trading.submitAndWait(
+            { ...input, clientOrderId: 'cid-instant-fill' },
+            { stream, timeoutMs: 50 },
+        );
+        acknowledgeTradeUpdates(sock);
+
+        await expect(p).resolves.toMatchObject({
+            id: 'oid-instant-fill',
+            status: 'filled',
+        });
+    });
+
+    it('honors custom terminal events when postOrder returns a matching status', async () => {
+        const alpaca = new Alpaca({
+            ...CREDS,
+            rateLimit: false,
+            fetchApi: routedFetch((method, url) => {
+                if (method === 'POST' && url.includes('/v2/orders')) {
+                    return json({
+                        id: 'oid-post-partial',
+                        client_order_id: 'cid-post-partial',
+                        status: 'partially_filled',
+                    });
+                }
+                return undefined;
+            }),
+        });
+        const { stream, sock } = readyStream();
+        const p = alpaca.trading.submitAndWait(
+            { ...input, clientOrderId: 'cid-post-partial' },
+            { stream, timeoutMs: 50, terminalEvents: ['partial_fill'] },
+        );
+        acknowledgeTradeUpdates(sock);
+
+        await expect(p).resolves.toMatchObject({
+            id: 'oid-post-partial',
+            status: 'partially_filled',
+        });
+    });
+
     it('rejects a definite placement ApiError without reconciliation', async () => {
         let posts = 0;
         let gets = 0;
