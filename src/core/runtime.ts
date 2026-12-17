@@ -1272,7 +1272,6 @@ function attachResponseDeadline(response: Response, deadline: AttemptDeadline): 
     const context: ResponseDeadlineContext = { deadline, signal };
     context.onAbort = () => {
         context.onAbort = undefined;
-        responseDeadlines.delete(response);
         discardResponse(response);
     };
     signal.addEventListener('abort', context.onAbort, { once: true });
@@ -1633,6 +1632,9 @@ async function consumeResponse<T>(
     }
     detachResponseAbort(response, context);
     try {
+        if (context.signal.aborted) {
+            throw normalizeCancellation(abortReason(context.signal), context.signal);
+        }
         return await readBodyWithDeadline(
             response,
             method,
