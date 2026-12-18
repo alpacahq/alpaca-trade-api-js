@@ -1078,6 +1078,44 @@ for (const { name, rt } of RUNTIMES) {
             }
         });
 
+        it('rejects with FetchError when the deadline aborts after headers arrive but before body consumption', async () => {
+            vi.useFakeTimers();
+            try {
+                const cfg = new rt.Configuration({
+                    timeoutMs: 1_000,
+                    fetchApi: async () => jsonResponse(200, OK_BODY),
+                });
+                const raw = await call(cfg, 'GET');
+
+                await vi.advanceTimersByTimeAsync(1_000);
+
+                await expect(new rt.JSONApiResponse(raw).value()).rejects.toMatchObject({
+                    name: 'FetchError',
+                    cause: { name: 'TimeoutError' },
+                });
+                expect(vi.getTimerCount()).toBe(0);
+            } finally {
+                vi.useRealTimers();
+            }
+        });
+
+        it('rejects with FetchError when a caller AbortSignal aborts after headers arrive but before body consumption', async () => {
+            const controller = new AbortController();
+            const reason = new DOMException('cancelled before reading body', 'AbortError');
+            const cfg = new rt.Configuration({
+                timeoutMs: 0,
+                fetchApi: async () => jsonResponse(200, OK_BODY),
+            });
+            const raw = await call(cfg, 'GET', { signal: controller.signal });
+
+            controller.abort(reason);
+
+            await expect(raw.text()).rejects.toMatchObject({
+                name: 'FetchError',
+                cause: reason,
+            });
+        });
+
         it('preserves native Response method identity without a timeout or caller signal', async () => {
             type ResponseWithBytes = Response & {
                 bytes?: () => Promise<Uint8Array>;
