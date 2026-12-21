@@ -12,6 +12,68 @@ import {
 const projectRoot = resolve(import.meta.dirname, "..");
 const SAMPLE_SHA = "1c0e37dfd48143c501ddf46c4524785e593d232d";
 const OTHER_SHA = "f559f062149049777864313f1e25ccf9f8cea685";
+const SAMPLE_SHA512_HEX = "ab".repeat(64);
+const SAMPLE_SRI_INTEGRITY = `sha512-${Buffer.from(SAMPLE_SHA512_HEX, "hex").toString("base64")}`;
+
+function buildSlsaAttestationBundle({
+    sha512 = SAMPLE_SHA512_HEX,
+    repository = "https://github.com/alpacahq/alpaca-trade-api-js",
+    workflowPath = ".github/workflows/release.yaml",
+    workflowRef = "refs/heads/master",
+    gitCommit = SAMPLE_SHA,
+}: {
+    sha512?: string;
+    repository?: string;
+    workflowPath?: string;
+    workflowRef?: string;
+    gitCommit?: string;
+} = {}) {
+    const statement = {
+        _type: "https://in-toto.io/Statement/v1",
+        subject: [
+            {
+                name: "pkg:npm/%40alpacahq/alpaca-trade-api@6.3.0",
+                digest: { sha512 },
+            },
+        ],
+        predicateType: "https://slsa.dev/provenance/v1",
+        predicate: {
+            buildDefinition: {
+                buildType:
+                    "https://slsa-framework.github.io/github-actions-buildtypes/workflow/v1",
+                externalParameters: {
+                    workflow: {
+                        ref: workflowRef,
+                        repository,
+                        path: workflowPath,
+                    },
+                },
+                resolvedDependencies: [
+                    {
+                        uri: `git+${repository}@${workflowRef}`,
+                        digest: { gitCommit },
+                    },
+                ],
+            },
+        },
+    };
+    return {
+        attestations: [
+            {
+                predicateType: "https://slsa.dev/provenance/v1",
+                bundle: {
+                    dsseEnvelope: {
+                        payloadType: "application/vnd.in-toto+json",
+                        payload: Buffer.from(
+                            JSON.stringify(statement),
+                            "utf8",
+                        ).toString("base64"),
+                    },
+                },
+            },
+        ],
+    };
+}
 
 function jsonResponse(body: unknown, status = 200): Response {
     return new Response(JSON.stringify(body), {
@@ -21,11 +83,14 @@ function jsonResponse(body: unknown, status = 200): Response {
 }
 
 describe("verifyPublishEnvironment", () => {
-    it("accepts a custom deployment branch policy restricted solely to branch master", async () => {
-        const calls: string[] = [];
-        const fetchImpl = async (input: string | URL | Request) => {
+    it("accepts a custom deployment branch policy restricted solely to branch master and enforces redirect:error", async () => {
+        const calls: Array<{ url: string; redirect?: RequestRedirect }> = [];
+        const fetchImpl = async (
+            input: string | URL | Request,
+            init?: RequestInit,
+        ) => {
             const url = String(input);
-            calls.push(url);
+            calls.push({ url, redirect: init?.redirect });
             if (url.endsWith("/environments/npm-publish")) {
                 return jsonResponse({
                     name: "npm-publish",
@@ -59,6 +124,38 @@ describe("verifyPublishEnvironment", () => {
             expectedBranch: "master",
         });
         expect(calls).toHaveLength(2);
+        expect(calls.every((call) => call.redirect === "error")).toBe(true);
+    });
+
+    it("rejects dot-segment traversal in repository or environmentName", async () => {
+        const fetchImpl = async () => jsonResponse({}, 200);
+
+        for (const repository of [
+            "../alpaca-trade-api-js",
+            "alpacahq/..",
+            "./alpaca-trade-api-js",
+            "alpacahq/.",
+        ]) {
+            await expect(
+                verifyPublishEnvironment({
+                    repository,
+                    environmentName: "npm-publish",
+                    fetchImpl,
+                    retryDelayMs: 0,
+                }),
+            ).rejects.toThrow(/Invalid GitHub repository identifier/);
+        }
+
+        for (const environmentName of [".", "..", "npm/publish", "npm..publish/"]) {
+            await expect(
+                verifyPublishEnvironment({
+                    repository: "alpacahq/alpaca-trade-api-js",
+                    environmentName,
+                    fetchImpl,
+                    retryDelayMs: 0,
+                }),
+            ).rejects.toThrow(/Invalid GitHub Environment name/);
+        }
     });
 
     it("fails closed when the npm-publish environment does not exist yet", async () => {
@@ -93,6 +190,34 @@ describe("verifyPublishEnvironment", () => {
                     retryDelayMs: 0,
                 }),
             ).rejects.toThrow(/must enforce custom deployment branch policies/);
+        }
+    });
+
+    it("fails closed when Required Reviewers or a non-zero wait timer are configured on npm-publish", async () => {
+        for (const protection_rules of [
+            [{ id: 1, type: "required_reviewers" }],
+            [{ id: 2, type: "wait_timer", wait_timer: 5 }],
+        ]) {
+            const fetchImpl = async () =>
+                jsonResponse({
+                    name: "npm-publish",
+                    protection_rules,
+                    deployment_branch_policy: {
+                        protected_branches: false,
+                        custom_branch_policies: true,
+                    },
+                });
+
+            await expect(
+                verifyPublishEnvironment({
+                    repository: "alpacahq/alpaca-trade-api-js",
+                    environmentName: "npm-publish",
+                    fetchImpl,
+                    retryDelayMs: 0,
+                }),
+            ).rejects.toThrow(
+                /must not configure human Required Reviewers or a non-zero wait timer/,
+            );
         }
     });
 
@@ -190,7 +315,82 @@ describe("reconcileAndVerifyRelease", () => {
         "- Release notes for 6.3.0 with {owner}/{repo} literal placeholders.",
     ].join("\n");
 
-    it("verifies existing tag SHA and non-draft release on normal publish without mutating", async () => {
+    it("creates git tag and GitHub Release directly on normal single-writer publish (published=true)", async () => {
+        const requests: Array<{ method: string; url: string }> = [];
+        let releasePayload: Record<string, unknown> | undefined;
+
+        const fetchImpl = async (
+            input: string | URL | Request,
+            init?: RequestInit,
+        ) => {
+            const url = String(input);
+            const method = (init?.method ?? "GET").toUpperCase();
+            requests.push({ method, url });
+
+            if (method === "GET" && url.endsWith("/git/ref/tags/v6.3.0")) {
+                return jsonResponse({ message: "Not Found" }, 404);
+            }
+            if (method === "POST" && url.endsWith("/git/refs")) {
+                const payload = JSON.parse(String(init?.body));
+                expect(payload).toEqual({
+                    ref: "refs/tags/v6.3.0",
+                    sha: SAMPLE_SHA,
+                });
+                return jsonResponse(
+                    {
+                        ref: "refs/tags/v6.3.0",
+                        object: { type: "commit", sha: SAMPLE_SHA },
+                    },
+                    201,
+                );
+            }
+            if (method === "GET" && url.endsWith("/releases/tags/v6.3.0")) {
+                return jsonResponse({ message: "Not Found" }, 404);
+            }
+            if (method === "POST" && url.endsWith("/releases")) {
+                releasePayload = JSON.parse(String(init?.body));
+                return jsonResponse(
+                    { tag_name: "v6.3.0", draft: false },
+                    201,
+                );
+            }
+            return jsonResponse({ message: `Unexpected ${method} ${url}` }, 500);
+        };
+
+        await expect(
+            reconcileAndVerifyRelease({
+                repository: "alpacahq/alpaca-trade-api-js",
+                sha: SAMPLE_SHA,
+                published: "true",
+                version: "6.3.0",
+                changelog: sampleChangelog,
+                githubToken: "ghs_test",
+                fetchImpl,
+                retryDelayMs: 0,
+            }),
+        ).resolves.toEqual({
+            tag: "v6.3.0",
+            createdTag: true,
+            createdRelease: true,
+        });
+
+        expect(requests.map((r) => r.method)).toEqual([
+            "GET",
+            "POST",
+            "GET",
+            "POST",
+        ]);
+        expect(releasePayload).toEqual({
+            tag_name: "v6.3.0",
+            target_commitish: SAMPLE_SHA,
+            name: "v6.3.0",
+            body: "### Minor Changes\n\n- Release notes for 6.3.0 with {owner}/{repo} literal placeholders.",
+            draft: false,
+            prerelease: false,
+        });
+    });
+
+    it("verifies existing tag SHA and non-draft release idempotently without mutating", async () => {
         const requests: Array<{ method: string; url: string }> = [];
         const fetchImpl = async (
             input: string | URL | Request,
@@ -352,8 +552,80 @@ describe("reconcileAndVerifyRelease", () => {
         ).rejects.toThrow(/missing expected version metadata or SLSA v1\.0 provenance/);
     });
 
-    it("reconciles missing git tag and GitHub Release idempotently on rerun after verified npm publish", async () => {
-        let tagCreated = false;
+    it("fails closed on rerun when SLSA provenance gitCommit, workflow, or subject digest does not match", async () => {
+        const mismatchCases = [
+            {
+                attestation: buildSlsaAttestationBundle({
+                    gitCommit: OTHER_SHA,
+                }),
+                expectedError: /SLSA provenance gitCommit does not match/,
+            },
+            {
+                attestation: buildSlsaAttestationBundle({
+                    workflowPath: ".github/workflows/docs.yaml",
+                }),
+                expectedError: /SLSA provenance workflow mismatch/,
+            },
+            {
+                attestation: buildSlsaAttestationBundle({
+                    repository: "https://github.com/attacker/alpaca-trade-api-js",
+                }),
+                expectedError: /SLSA provenance workflow mismatch/,
+            },
+            {
+                attestation: buildSlsaAttestationBundle({
+                    sha512: "cd".repeat(64),
+                }),
+                expectedError:
+                    /SLSA provenance subject sha512 digest does not match/,
+            },
+        ];
+
+        for (const { attestation, expectedError } of mismatchCases) {
+            const fetchImpl = async (input: string | URL | Request) => {
+                const url = String(input);
+                if (
+                    url ===
+                    "https://registry.npmjs.org/@alpacahq%2Falpaca-trade-api/6.3.0"
+                ) {
+                    return jsonResponse({
+                        version: "6.3.0",
+                        dist: {
+                            integrity: SAMPLE_SRI_INTEGRITY,
+                            attestations: {
+                                provenance: {
+                                    predicateType:
+                                        "https://slsa.dev/provenance/v1",
+                                },
+                            },
+                        },
+                    });
+                }
+                if (
+                    url ===
+                    "https://registry.npmjs.org/-/npm/v1/attestations/@alpacahq%2Falpaca-trade-api@6.3.0"
+                ) {
+                    return jsonResponse(attestation);
+                }
+                return jsonResponse({ message: `Unexpected ${url}` }, 500);
+            };
+
+            await expect(
+                reconcileAndVerifyRelease({
+                    repository: "alpacahq/alpaca-trade-api-js",
+                    sha: SAMPLE_SHA,
+                    published: "false",
+                    version: "6.3.0",
+                    changelog: sampleChangelog,
+                    githubToken: "ghs_test",
+                    fetchImpl,
+                    retryDelayMs: 0,
+                }),
+            ).rejects.toThrow(expectedError);
+        }
+    });
+
+    it("reconciles missing git tag and GitHub Release idempotently on rerun after verified npm SLSA provenance", async () => {
         let releasePayload: Record<string, unknown> | undefined;
 
         const fetchImpl = async (
@@ -370,6 +642,7 @@ describe("reconcileAndVerifyRelease", () => {
                 return jsonResponse({
                     version: "6.3.0",
                     dist: {
+                        integrity: SAMPLE_SRI_INTEGRITY,
                         attestations: {
                             provenance: {
                                 predicateType: "https://slsa.dev/provenance/v1",
@@ -378,13 +651,14 @@ describe("reconcileAndVerifyRelease", () => {
                     },
                 });
             }
+            if (
+                url ===
+                "https://registry.npmjs.org/-/npm/v1/attestations/@alpacahq%2Falpaca-trade-api@6.3.0"
+            ) {
+                return jsonResponse(buildSlsaAttestationBundle());
+            }
             if (method === "GET" && url.endsWith("/git/ref/tags/v6.3.0")) {
-                return tagCreated
-                    ? jsonResponse({
-                          ref: "refs/tags/v6.3.0",
-                          object: { type: "commit", sha: SAMPLE_SHA },
-                      })
-                    : jsonResponse({ message: "Not Found" }, 404);
+                return jsonResponse({ message: "Not Found" }, 404);
             }
             if (method === "POST" && url.endsWith("/git/refs")) {
                 const payload = JSON.parse(String(init?.body));
@@ -392,16 +666,16 @@ describe("reconcileAndVerifyRelease", () => {
                     ref: "refs/tags/v6.3.0",
                     sha: SAMPLE_SHA,
                 });
-                tagCreated = true;
-                return jsonResponse({ ref: "refs/tags/v6.3.0" }, 201);
+                return jsonResponse(
+                    {
+                        ref: "refs/tags/v6.3.0",
+                        object: { type: "commit", sha: SAMPLE_SHA },
+                    },
+                    201,
+                );
             }
             if (method === "GET" && url.endsWith("/releases/tags/v6.3.0")) {
-                return releasePayload
-                    ? jsonResponse({
-                          tag_name: releasePayload.tag_name,
-                          draft: releasePayload.draft,
-                      })
-                    : jsonResponse({ message: "Not Found" }, 404);
+                return jsonResponse({ message: "Not Found" }, 404);
             }
             if (method === "POST" && url.endsWith("/releases")) {
                 releasePayload = JSON.parse(String(init?.body));
@@ -484,10 +758,16 @@ describe("release workflow and documentation invariants", () => {
         expect(ignoreScriptsInstallCount).toBe(4);
         expect(workflow).toContain('NPM_CONFIG_IGNORE_SCRIPTS: "true"');
         expect(workflow).toContain('NPM_CONFIG_PROVENANCE: "true"');
+        expect(workflow).toContain("push-git-tags: false");
+        expect(workflow).toContain("create-github-releases: false");
         expect(workflow).toContain("environment: npm-publish");
-        expect(workflow).toContain(
-            "run: node scripts/release-guards.mjs verify-environment",
-        );
+        expect(
+            (
+                workflow.match(
+                    /run:\s*node scripts\/release-guards\.mjs verify-environment/g,
+                ) ?? []
+            ).length,
+        ).toBe(2);
         expect(workflow).toContain(
             "run: node scripts/release-guards.mjs reconcile-release",
         );
@@ -496,5 +776,6 @@ describe("release workflow and documentation invariants", () => {
         expect(packageJson.scripts.release).toBeUndefined();
         expect(agents).not.toContain("npm run release");
         expect(agents).toContain("Trusted Publishing");
+        expect(agents).toContain("Re-run failed jobs");
     });
 });

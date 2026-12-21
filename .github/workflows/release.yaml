@@ -150,6 +150,13 @@ jobs:
           check-latest: true
           package-manager-cache: false
 
+      - name: Verify npm-publish environment branch policy
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_ENVIRONMENT_NAME: npm-publish
+          REPO: ${{ github.repository }}
+        run: node scripts/release-guards.mjs verify-environment
+
       - name: Install dependencies (ignore lifecycle scripts)
         run: npm ci --ignore-scripts
 
@@ -159,6 +166,8 @@ jobs:
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           pack-dir-artifact-id: ${{ needs.pack.outputs.pack-dir-artifact-id }}
+          push-git-tags: false
+          create-github-releases: false
         env:
           # Enforce fail-closed SLSA provenance instead of best-effort OIDC visibility detection.
           NPM_CONFIG_PROVENANCE: "true"
