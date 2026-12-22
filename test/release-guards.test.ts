@@ -4,24 +4,29 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import {
+    compareSemver,
     extractChangelogSection,
     reconcileAndVerifyRelease,
     verifyPublishEnvironment,
+    verifyReleasePreflight,
 } from "../scripts/release-guards.mjs";
 
 const projectRoot = resolve(import.meta.dirname, "..");
 const SAMPLE_SHA = "1c0e37dfd48143c501ddf46c4524785e593d232d";
+const BEFORE_SHA = "e43b76e6acce97003b9ec44ecbae56cc181e15cc";
 const OTHER_SHA = "f559f062149049777864313f1e25ccf9f8cea685";
 const SAMPLE_SHA512_HEX = "ab".repeat(64);
 const SAMPLE_SRI_INTEGRITY = `sha512-${Buffer.from(SAMPLE_SHA512_HEX, "hex").toString("base64")}`;
 
 function buildSlsaAttestationBundle({
+    version = "6.3.0",
     sha512 = SAMPLE_SHA512_HEX,
     repository = "https://github.com/alpacahq/alpaca-trade-api-js",
     workflowPath = ".github/workflows/release.yaml",
     workflowRef = "refs/heads/master",
     gitCommit = SAMPLE_SHA,
 }: {
+    version?: string;
     sha512?: string;
     repository?: string;
     workflowPath?: string;
@@ -32,7 +37,7 @@ function buildSlsaAttestationBundle({
         _type: "https://in-toto.io/Statement/v1",
         subject: [
             {
-                name: "pkg:npm/%40alpacahq/alpaca-trade-api@6.3.0",
+                name: `pkg:npm/%40alpacahq/alpaca-trade-api@${version}`,
                 digest: { sha512 },
             },
         ],
@@ -75,12 +80,45 @@ function buildSlsaAttestationBundle({
     };
 }
 
+function npmVersionMetadata(version = "6.3.0") {
+    return {
+        version,
+        dist: {
+            integrity: SAMPLE_SRI_INTEGRITY,
+            attestations: {
+                provenance: {
+                    predicateType: "https://slsa.dev/provenance/v1",
+                },
+            },
+        },
+    };
+}
+
+function githubContentsJson(obj: unknown): Response {
+    return jsonResponse({
+        encoding: "base64",
+        content: Buffer.from(JSON.stringify(obj), "utf8").toString("base64"),
+    });
+}
+
 function jsonResponse(body: unknown, status = 200): Response {
     return new Response(JSON.stringify(body), {
         status,
         headers: { "Content-Type": "application/json" },
     });
 }
+
+describe("compareSemver", () => {
+    it("orders major, minor, patch, and prerelease identifiers per SemVer 2.0", () => {
+        expect(compareSemver("6.3.1", "6.3.0")).toBe(1);
+        expect(compareSemver("6.3.0", "6.3.0")).toBe(0);
+        expect(compareSemver("6.2.9", "6.3.0")).toBe(-1);
+        expect(compareSemver("7.0.0-alpha.1", "6.9.9")).toBe(1);
+        expect(compareSemver("7.0.0-alpha.1", "7.0.0")).toBe(-1);
+        expect(compareSemver("7.0.0-alpha.2", "7.0.0-alpha.10")).toBe(-1);
+        expect(compareSemver("7.0.0-beta.0", "7.0.0-alpha.9")).toBe(1);
+    });
+});
 
 describe("verifyPublishEnvironment", () => {
     it("accepts a custom deployment branch policy restricted solely to branch master and enforces redirect:error", async () => {
@@ -146,7 +184,12 @@ describe("verifyPublishEnvironment", () => {
             ).rejects.toThrow(/Invalid GitHub repository identifier/);
         }
 
-        for (const environmentName of [".", "..", "npm/publish", "npm..publish/"]) {
+        for (const environmentName of [
+            ".",
+            "..",
+            "npm/publish",
+            "npm..publish/",
+        ]) {
             await expect(
                 verifyPublishEnvironment({
                     repository: "alpacahq/alpaca-trade-api-js",
@@ -159,7 +202,8 @@ describe("verifyPublishEnvironment", () => {
     });
 
     it("fails closed when the npm-publish environment does not exist yet", async () => {
-        const fetchImpl = async () => jsonResponse({ message: "Not Found" }, 404);
+        const fetchImpl = async () =>
+            jsonResponse({ message: "Not Found" }, 404);
 
         await expect(
             verifyPublishEnvironment({
@@ -263,7 +307,7 @@ describe("verifyPublishEnvironment", () => {
 });
 
 describe("extractChangelogSection", () => {
-    it("extracts the exact version section while ignoring ## inside fenced code blocks", async () => {
+    it("extracts exact version sections while ignoring ## inside fenced code blocks and indented list items", async () => {
         const changelog = [
             "# @alpacahq/alpaca-trade-api",
             "",
@@ -272,10 +316,15 @@ describe("extractChangelogSection", () => {
             "### Minor Changes",
             "",
             "- Added strict SSE validation.",
+            "  ## 6.2.50-indented-inside-list-item",
             "",
             "```markdown",
             "## 6.2.99-not-a-real-heading",
             "```",
+            "",
+            "~~~md",
+            "## 6.2.98-tilde-fence",
+            "~~~",
             "",
             "## 6.2.0",
             "",
@@ -284,23 +333,231 @@ describe("extractChangelogSection", () => {
             "- Older entry.",
         ].join("\n");
 
-        await expect(extractChangelogSection(changelog, "6.3.0")).resolves.toBe(
+        await expect(
+            extractChangelogSection(changelog, "6.3.0"),
+        ).resolves.toBe(
             [
                 "### Minor Changes",
                 "",
                 "- Added strict SSE validation.",
+                "  ## 6.2.50-indented-inside-list-item",
                 "",
                 "```markdown",
                 "## 6.2.99-not-a-real-heading",
                 "```",
+                "",
+                "~~~md",
+                "## 6.2.98-tilde-fence",
+                "~~~",
             ].join("\n"),
         );
+
+        const realChangelog = readFileSync(
+            resolve(projectRoot, "CHANGELOG.md"),
+            "utf8",
+        );
+        await expect(
+            extractChangelogSection(realChangelog, "6.3.0"),
+        ).resolves.toContain("### Minor Changes");
+        await expect(
+            extractChangelogSection(realChangelog, "5.0.0"),
+        ).resolves.toContain("**Breaking contract updates.**");
     });
 
     it("throws when the requested version heading is absent", async () => {
         await expect(
-            extractChangelogSection("# Changelog\n\n## 6.2.0\n\n- Entry\n", "6.3.0"),
+            extractChangelogSection(
+                "# Changelog\n\n## 6.2.0\n\n- Entry\n",
+                "6.3.0",
+            ),
         ).rejects.toThrow(/Missing "## 6.3.0" section/);
+    });
+});
+
+describe("verifyReleasePreflight", () => {
+    const sampleChangelog = [
+        "# @alpacahq/alpaca-trade-api",
+        "",
+        "## 6.3.1",
+        "",
+        "### Patch Changes",
+        "",
+        "- Fix release flow.",
+    ].join("\n");
+
+    it("accepts a normal Changesets release bump when beforeSha advanced package.json, npm latest is lower, and tag is absent", async () => {
+        const fetchImpl = async (input: string | URL | Request) => {
+            const url = String(input);
+            if (url.endsWith(`/contents/package.json?ref=${BEFORE_SHA}`)) {
+                return githubContentsJson({ version: "6.3.0" });
+            }
+            if (
+                url === "https://registry.npmjs.org/@alpacahq%2Falpaca-trade-api"
+            ) {
+                return jsonResponse({
+                    "dist-tags": { latest: "6.3.0" },
+                    versions: { "6.3.0": {} },
+                });
+            }
+            if (url.endsWith("/git/ref/tags/v6.3.1")) {
+                return jsonResponse({ message: "Not Found" }, 404);
+            }
+            return jsonResponse({ message: `Unexpected ${url}` }, 500);
+        };
+
+        await expect(
+            verifyReleasePreflight({
+                repository: "alpacahq/alpaca-trade-api-js",
+                sha: SAMPLE_SHA,
+                beforeSha: BEFORE_SHA,
+                version: "6.3.1",
+                changelog: sampleChangelog,
+                githubToken: "ghs_test",
+                fetchImpl,
+                retryDelayMs: 0,
+            }),
+        ).resolves.toEqual({
+            version: "6.3.1",
+            tag: "v6.3.1",
+            compareSha: BEFORE_SHA,
+            existingTagMatchedSha: false,
+        });
+    });
+
+    it("falls back to commits/<sha> first parent when beforeSha is omitted and allows Maintainer pre-tagged release commit", async () => {
+        const fetchImpl = async (input: string | URL | Request) => {
+            const url = String(input);
+            if (url.endsWith(`/commits/${SAMPLE_SHA}`)) {
+                return jsonResponse({ parents: [{ sha: BEFORE_SHA }] });
+            }
+            if (url.endsWith(`/contents/package.json?ref=${BEFORE_SHA}`)) {
+                return githubContentsJson({ version: "6.3.0" });
+            }
+            if (
+                url === "https://registry.npmjs.org/@alpacahq%2Falpaca-trade-api"
+            ) {
+                return jsonResponse({
+                    "dist-tags": { latest: "6.3.0" },
+                    versions: { "6.3.0": {} },
+                });
+            }
+            if (url.endsWith("/git/ref/tags/v6.3.1")) {
+                return jsonResponse({
+                    ref: "refs/tags/v6.3.1",
+                    object: { type: "commit", sha: SAMPLE_SHA },
+                });
+            }
+            return jsonResponse({ message: `Unexpected ${url}` }, 500);
+        };
+
+        await expect(
+            verifyReleasePreflight({
+                repository: "alpacahq/alpaca-trade-api-js",
+                sha: SAMPLE_SHA,
+                version: "6.3.1",
+                changelog: sampleChangelog,
+                githubToken: "ghs_test",
+                fetchImpl,
+                retryDelayMs: 0,
+            }),
+        ).resolves.toEqual({
+            version: "6.3.1",
+            tag: "v6.3.1",
+            compareSha: BEFORE_SHA,
+            existingTagMatchedSha: true,
+        });
+    });
+
+    it("rejects post-bump commits that did not advance package.json (concurrency pending-queue drop protection)", async () => {
+        const fetchImpl = async (input: string | URL | Request) => {
+            const url = String(input);
+            if (url.endsWith(`/contents/package.json?ref=${BEFORE_SHA}`)) {
+                return githubContentsJson({ version: "6.3.1" });
+            }
+            return jsonResponse({ message: `Unexpected ${url}` }, 500);
+        };
+
+        await expect(
+            verifyReleasePreflight({
+                repository: "alpacahq/alpaca-trade-api-js",
+                sha: SAMPLE_SHA,
+                beforeSha: BEFORE_SHA,
+                version: "6.3.1",
+                changelog: sampleChangelog,
+                githubToken: "ghs_test",
+                fetchImpl,
+                retryDelayMs: 0,
+            }),
+        ).rejects.toThrow(/did not advance package\.json version \(6\.3\.1 -> 6\.3\.1\)/);
+    });
+
+    it("rejects stale reruns that would downgrade npm dist-tag latest", async () => {
+        const olderChangelog = "# Changelog\n\n## 6.2.1\n\n- Patch\n";
+        const fetchImpl = async (input: string | URL | Request) => {
+            const url = String(input);
+            if (url.endsWith(`/contents/package.json?ref=${BEFORE_SHA}`)) {
+                return githubContentsJson({ version: "6.2.0" });
+            }
+            if (
+                url === "https://registry.npmjs.org/@alpacahq%2Falpaca-trade-api"
+            ) {
+                return jsonResponse({
+                    "dist-tags": { latest: "6.3.0" },
+                    versions: { "6.2.0": {}, "6.3.0": {} },
+                });
+            }
+            return jsonResponse({ message: `Unexpected ${url}` }, 500);
+        };
+
+        await expect(
+            verifyReleasePreflight({
+                repository: "alpacahq/alpaca-trade-api-js",
+                sha: SAMPLE_SHA,
+                beforeSha: BEFORE_SHA,
+                version: "6.2.1",
+                changelog: olderChangelog,
+                githubToken: "ghs_test",
+                fetchImpl,
+                retryDelayMs: 0,
+            }),
+        ).rejects.toThrow(/would roll latest backward/);
+    });
+
+    it("aborts before npm publish when refs/tags/v<version> was pre-created at a different SHA", async () => {
+        const fetchImpl = async (input: string | URL | Request) => {
+            const url = String(input);
+            if (url.endsWith(`/contents/package.json?ref=${BEFORE_SHA}`)) {
+                return githubContentsJson({ version: "6.3.0" });
+            }
+            if (
+                url === "https://registry.npmjs.org/@alpacahq%2Falpaca-trade-api"
+            ) {
+                return jsonResponse({
+                    "dist-tags": { latest: "6.3.0" },
+                    versions: { "6.3.0": {} },
+                });
+            }
+            if (url.endsWith("/git/ref/tags/v6.3.1")) {
+                return jsonResponse({
+                    ref: "refs/tags/v6.3.1",
+                    object: { type: "commit", sha: OTHER_SHA },
+                });
+            }
+            return jsonResponse({ message: `Unexpected ${url}` }, 500);
+        };
+
+        await expect(
+            verifyReleasePreflight({
+                repository: "alpacahq/alpaca-trade-api-js",
+                sha: SAMPLE_SHA,
+                beforeSha: BEFORE_SHA,
+                version: "6.3.1",
+                changelog: sampleChangelog,
+                githubToken: "ghs_test",
+                fetchImpl,
+                retryDelayMs: 0,
+            }),
+        ).rejects.toThrow(/Aborting before npm publish/);
     });
 });
 
@@ -315,8 +572,9 @@ describe("reconcileAndVerifyRelease", () => {
         "- Release notes for 6.3.0 with {owner}/{repo} literal placeholders.",
     ].join("\n");
 
-    it("creates git tag and GitHub Release directly on normal single-writer publish (published=true)", async () => {
-        const requests: Array<{ method: string; url: string }> = [];
+    it("verifies live npm SLSA provenance (with transient 404 propagation retry) and creates git tag and GitHub Release on normal publish (published=true)", async () => {
+        let npmVersionCalls = 0;
+        let attestationCalls = 0;
         let releasePayload: Record<string, unknown> | undefined;
 
         const fetchImpl = async (
@@ -325,8 +583,27 @@ describe("reconcileAndVerifyRelease", () => {
         ) => {
             const url = String(input);
             const method = (init?.method ?? "GET").toUpperCase();
-            requests.push({ method, url });
 
+            if (
+                url ===
+                "https://registry.npmjs.org/@alpacahq%2Falpaca-trade-api/6.3.0"
+            ) {
+                npmVersionCalls += 1;
+                if (npmVersionCalls < 2) {
+                    return jsonResponse("not replicated yet", 404);
+                }
+                return jsonResponse(npmVersionMetadata());
+            }
+            if (
+                url ===
+                "https://registry.npmjs.org/-/npm/v1/attestations/@alpacahq%2Falpaca-trade-api@6.3.0"
+            ) {
+                attestationCalls += 1;
+                if (attestationCalls < 2) {
+                    return jsonResponse("not replicated yet", 404);
+                }
+                return jsonResponse(buildSlsaAttestationBundle());
+            }
             if (method === "GET" && url.endsWith("/git/ref/tags/v6.3.0")) {
                 return jsonResponse({ message: "Not Found" }, 404);
             }
@@ -354,7 +631,10 @@ describe("reconcileAndVerifyRelease", () => {
                     201,
                 );
             }
-            return jsonResponse({ message: `Unexpected ${method} ${url}` }, 500);
+            return jsonResponse(
+                { message: `Unexpected ${method} ${url}` },
+                500,
+            );
         };
 
         await expect(
@@ -367,6 +647,7 @@ describe("reconcileAndVerifyRelease", () => {
                 githubToken: "ghs_test",
                 fetchImpl,
                 retryDelayMs: 0,
+                npmPropagationRetries: 3,
             }),
         ).resolves.toEqual({
             tag: "v6.3.0",
@@ -374,12 +655,8 @@ describe("reconcileAndVerifyRelease", () => {
             createdRelease: true,
         });
 
-        expect(requests.map((r) => r.method)).toEqual([
-            "GET",
-            "POST",
-            "GET",
-            "POST",
-        ]);
+        expect(npmVersionCalls).toBe(2);
+        expect(attestationCalls).toBe(2);
         expect(releasePayload).toEqual({
             tag_name: "v6.3.0",
             target_commitish: SAMPLE_SHA,
@@ -400,6 +677,18 @@ describe("reconcileAndVerifyRelease", () => {
             const method = (init?.method ?? "GET").toUpperCase();
             requests.push({ method, url });
 
+            if (
+                url ===
+                "https://registry.npmjs.org/@alpacahq%2Falpaca-trade-api/6.3.0"
+            ) {
+                return jsonResponse(npmVersionMetadata());
+            }
+            if (
+                url ===
+                "https://registry.npmjs.org/-/npm/v1/attestations/@alpacahq%2Falpaca-trade-api@6.3.0"
+            ) {
+                return jsonResponse(buildSlsaAttestationBundle());
+            }
             if (url.endsWith("/git/ref/tags/v6.3.0")) {
                 return jsonResponse({
                     ref: "refs/tags/v6.3.0",
@@ -431,12 +720,29 @@ describe("reconcileAndVerifyRelease", () => {
             createdTag: false,
             createdRelease: false,
         });
-        expect(requests.map((r) => r.method)).toEqual(["GET", "GET"]);
+        expect(requests.map((r) => r.method)).toEqual([
+            "GET",
+            "GET",
+            "GET",
+            "GET",
+        ]);
     });
 
     it("fails closed when the git tag points to a different commit than github.sha", async () => {
         const fetchImpl = async (input: string | URL | Request) => {
             const url = String(input);
+            if (
+                url ===
+                "https://registry.npmjs.org/@alpacahq%2Falpaca-trade-api/6.3.0"
+            ) {
+                return jsonResponse(npmVersionMetadata());
+            }
+            if (
+                url ===
+                "https://registry.npmjs.org/-/npm/v1/attestations/@alpacahq%2Falpaca-trade-api@6.3.0"
+            ) {
+                return jsonResponse(buildSlsaAttestationBundle());
+            }
             if (url.endsWith("/git/ref/tags/v6.3.0")) {
                 return jsonResponse({
                     ref: "refs/tags/v6.3.0",
@@ -463,9 +769,22 @@ describe("reconcileAndVerifyRelease", () => {
     });
 
     it("dereferences annotated tags before comparing the target commit SHA", async () => {
-        const annotatedTagObjectSha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        const annotatedTagObjectSha =
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
         const fetchImpl = async (input: string | URL | Request) => {
             const url = String(input);
+            if (
+                url ===
+                "https://registry.npmjs.org/@alpacahq%2Falpaca-trade-api/6.3.0"
+            ) {
+                return jsonResponse(npmVersionMetadata());
+            }
+            if (
+                url ===
+                "https://registry.npmjs.org/-/npm/v1/attestations/@alpacahq%2Falpaca-trade-api@6.3.0"
+            ) {
+                return jsonResponse(buildSlsaAttestationBundle());
+            }
             if (url.endsWith("/git/ref/tags/v6.3.0")) {
                 return jsonResponse({
                     ref: "refs/tags/v6.3.0",
@@ -501,7 +820,7 @@ describe("reconcileAndVerifyRelease", () => {
         });
     });
 
-    it("fails closed on rerun when published=false and the version is not live on npm", async () => {
+    it("fails closed when the version remains absent on npm after propagation retries", async () => {
         const fetchImpl = async (input: string | URL | Request) => {
             const url = String(input);
             if (url.startsWith("https://registry.npmjs.org/")) {
@@ -520,13 +839,14 @@ describe("reconcileAndVerifyRelease", () => {
                 githubToken: "ghs_test",
                 fetchImpl,
                 retryDelayMs: 0,
+                npmPropagationRetries: 2,
             }),
         ).rejects.toThrow(
             /@alpacahq\/alpaca-trade-api@6\.3\.0 is not published on npm/,
         );
     });
 
-    it("fails closed on rerun when npm metadata lacks SLSA v1.0 provenance", async () => {
+    it("fails closed when npm metadata lacks SLSA v1.0 provenance", async () => {
         const fetchImpl = async (input: string | URL | Request) => {
             const url = String(input);
             if (url.startsWith("https://registry.npmjs.org/")) {
@@ -542,17 +862,19 @@ describe("reconcileAndVerifyRelease", () => {
             reconcileAndVerifyRelease({
                 repository: "alpacahq/alpaca-trade-api-js",
                 sha: SAMPLE_SHA,
-                published: "false",
+                published: "true",
                 version: "6.3.0",
                 changelog: sampleChangelog,
                 githubToken: "ghs_test",
                 fetchImpl,
                 retryDelayMs: 0,
             }),
-        ).rejects.toThrow(/missing expected version metadata or SLSA v1\.0 provenance/);
+        ).rejects.toThrow(
+            /missing expected version metadata or SLSA v1\.0 provenance/,
+        );
     });
 
-    it("fails closed on rerun when SLSA provenance gitCommit, workflow, or subject digest does not match", async () => {
+    it("fails closed when SLSA provenance gitCommit, workflow, or subject digest does not match", async () => {
         const mismatchCases = [
             {
                 attestation: buildSlsaAttestationBundle({
@@ -568,7 +890,8 @@ describe("reconcileAndVerifyRelease", () => {
             },
             {
                 attestation: buildSlsaAttestationBundle({
-                    repository: "https://github.com/attacker/alpaca-trade-api-js",
+                    repository:
+                        "https://github.com/attacker/alpaca-trade-api-js",
                 }),
                 expectedError: /SLSA provenance workflow mismatch/,
             },
@@ -588,18 +911,7 @@ describe("reconcileAndVerifyRelease", () => {
                     url ===
                     "https://registry.npmjs.org/@alpacahq%2Falpaca-trade-api/6.3.0"
                 ) {
-                    return jsonResponse({
-                        version: "6.3.0",
-                        dist: {
-                            integrity: SAMPLE_SRI_INTEGRITY,
-                            attestations: {
-                                provenance: {
-                                    predicateType:
-                                        "https://slsa.dev/provenance/v1",
-                                },
-                            },
-                        },
-                    });
+                    return jsonResponse(npmVersionMetadata());
                 }
                 if (
                     url ===
@@ -614,7 +926,7 @@ describe("reconcileAndVerifyRelease", () => {
                 reconcileAndVerifyRelease({
                     repository: "alpacahq/alpaca-trade-api-js",
                     sha: SAMPLE_SHA,
-                    published: "false",
+                    published: "true",
                     version: "6.3.0",
                     changelog: sampleChangelog,
                     githubToken: "ghs_test",
@@ -624,101 +936,16 @@ describe("reconcileAndVerifyRelease", () => {
             ).rejects.toThrow(expectedError);
         }
     });
-
-    it("reconciles missing git tag and GitHub Release idempotently on rerun after verified npm SLSA provenance", async () => {
-        let releasePayload: Record<string, unknown> | undefined;
-
-        const fetchImpl = async (
-            input: string | URL | Request,
-            init?: RequestInit,
-        ) => {
-            const url = String(input);
-            const method = (init?.method ?? "GET").toUpperCase();
-
-            if (
-                url ===
-                "https://registry.npmjs.org/@alpacahq%2Falpaca-trade-api/6.3.0"
-            ) {
-                return jsonResponse({
-                    version: "6.3.0",
-                    dist: {
-                        integrity: SAMPLE_SRI_INTEGRITY,
-                        attestations: {
-                            provenance: {
-                                predicateType: "https://slsa.dev/provenance/v1",
-                            },
-                        },
-                    },
-                });
-            }
-            if (
-                url ===
-                "https://registry.npmjs.org/-/npm/v1/attestations/@alpacahq%2Falpaca-trade-api@6.3.0"
-            ) {
-                return jsonResponse(buildSlsaAttestationBundle());
-            }
-            if (method === "GET" && url.endsWith("/git/ref/tags/v6.3.0")) {
-                return jsonResponse({ message: "Not Found" }, 404);
-            }
-            if (method === "POST" && url.endsWith("/git/refs")) {
-                const payload = JSON.parse(String(init?.body));
-                expect(payload).toEqual({
-                    ref: "refs/tags/v6.3.0",
-                    sha: SAMPLE_SHA,
-                });
-                return jsonResponse(
-                    {
-                        ref: "refs/tags/v6.3.0",
-                        object: { type: "commit", sha: SAMPLE_SHA },
-                    },
-                    201,
-                );
-            }
-            if (method === "GET" && url.endsWith("/releases/tags/v6.3.0")) {
-                return jsonResponse({ message: "Not Found" }, 404);
-            }
-            if (method === "POST" && url.endsWith("/releases")) {
-                releasePayload = JSON.parse(String(init?.body));
-                return jsonResponse(
-                    { tag_name: "v6.3.0", draft: false },
-                    201,
-                );
-            }
-            return jsonResponse({ message: `Unexpected ${method} ${url}` }, 500);
-        };
-
-        await expect(
-            reconcileAndVerifyRelease({
-                repository: "alpacahq/alpaca-trade-api-js",
-                sha: SAMPLE_SHA,
-                published: "false",
-                version: "6.3.0",
-                changelog: sampleChangelog,
-                githubToken: "ghs_test",
-                fetchImpl,
-                retryDelayMs: 0,
-            }),
-        ).resolves.toEqual({
-            tag: "v6.3.0",
-            createdTag: true,
-            createdRelease: true,
-        });
-
-        expect(releasePayload).toEqual({
-            tag_name: "v6.3.0",
-            target_commitish: SAMPLE_SHA,
-            name: "v6.3.0",
-            body: "### Minor Changes\n\n- Release notes for 6.3.0 with {owner}/{repo} literal placeholders.",
-            draft: false,
-            prerelease: false,
-        });
-    });
 });
 
 describe("release workflow and documentation invariants", () => {
-    it("enforces hardened OIDC Trusted Publishing invariants in .github/workflows/release.yaml", () => {
+    it("enforces hardened 5-job OIDC Trusted Publishing and zero-dependency guard invariants", () => {
         const workflow = readFileSync(
             resolve(projectRoot, ".github/workflows/release.yaml"),
+            "utf8",
+        );
+        const guardsSource = readFileSync(
+            resolve(projectRoot, "scripts/release-guards.mjs"),
             "utf8",
         );
         const packageJson = JSON.parse(
@@ -726,37 +953,53 @@ describe("release workflow and documentation invariants", () => {
         );
         const agents = readFileSync(resolve(projectRoot, "AGENTS.md"), "utf8");
 
+        const importedSpecifiers = [
+            ...guardsSource.matchAll(
+                /(?:from\s+|import\s*\()\s*["']([^"']+)["']/g,
+            ),
+        ].map(([, spec]) => spec);
+        expect(importedSpecifiers.length).toBeGreaterThan(0);
+        for (const spec of importedSpecifiers) {
+            expect(spec.startsWith("node:")).toBe(true);
+        }
+
         expect(workflow).toMatch(/^permissions:\s*\{\}/m);
-        expect(workflow).not.toMatch(/NPM_KEY|NPM_TOKEN|NODE_AUTH_TOKEN|registry-url/);
+        expect(workflow).not.toMatch(
+            /NPM_KEY|NPM_TOKEN|NODE_AUTH_TOKEN|registry-url/,
+        );
 
         const usesMatches = [...workflow.matchAll(/^\s*uses:\s*(\S+)/gm)].map(
             ([, target]) => target,
         );
-        expect(usesMatches.length).toBeGreaterThanOrEqual(12);
+        expect(usesMatches.length).toBeGreaterThanOrEqual(14);
         for (const target of usesMatches) {
             expect(target).toMatch(/^[^@]+@[0-9a-f]{40}$/);
         }
 
-        const checkoutCount = (workflow.match(/actions\/checkout@/g) ?? []).length;
+        const checkoutCount = (workflow.match(/actions\/checkout@/g) ?? [])
+            .length;
         const persistFalseCount = (
             workflow.match(/persist-credentials:\s*false/g) ?? []
         ).length;
-        expect(checkoutCount).toBe(4);
-        expect(persistFalseCount).toBe(4);
+        expect(checkoutCount).toBe(5);
+        expect(persistFalseCount).toBe(5);
 
         const setupNodeCount = (workflow.match(/actions\/setup-node@/g) ?? [])
             .length;
         const cacheDisabledCount = (
             workflow.match(/package-manager-cache:\s*false/g) ?? []
         ).length;
-        expect(setupNodeCount).toBe(4);
-        expect(cacheDisabledCount).toBe(4);
+        expect(setupNodeCount).toBe(5);
+        expect(cacheDisabledCount).toBe(5);
 
         const ignoreScriptsInstallCount = (
             workflow.match(/run:\s*npm ci --ignore-scripts/g) ?? []
         ).length;
         expect(ignoreScriptsInstallCount).toBe(4);
-        expect(workflow).toContain('NPM_CONFIG_IGNORE_SCRIPTS: "true"');
+        expect(
+            (workflow.match(/NPM_CONFIG_IGNORE_SCRIPTS:\s*"true"/g) ?? [])
+                .length,
+        ).toBe(2);
         expect(workflow).toContain('NPM_CONFIG_PROVENANCE: "true"');
         expect(workflow).toContain("push-git-tags: false");
         expect(workflow).toContain("create-github-releases: false");
@@ -769,9 +1012,26 @@ describe("release workflow and documentation invariants", () => {
             ).length,
         ).toBe(2);
         expect(workflow).toContain(
+            "run: node scripts/release-guards.mjs verify-release-preflight",
+        );
+        expect(workflow).toContain(
             "run: node scripts/release-guards.mjs reconcile-release",
         );
         expect((workflow.match(/id-token:\s*write/g) ?? []).length).toBe(1);
+
+        const publishSection = workflow.slice(
+            workflow.indexOf("\n  publish:\n"),
+            workflow.indexOf("\n  reconcile:\n"),
+        );
+        const reconcileSection = workflow.slice(
+            workflow.indexOf("\n  reconcile:\n"),
+        );
+        expect(publishSection).toContain("contents: read");
+        expect(publishSection).not.toContain("contents: write");
+        expect(reconcileSection).toContain("contents: write");
+        expect(reconcileSection).not.toContain("id-token:");
+        expect(reconcileSection).not.toContain("environment:");
+        expect(reconcileSection).not.toContain("npm ci");
 
         expect(packageJson.scripts.release).toBeUndefined();
         expect(agents).not.toContain("npm run release");
