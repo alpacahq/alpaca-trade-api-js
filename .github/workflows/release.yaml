@@ -129,7 +129,6 @@ jobs:
         with:
           publish-plan-artifact-id: ${{ needs.select-mode.outputs.publish-plan-artifact-id }}
         env:
-          # Pack the exact dist/ bytes verified above instead of re-running prepare.
           NPM_CONFIG_IGNORE_SCRIPTS: "true"
 
   publish:
@@ -138,9 +137,6 @@ jobs:
     if: needs.pack.result == 'success' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    # The npm-publish GitHub Environment must enforce a master-only deployment
-    # branch policy (matching the npm Trusted Publisher Environment name) so
-    # modified workflows on non-default branches cannot mint accepted OIDC tokens.
     environment: npm-publish
     permissions:
       contents: read
@@ -180,7 +176,6 @@ jobs:
           create-github-releases: false
         env:
           NPM_CONFIG_IGNORE_SCRIPTS: "true"
-          # Enforce fail-closed SLSA provenance instead of best-effort OIDC visibility detection.
           NPM_CONFIG_PROVENANCE: "true"
 
   reconcile:

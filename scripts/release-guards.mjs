@@ -398,7 +398,7 @@ export async function verifyPublishEnvironment({
 
     if (envResponse.status === 404) {
         throw new Error(
-            `GitHub Environment "${trimmedEnvironmentName}" does not exist in ${owner}/${repo}. Provision "${trimmedEnvironmentName}" in Settings -> Environments with "Selected branches and tags" restricted only to branch "${expectedBranch}", and configure the matching Trusted Publisher on npmjs.com before publishing.`,
+            `GitHub Environment "${trimmedEnvironmentName}" does not exist in ${owner}/${repo}.`,
         );
     }
     if (!envResponse.ok) {
@@ -420,7 +420,7 @@ export async function verifyPublishEnvironment({
     );
     if (hasBlockingWaitGate) {
         throw new Error(
-            `GitHub Environment "${trimmedEnvironmentName}" in ${owner}/${repo} must not configure human Required Reviewers or a non-zero wait timer, because holding publish in Waiting widens the workflow concurrency pending-queue window.`,
+            `GitHub Environment "${trimmedEnvironmentName}" in ${owner}/${repo} must not configure required reviewers or a non-zero wait timer.`,
         );
     }
 
@@ -430,7 +430,7 @@ export async function verifyPublishEnvironment({
         policy?.protected_branches !== false
     ) {
         throw new Error(
-            `GitHub Environment "${trimmedEnvironmentName}" in ${owner}/${repo} must enforce custom deployment branch policies ("Selected branches and tags") restricted only to branch "${expectedBranch}".`,
+            `GitHub Environment "${trimmedEnvironmentName}" in ${owner}/${repo} must enforce custom deployment branch policies restricted to branch "${expectedBranch}".`,
         );
     }
 
@@ -515,8 +515,7 @@ export async function extractChangelogSection(changelog, version) {
             }
         }
 
-        // Only unindented top-level ATX depth-2 headings delimit versions;
-        // Changesets indents multi-line list items by two spaces.
+        // Match unindented top-level ATX depth-2 headings outside fenced code blocks.
         const headingMatch = /^##[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/.exec(line);
         if (headingMatch) {
             headings.push({ title: headingMatch[1].trim(), lineIndex: i });
@@ -626,7 +625,7 @@ export async function verifyReleasePreflight({
             }
             if (compareSemver(normalizedVersion, previousVersion) <= 0) {
                 throw new Error(
-                    `Commit ${normalizedSha} did not advance package.json version (${previousVersion.trim()} -> ${normalizedVersion}). If an earlier "chore: version packages" workflow run was cancelled by concurrency, re-run that cancelled workflow run to publish the reviewed release commit instead of publishing unrelated post-bump commits.`,
+                    `Commit ${normalizedSha} did not advance package.json version (${previousVersion.trim()} -> ${normalizedVersion}).`,
                 );
             }
         }
@@ -664,7 +663,7 @@ export async function verifyReleasePreflight({
             compareSemver(normalizedVersion, latestVersion) <= 0
         ) {
             throw new Error(
-                `Refusing to publish ${packageName}@${normalizedVersion} to dist-tag "latest" because npm latest is already ${latestVersion.trim()}, which would roll latest backward.`,
+                `Refusing to publish ${packageName}@${normalizedVersion} to dist-tag "latest" because npm latest is already ${latestVersion.trim()}.`,
             );
         }
     }
@@ -694,7 +693,7 @@ export async function verifyReleasePreflight({
         });
         if (tagCommitSha.toLowerCase() !== normalizedSha) {
             throw new Error(
-                `Git tag ${tag} already exists in ${owner}/${repo} pointing to ${tagCommitSha} (expected ${normalizedSha}). Aborting before npm publish so ${packageName}@${normalizedVersion} is not published against a mismatched immutable tag.`,
+                `Git tag ${tag} already exists in ${owner}/${repo} pointing to ${tagCommitSha} (expected ${normalizedSha}).`,
             );
         }
         existingTagMatchedSha = true;

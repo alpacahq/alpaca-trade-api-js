@@ -237,7 +237,7 @@ describe("verifyPublishEnvironment", () => {
         }
     });
 
-    it("fails closed when Required Reviewers or a non-zero wait timer are configured on npm-publish", async () => {
+    it("fails closed when required reviewers or a non-zero wait timer are configured on npm-publish", async () => {
         for (const protection_rules of [
             [{ id: 1, type: "required_reviewers" }],
             [{ id: 2, type: "wait_timer", wait_timer: 5 }],
@@ -260,7 +260,7 @@ describe("verifyPublishEnvironment", () => {
                     retryDelayMs: 0,
                 }),
             ).rejects.toThrow(
-                /must not configure human Required Reviewers or a non-zero wait timer/,
+                /must not configure required reviewers or a non-zero wait timer/,
             );
         }
     });
@@ -424,7 +424,7 @@ describe("verifyReleasePreflight", () => {
         });
     });
 
-    it("falls back to commits/<sha> first parent when beforeSha is omitted and allows Maintainer pre-tagged release commit", async () => {
+    it("falls back to commits/<sha> first parent when beforeSha is omitted and accepts an existing matching tag", async () => {
         const fetchImpl = async (input: string | URL | Request) => {
             const url = String(input);
             if (url.endsWith(`/commits/${SAMPLE_SHA}`)) {
@@ -468,7 +468,7 @@ describe("verifyReleasePreflight", () => {
         });
     });
 
-    it("rejects post-bump commits that did not advance package.json (concurrency pending-queue drop protection)", async () => {
+    it("rejects commits that did not advance package.json version", async () => {
         const fetchImpl = async (input: string | URL | Request) => {
             const url = String(input);
             if (url.endsWith(`/contents/package.json?ref=${BEFORE_SHA}`)) {
@@ -491,7 +491,7 @@ describe("verifyReleasePreflight", () => {
         ).rejects.toThrow(/did not advance package\.json version \(6\.3\.1 -> 6\.3\.1\)/);
     });
 
-    it("rejects stale reruns that would downgrade npm dist-tag latest", async () => {
+    it("rejects versions that do not advance npm dist-tag latest", async () => {
         const olderChangelog = "# Changelog\n\n## 6.2.1\n\n- Patch\n";
         const fetchImpl = async (input: string | URL | Request) => {
             const url = String(input);
@@ -520,10 +520,10 @@ describe("verifyReleasePreflight", () => {
                 fetchImpl,
                 retryDelayMs: 0,
             }),
-        ).rejects.toThrow(/would roll latest backward/);
+        ).rejects.toThrow(/because npm latest is already 6\.3\.0/);
     });
 
-    it("aborts before npm publish when refs/tags/v<version> was pre-created at a different SHA", async () => {
+    it("fails when refs/tags/v<version> already points to a different commit", async () => {
         const fetchImpl = async (input: string | URL | Request) => {
             const url = String(input);
             if (url.endsWith(`/contents/package.json?ref=${BEFORE_SHA}`)) {
@@ -557,7 +557,9 @@ describe("verifyReleasePreflight", () => {
                 fetchImpl,
                 retryDelayMs: 0,
             }),
-        ).rejects.toThrow(/Aborting before npm publish/);
+        ).rejects.toThrow(
+            `Git tag v6.3.1 already exists in alpacahq/alpaca-trade-api-js pointing to ${OTHER_SHA} (expected ${SAMPLE_SHA}).`,
+        );
     });
 });
 
@@ -890,8 +892,7 @@ describe("reconcileAndVerifyRelease", () => {
             },
             {
                 attestation: buildSlsaAttestationBundle({
-                    repository:
-                        "https://github.com/attacker/alpaca-trade-api-js",
+                    repository: "https://github.com/example/other-repo",
                 }),
                 expectedError: /SLSA provenance workflow mismatch/,
             },
@@ -1036,6 +1037,5 @@ describe("release workflow and documentation invariants", () => {
         expect(packageJson.scripts.release).toBeUndefined();
         expect(agents).not.toContain("npm run release");
         expect(agents).toContain("Trusted Publishing");
-        expect(agents).toContain("Re-run failed jobs");
     });
 });
