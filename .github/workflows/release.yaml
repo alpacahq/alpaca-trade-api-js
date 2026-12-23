@@ -183,7 +183,7 @@ jobs:
     needs: publish
     if: needs.publish.result == 'success' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 25
     permissions:
       contents: write
     steps:

@@ -10,9 +10,13 @@ const ZERO_SHA = "0000000000000000000000000000000000000000";
 const SLSA_PROVENANCE_PREDICATE = "https://slsa.dev/provenance/v1";
 const DEFAULT_RELEASE_WORKFLOW_PATH = ".github/workflows/release.yaml";
 const REQUEST_TIMEOUT_MS = 15_000;
-const DEFAULT_NPM_PROPAGATION_RETRIES = 12;
-const DEFAULT_NPM_PROPAGATION_DELAY_MS = 3_000;
-const MAX_NPM_PROPAGATION_STEP_DELAY_MS = 10_000;
+// npm scans newly published versions before making them visible (typically ~5m, up to 15m+).
+// Keep combined npm polling within a 20m wall-clock budget inside the 25m reconcile job.
+const DEFAULT_NPM_POLL_TIMEOUT_MS = 20 * 60 * 1_000;
+const DEFAULT_NPM_PROPAGATION_RETRIES = 80;
+const DEFAULT_NPM_PROPAGATION_DELAY_MS = 5_000;
+const MAX_NPM_PROPAGATION_STEP_DELAY_MS = 15_000;
+const DEFAULT_NPM_ATTESTATION_RETRIES = 12;
 
 function parseRepository(repository) {
     if (typeof repository !== "string") {
@@ -160,19 +164,39 @@ async function fetchWithRetry(
         maxRetryDelayMs = Number.POSITIVE_INFINITY,
         retryOn404 = false,
         timeoutMs = REQUEST_TIMEOUT_MS,
+        deadlineMs = Number.POSITIVE_INFINITY,
+        now = Date.now,
+        sleepImpl = sleep,
+        onRetry,
     } = {},
 ) {
     const method = (init.method ?? "GET").toUpperCase();
     const canRetry = method === "GET" || method === "HEAD";
     const maxAttempts = canRetry ? retries + 1 : 1;
+    let lastResponse;
+    let lastError;
 
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+        let requestTimeoutMs = timeoutMs;
+        if (attempt > 1 && Number.isFinite(deadlineMs)) {
+            const remainingForRequestMs = deadlineMs - now();
+            if (remainingForRequestMs <= 0) {
+                if (lastError) {
+                    throw lastError;
+                }
+                return lastResponse;
+            }
+            requestTimeoutMs = Math.min(timeoutMs, remainingForRequestMs);
+        }
+
         try {
             const response = await fetchImpl(url, {
                 ...init,
                 redirect: init.redirect ?? "error",
-                signal: init.signal ?? AbortSignal.timeout(timeoutMs),
+                signal: init.signal ?? AbortSignal.timeout(requestTimeoutMs),
             });
+            lastResponse = response;
+            lastError = undefined;
             if (
                 canRetry &&
                 attempt < maxAttempts &&
@@ -181,16 +205,30 @@ async function fetchWithRetry(
                     (retryOn404 && response.status === 404))
             ) {
                 const waitMs = Math.min(retryDelayMs * attempt, maxRetryDelayMs);
-                await sleep(waitMs);
+                if (Number.isFinite(deadlineMs) && deadlineMs - now() <= waitMs) {
+                    return response;
+                }
+                onRetry?.({
+                    attempt,
+                    retries,
+                    status: response.status,
+                    waitMs,
+                });
+                await sleepImpl(waitMs);
                 continue;
             }
             return response;
         } catch (error) {
+            lastError = error;
             if (!canRetry || attempt >= maxAttempts) {
                 throw error;
             }
             const waitMs = Math.min(retryDelayMs * attempt, maxRetryDelayMs);
-            await sleep(waitMs);
+            if (Number.isFinite(deadlineMs) && deadlineMs - now() <= waitMs) {
+                throw error;
+            }
+            onRetry?.({ attempt, retries, error, waitMs });
+            await sleepImpl(waitMs);
         }
     }
 
@@ -262,6 +300,10 @@ async function verifyNpmProvenanceAttestation({
     npmData,
     npmPropagationRetries,
     npmPropagationDelayMs,
+    npmPollDeadlineMs,
+    now,
+    sleepImpl,
+    logger,
 }) {
     const expectedSha512 = decodeSriSha512Hex(npmData?.dist?.integrity);
     if (!expectedSha512) {
@@ -270,6 +312,10 @@ async function verifyNpmProvenanceAttestation({
         );
     }
 
+    const attestationRetries = Math.min(
+        npmPropagationRetries,
+        DEFAULT_NPM_ATTESTATION_RETRIES,
+    );
     const attestationsUrl = `https://registry.npmjs.org/-/npm/v1/attestations/${escapedPkg}@${encodeURIComponent(normalizedVersion)}`;
     const attestationsResponse = await fetchWithRetry(
         fetchImpl,
@@ -281,10 +327,21 @@ async function verifyNpmProvenanceAttestation({
             },
         },
         {
-            retries: npmPropagationRetries,
+            retries: attestationRetries,
             retryDelayMs: npmPropagationDelayMs,
             maxRetryDelayMs: MAX_NPM_PROPAGATION_STEP_DELAY_MS,
             retryOn404: true,
+            deadlineMs: npmPollDeadlineMs,
+            now,
+            sleepImpl,
+            onRetry: ({ attempt, retries: maxRetries, status, waitMs }) => {
+                if (typeof logger === "function") {
+                    const waitSec = Math.round(waitMs / 1000);
+                    logger(
+                        `Waiting for ${packageName}@${normalizedVersion} provenance attestation on npm (HTTP ${status ?? "network error"}; retry ${attempt}/${maxRetries} in ${waitSec}s)...`,
+                    );
+                }
+            },
         },
     );
     if (!attestationsResponse.ok) {
@@ -721,6 +778,10 @@ export async function reconcileAndVerifyRelease({
     retryDelayMs = 500,
     npmPropagationRetries = DEFAULT_NPM_PROPAGATION_RETRIES,
     npmPropagationDelayMs,
+    npmPollTimeoutMs = DEFAULT_NPM_POLL_TIMEOUT_MS,
+    now = Date.now,
+    sleepImpl = sleep,
+    logger,
 }) {
     const { owner, repo } = parseRepository(repository);
     if (typeof sha !== "string" || !SHA_PATTERN.test(sha.trim())) {
@@ -739,9 +800,13 @@ export async function reconcileAndVerifyRelease({
     const effectivePropagationDelayMs =
         npmPropagationDelayMs ??
         (retryDelayMs === 0 ? 0 : DEFAULT_NPM_PROPAGATION_DELAY_MS);
+    const npmPollDeadlineMs = Number.isFinite(npmPollTimeoutMs)
+        ? now() + Math.max(0, npmPollTimeoutMs)
+        : Number.POSITIVE_INFINITY;
 
     const escapedPkg = escapeNpmPackageName(packageName);
     const npmUrl = `https://registry.npmjs.org/${escapedPkg}/${encodeURIComponent(normalizedVersion)}`;
+    let npmRetryCount = 0;
     const npmResponse = await fetchWithRetry(
         fetchImpl,
         npmUrl,
@@ -756,11 +821,27 @@ export async function reconcileAndVerifyRelease({
             retryDelayMs: effectivePropagationDelayMs,
             maxRetryDelayMs: MAX_NPM_PROPAGATION_STEP_DELAY_MS,
             retryOn404: true,
+            deadlineMs: npmPollDeadlineMs,
+            now,
+            sleepImpl,
+            onRetry: ({ attempt, retries: maxRetries, status, waitMs }) => {
+                npmRetryCount = attempt;
+                if (typeof logger === "function") {
+                    const waitSec = Math.round(waitMs / 1000);
+                    const reason =
+                        status === 404
+                            ? "npm publish-time scan or propagation pending"
+                            : `HTTP ${status ?? "network error"}`;
+                    logger(
+                        `Waiting for ${packageName}@${normalizedVersion} on npm (${reason}; retry ${attempt}/${maxRetries} in ${waitSec}s)...`,
+                    );
+                }
+            },
         },
     );
     if (npmResponse.status === 404) {
         throw new Error(
-            `${packageName}@${normalizedVersion} is not published on npm despite publish job succeeding (published=${String(published)}).`,
+            `${packageName}@${normalizedVersion} is not published on npm after ${npmRetryCount} retries (published=${String(published)}; npm publish-time scan may still be pending).`,
         );
     }
     if (!npmResponse.ok) {
@@ -794,6 +875,10 @@ export async function reconcileAndVerifyRelease({
         npmData,
         npmPropagationRetries,
         npmPropagationDelayMs: effectivePropagationDelayMs,
+        npmPollDeadlineMs,
+        now,
+        sleepImpl,
+        logger,
     });
 
     const tagRefUrl = `${repoBaseUrl}/git/ref/tags/${encodeURIComponent(tag)}`;
@@ -1011,6 +1096,7 @@ async function main(args = process.argv.slice(2)) {
             changelog,
             packageName: packageJson.name,
             githubToken,
+            logger: console.log,
         });
         console.log(
             `Verified release metadata for ${result.tag} (createdTag=${result.createdTag}, createdRelease=${result.createdRelease}).`,
