@@ -1,5 +1,11 @@
 # @alpacahq/alpaca-trade-api
 
+## 6.3.1
+
+### Patch Changes
+
+- [#401](https://github.com/alpacahq/alpaca-trade-api-js/pull/401) [`8e9cb2c`](https://github.com/alpacahq/alpaca-trade-api-js/commit/8e9cb2cf4b0c58ffe46681e6e129d2070bb1b84c) Thanks [@Tyagiquamar](https://github.com/Tyagiquamar)! - Resolve `TradingClient.submitAndWait` immediately when `postOrder` returns an order already in a terminal state.
+
 ## 6.3.0
 
 ### Minor Changes
