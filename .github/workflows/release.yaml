@@ -9,42 +9,200 @@ concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
-permissions:
-  contents: write
-  pull-requests: write
-  # Required for npm publish with provenance.
-  id-token: write
+# Reset default permissions so each job grants only the minimum scope it needs.
+permissions: {}
 
 jobs:
-  release:
-    name: Version or publish
+  select-mode:
+    name: Select release mode
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      mode: ${{ steps.select-mode.outputs.mode }}
+      publish-plan-artifact-id: ${{ steps.select-mode.outputs.publish-plan-artifact-id }}
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
-      - uses: actions/setup-node@v4
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ">=24.22.1 <25"
           check-latest: true
-          cache: npm
-          registry-url: https://registry.npmjs.org
-      - name: Install dependencies
-        run: npm ci
-      # When there are changesets, this opens/updates a "Version Packages" PR.
-      # When that PR is merged (no changesets left, versions bumped), it builds
-      # and publishes to the `latest` dist-tag via `npm run release`.
-      - name: Create release PR or publish
-        # Pinned to an immutable commit SHA (v2.1.1) — this workflow holds
-        # publish credentials, so a floating tag is a supply-chain risk.
-        uses: changesets/action@8488615a623b1b9c987934bb89eae8af6a946ac1 # v2.1.1
+          package-manager-cache: false
+
+      - name: Install dependencies (ignore lifecycle scripts)
+        run: npm ci --ignore-scripts
+
+      - name: Select Changesets mode
+        id: select-mode
+        uses: changesets/action/select-mode@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
+
+  version:
+    name: Open or update version PR
+    needs: select-mode
+    if: needs.select-mode.outputs.mode == 'version'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ">=24.22.1 <25"
+          check-latest: true
+          package-manager-cache: false
+
+      - name: Install dependencies (ignore lifecycle scripts)
+        run: npm ci --ignore-scripts
+
+      - name: Version packages and update PR
+        uses: changesets/action/version@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
-          version-script: npm run changeset:version
-          publish-script: npm run release
+          script: npm run changeset:version
           commit-message: "chore: version packages"
           pr-title: "chore: version packages"
+
+  pack:
+    name: Build, verify, and pack tarball
+    needs: select-mode
+    if: needs.select-mode.outputs.mode == 'publish'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      pack-dir-artifact-id: ${{ steps.pack.outputs.pack-dir-artifact-id }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ">=24.22.1 <25"
+          check-latest: true
+          package-manager-cache: false
+
+      - name: Verify npm-publish environment branch policy
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_KEY }}
-          NPM_TOKEN: ${{ secrets.NPM_KEY }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_ENVIRONMENT_NAME: npm-publish
+          REPO: ${{ github.repository }}
+        run: node scripts/release-guards.mjs verify-environment
+
+      - name: Verify release preflight invariants
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: node scripts/release-guards.mjs verify-release-preflight
+
+      - name: Install dependencies (ignore lifecycle scripts)
+        run: npm ci --ignore-scripts
+
+      - name: Build SDK
+        run: npm run build
+
+      - name: Verify packed package
+        run: npm run verify:package
+
+      - name: Pack release tarball
+        id: pack
+        uses: changesets/action/pack@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
+        with:
+          publish-plan-artifact-id: ${{ needs.select-mode.outputs.publish-plan-artifact-id }}
+        env:
+          NPM_CONFIG_IGNORE_SCRIPTS: "true"
+
+  publish:
+    name: Publish packed tarball to npm
+    needs: pack
+    if: needs.pack.result == 'success' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: npm-publish
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      published: ${{ steps.publish.outputs.published }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ">=24.22.1 <25"
+          check-latest: true
+          package-manager-cache: false
+
+      - name: Verify npm-publish environment branch policy
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_ENVIRONMENT_NAME: npm-publish
+          REPO: ${{ github.repository }}
+        run: node scripts/release-guards.mjs verify-environment
+
+      - name: Install dependencies (ignore lifecycle scripts)
+        run: npm ci --ignore-scripts
+
+      - name: Publish packed tarball via npm Trusted Publishing
+        id: publish
+        uses: changesets/action/publish@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          pack-dir-artifact-id: ${{ needs.pack.outputs.pack-dir-artifact-id }}
+          push-git-tags: false
+          create-github-releases: false
+        env:
+          NPM_CONFIG_IGNORE_SCRIPTS: "true"
           NPM_CONFIG_PROVENANCE: "true"
+
+  reconcile:
+    name: Verify provenance and create GitHub Release
+    needs: publish
+    if: needs.publish.result == 'success' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ">=24.22.1 <25"
+          check-latest: true
+          package-manager-cache: false
+
+      - name: Reconcile and verify git tag and GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PUBLISHED: ${{ needs.publish.outputs.published }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: node scripts/release-guards.mjs reconcile-release

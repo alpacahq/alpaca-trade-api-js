@@ -144,7 +144,6 @@ performed by GitHub Actions, not from a contributor laptop.
 ```bash
 npm run changeset          # add a changeset: pick patch/minor/major + write the summary
 npm run changeset:version  # consume changesets -> bump version + update CHANGELOG.md
-npm run release            # build, then `changeset publish`
 ```
 
 Workflow:
@@ -155,8 +154,7 @@ Workflow:
    and internal refactors with no SDK-consumer impact need no changeset.
 2. **Merge to `master`**: `.github/workflows/release.yaml` opens or updates the
    dedicated **"chore: version packages"** PR when unreleased changesets exist.
-3. **Publish**: merging the version PR runs `npm run release` and publishes the
-   new version to the **`latest`** dist-tag.
+3. **Publish**: merging the version PR triggers `.github/workflows/release.yaml` to build, verify, pack, and publish the new version to the **`latest`** dist-tag via npm Trusted Publishing.
 4. **Local dry run**: `npm run changeset:version` then inspect the computed version
    and `CHANGELOG.md` before discarding (the release workflow is the source of
    truth for real publishes).
@@ -175,13 +173,7 @@ Notes:
 
 Releases are automated by GitHub Actions:
 
-- **`.github/workflows/release.yaml`** runs on every push to `master` via the
-  [`changesets/action`](https://github.com/changesets/action). When unreleased
-  changesets exist it opens/updates a **"chore: version packages"** PR (bumping
-  the version + `CHANGELOG.md`). Merging that PR triggers `npm run release`
-  (build → `changeset publish`) to the **`latest`** dist-tag, with npm
-  **provenance** enabled (`id-token: write` + `NPM_CONFIG_PROVENANCE`). Requires
-  the `NPM_KEY` repo secret.
+- **`.github/workflows/release.yaml`** runs on every push to `master` via [`changesets/action`](https://github.com/changesets/action) (`select-mode`, `version`, `pack`, `publish`, `reconcile`). When unreleased changesets exist, `version` opens or updates the **"chore: version packages"** PR (bumping `package.json` and `CHANGELOG.md`). Merging that PR builds, verifies, and packs the tarball, publishes it to the **`latest`** dist-tag via npm **Trusted Publishing** (`npm-publish` environment, GitHub Actions OIDC, and SLSA **provenance**), and creates the `v<version>` git tag and GitHub Release.
 - **`.github/workflows/ci.yaml`** runs on PRs and pushes to `master`: typecheck,
   lint, test, build; a docs build (`onBrokenLinks: "throw"`); and a
   regeneration-invariant job that runs `npm run generate:offline` and asserts the
