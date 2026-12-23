@@ -667,6 +667,13 @@ export class TradingClient {
                 settle(() => reject(cause));
             }
 
+            const settleIfTerminal = (order: trading.Order): void => {
+                const event = tradeEventForOrderStatus(order.status);
+                if (event !== undefined && terminal.has(event)) {
+                    settle(() => resolve(order));
+                }
+            };
+
             const place = async (): Promise<void> => {
                 try {
                     const placed = await this.orders.postOrder(
@@ -677,6 +684,7 @@ export class TradingClient {
                     orderId = placed.id;
                     placementConfirmed = true;
                     workflowPhase = "terminal";
+                    settleIfTerminal(placed);
                 } catch (err) {
                     if (settled) return;
                     if (!(err instanceof FetchError)) {
@@ -693,10 +701,7 @@ export class TradingClient {
                         orderId = reconciled.id;
                         placementConfirmed = true;
                         workflowPhase = "terminal";
-                        const event = tradeEventForOrderStatus(reconciled.status);
-                        if (event !== undefined && terminal.has(event)) {
-                            settle(() => resolve(reconciled));
-                        }
+                        settleIfTerminal(reconciled);
                     } catch (reconciliationError) {
                         if (settled) return;
                         if (reconciliationError instanceof ApiError && reconciliationError.status === 404) {
