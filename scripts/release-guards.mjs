@@ -11,6 +11,8 @@ const SLSA_PROVENANCE_PREDICATE = "https://slsa.dev/provenance/v1";
 const DEFAULT_RELEASE_WORKFLOW_PATH = ".github/workflows/release.yaml";
 const REQUEST_TIMEOUT_MS = 15_000;
 // npm scans newly published versions before making them visible (typically ~5m, up to 15m+).
+// Keep combined npm polling within a 20m wall-clock budget inside the 25m reconcile job.
+const DEFAULT_NPM_POLL_TIMEOUT_MS = 20 * 60 * 1_000;
 const DEFAULT_NPM_PROPAGATION_RETRIES = 80;
 const DEFAULT_NPM_PROPAGATION_DELAY_MS = 5_000;
 const MAX_NPM_PROPAGATION_STEP_DELAY_MS = 15_000;
@@ -162,20 +164,39 @@ async function fetchWithRetry(
         maxRetryDelayMs = Number.POSITIVE_INFINITY,
         retryOn404 = false,
         timeoutMs = REQUEST_TIMEOUT_MS,
+        deadlineMs = Number.POSITIVE_INFINITY,
+        now = Date.now,
+        sleepImpl = sleep,
         onRetry,
     } = {},
 ) {
     const method = (init.method ?? "GET").toUpperCase();
     const canRetry = method === "GET" || method === "HEAD";
     const maxAttempts = canRetry ? retries + 1 : 1;
+    let lastResponse;
+    let lastError;
 
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+        let requestTimeoutMs = timeoutMs;
+        if (attempt > 1 && Number.isFinite(deadlineMs)) {
+            const remainingForRequestMs = deadlineMs - now();
+            if (remainingForRequestMs <= 0) {
+                if (lastError) {
+                    throw lastError;
+                }
+                return lastResponse;
+            }
+            requestTimeoutMs = Math.min(timeoutMs, remainingForRequestMs);
+        }
+
         try {
             const response = await fetchImpl(url, {
                 ...init,
                 redirect: init.redirect ?? "error",
-                signal: init.signal ?? AbortSignal.timeout(timeoutMs),
+                signal: init.signal ?? AbortSignal.timeout(requestTimeoutMs),
             });
+            lastResponse = response;
+            lastError = undefined;
             if (
                 canRetry &&
                 attempt < maxAttempts &&
@@ -184,23 +205,30 @@ async function fetchWithRetry(
                     (retryOn404 && response.status === 404))
             ) {
                 const waitMs = Math.min(retryDelayMs * attempt, maxRetryDelayMs);
+                if (Number.isFinite(deadlineMs) && deadlineMs - now() <= waitMs) {
+                    return response;
+                }
                 onRetry?.({
                     attempt,
                     retries,
                     status: response.status,
                     waitMs,
                 });
-                await sleep(waitMs);
+                await sleepImpl(waitMs);
                 continue;
             }
             return response;
         } catch (error) {
+            lastError = error;
             if (!canRetry || attempt >= maxAttempts) {
                 throw error;
             }
             const waitMs = Math.min(retryDelayMs * attempt, maxRetryDelayMs);
+            if (Number.isFinite(deadlineMs) && deadlineMs - now() <= waitMs) {
+                throw error;
+            }
             onRetry?.({ attempt, retries, error, waitMs });
-            await sleep(waitMs);
+            await sleepImpl(waitMs);
         }
     }
 
@@ -272,6 +300,9 @@ async function verifyNpmProvenanceAttestation({
     npmData,
     npmPropagationRetries,
     npmPropagationDelayMs,
+    npmPollDeadlineMs,
+    now,
+    sleepImpl,
     logger,
 }) {
     const expectedSha512 = decodeSriSha512Hex(npmData?.dist?.integrity);
@@ -300,6 +331,9 @@ async function verifyNpmProvenanceAttestation({
             retryDelayMs: npmPropagationDelayMs,
             maxRetryDelayMs: MAX_NPM_PROPAGATION_STEP_DELAY_MS,
             retryOn404: true,
+            deadlineMs: npmPollDeadlineMs,
+            now,
+            sleepImpl,
             onRetry: ({ attempt, retries: maxRetries, status, waitMs }) => {
                 if (typeof logger === "function") {
                     const waitSec = Math.round(waitMs / 1000);
@@ -744,6 +778,9 @@ export async function reconcileAndVerifyRelease({
     retryDelayMs = 500,
     npmPropagationRetries = DEFAULT_NPM_PROPAGATION_RETRIES,
     npmPropagationDelayMs,
+    npmPollTimeoutMs = DEFAULT_NPM_POLL_TIMEOUT_MS,
+    now = Date.now,
+    sleepImpl = sleep,
     logger,
 }) {
     const { owner, repo } = parseRepository(repository);
@@ -763,9 +800,13 @@ export async function reconcileAndVerifyRelease({
     const effectivePropagationDelayMs =
         npmPropagationDelayMs ??
         (retryDelayMs === 0 ? 0 : DEFAULT_NPM_PROPAGATION_DELAY_MS);
+    const npmPollDeadlineMs = Number.isFinite(npmPollTimeoutMs)
+        ? now() + Math.max(0, npmPollTimeoutMs)
+        : Number.POSITIVE_INFINITY;
 
     const escapedPkg = escapeNpmPackageName(packageName);
     const npmUrl = `https://registry.npmjs.org/${escapedPkg}/${encodeURIComponent(normalizedVersion)}`;
+    let npmRetryCount = 0;
     const npmResponse = await fetchWithRetry(
         fetchImpl,
         npmUrl,
@@ -780,7 +821,11 @@ export async function reconcileAndVerifyRelease({
             retryDelayMs: effectivePropagationDelayMs,
             maxRetryDelayMs: MAX_NPM_PROPAGATION_STEP_DELAY_MS,
             retryOn404: true,
+            deadlineMs: npmPollDeadlineMs,
+            now,
+            sleepImpl,
             onRetry: ({ attempt, retries: maxRetries, status, waitMs }) => {
+                npmRetryCount = attempt;
                 if (typeof logger === "function") {
                     const waitSec = Math.round(waitMs / 1000);
                     const reason =
@@ -796,7 +841,7 @@ export async function reconcileAndVerifyRelease({
     );
     if (npmResponse.status === 404) {
         throw new Error(
-            `${packageName}@${normalizedVersion} is not published on npm after ${npmPropagationRetries} retries (published=${String(published)}; npm publish-time scan may still be pending).`,
+            `${packageName}@${normalizedVersion} is not published on npm after ${npmRetryCount} retries (published=${String(published)}; npm publish-time scan may still be pending).`,
         );
     }
     if (!npmResponse.ok) {
@@ -830,6 +875,9 @@ export async function reconcileAndVerifyRelease({
         npmData,
         npmPropagationRetries,
         npmPropagationDelayMs: effectivePropagationDelayMs,
+        npmPollDeadlineMs,
+        now,
+        sleepImpl,
         logger,
     });
 
