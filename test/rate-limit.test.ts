@@ -95,3 +95,54 @@ describe('RateLimiter - abort', () => {
         await expect(limiter.acquire(controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
     });
 });
+
+describe('RateLimiter - process lifetime', () => {
+    const activeTimers = () =>
+        process.getActiveResourcesInfo().filter((type) => type === 'Timeout').length;
+
+    it('keeps the process alive while a caller is queued for a refill', async () => {
+        const limiter = new RateLimiter({ maxRequests: 1, intervalMs: 50 });
+        await limiter.acquire();
+        const before = activeTimers();
+
+        // An unref'd timer is not an active resource, so Node could exit here
+        // and the queued caller would never run.
+        const queued = limiter.acquire();
+        expect(activeTimers()).toBe(before + 1);
+
+        await queued;
+        expect(activeTimers()).toBe(before);
+    });
+
+    it('stops keeping the process alive once every queued caller has aborted', async () => {
+        const limiter = new RateLimiter({ maxRequests: 1, intervalMs: 60_000 });
+        await limiter.acquire();
+        const before = activeTimers();
+
+        const first = new AbortController();
+        const second = new AbortController();
+        const p1 = limiter.acquire(first.signal);
+        const p2 = limiter.acquire(second.signal);
+        expect(activeTimers()).toBe(before + 1);
+
+        first.abort();
+        await expect(p1).rejects.toBeInstanceOf(Error);
+        expect(activeTimers()).toBe(before + 1); // the second caller still needs it
+
+        second.abort();
+        await expect(p2).rejects.toBeInstanceOf(Error);
+        expect(activeTimers()).toBe(before);
+    });
+
+    it('serves new callers after an aborted queue cleared the refill timer', async () => {
+        const limiter = new RateLimiter({ maxRequests: 1, intervalMs: 50 });
+        await limiter.acquire();
+
+        const controller = new AbortController();
+        const aborted = limiter.acquire(controller.signal);
+        controller.abort();
+        await expect(aborted).rejects.toBeInstanceOf(Error);
+
+        await expect(limiter.acquire()).resolves.toBeTypeOf('function');
+    });
+});

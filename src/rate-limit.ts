@@ -154,11 +154,8 @@ export class RateLimiter {
             this.timer = undefined;
             this.drain();
         }, wait);
-        // Don't keep the process alive just for the limiter (Node only).
-        const timer = this.timer as { unref?: () => void };
-        if (typeof timer.unref === "function") {
-            timer.unref();
-        }
+        // The timer stays ref'd on purpose: it only exists while callers are
+        // queued, and unref'ing it would let Node exit before they are served.
     }
 
     private settle(waiter: Waiter): void {
@@ -176,6 +173,11 @@ export class RateLimiter {
         const idx = this.queue.indexOf(waiter);
         if (idx !== -1) {
             this.queue.splice(idx, 1);
+        }
+        // Nobody is left to wake, so don't hold the process open for the refill.
+        if (this.queue.length === 0 && this.timer) {
+            clearTimeout(this.timer);
+            this.timer = undefined;
         }
         waiter.reject(err);
     }
