@@ -822,7 +822,8 @@ describe("reconcileAndVerifyRelease", () => {
         });
     });
 
-    it("fails closed when the version remains absent on npm after propagation retries", async () => {
+    it("fails closed when the version remains absent on npm after propagation retries and logs scan-wait progress", async () => {
+        const logs: string[] = [];
         const fetchImpl = async (input: string | URL | Request) => {
             const url = String(input);
             if (url.startsWith("https://registry.npmjs.org/")) {
@@ -835,17 +836,24 @@ describe("reconcileAndVerifyRelease", () => {
             reconcileAndVerifyRelease({
                 repository: "alpacahq/alpaca-trade-api-js",
                 sha: SAMPLE_SHA,
-                published: "false",
+                published: "true",
                 version: "6.3.0",
                 changelog: sampleChangelog,
                 githubToken: "ghs_test",
                 fetchImpl,
                 retryDelayMs: 0,
                 npmPropagationRetries: 2,
+                logger: (message: string) => {
+                    logs.push(message);
+                },
             }),
         ).rejects.toThrow(
-            /@alpacahq\/alpaca-trade-api@6\.3\.0 is not published on npm/,
+            /@alpacahq\/alpaca-trade-api@6\.3\.0 is not published on npm after 2 retries \(published=true; npm publish-time scan may still be pending\)/,
         );
+        expect(logs).toEqual([
+            "Waiting for @alpacahq/alpaca-trade-api@6.3.0 on npm (npm publish-time scan or propagation pending; retry 1/2 in 0s)...",
+            "Waiting for @alpacahq/alpaca-trade-api@6.3.0 on npm (npm publish-time scan or propagation pending; retry 2/2 in 0s)...",
+        ]);
     });
 
     it("fails closed when npm metadata lacks SLSA v1.0 provenance", async () => {
@@ -1029,10 +1037,16 @@ describe("release workflow and documentation invariants", () => {
         );
         expect(publishSection).toContain("contents: read");
         expect(publishSection).not.toContain("contents: write");
+        expect(reconcileSection).toContain("timeout-minutes: 25");
         expect(reconcileSection).toContain("contents: write");
         expect(reconcileSection).not.toContain("id-token:");
         expect(reconcileSection).not.toContain("environment:");
         expect(reconcileSection).not.toContain("npm ci");
+
+        expect(guardsSource).toContain("DEFAULT_NPM_PROPAGATION_RETRIES = 80");
+        expect(guardsSource).toContain(
+            "MAX_NPM_PROPAGATION_STEP_DELAY_MS = 15_000",
+        );
 
         expect(packageJson.scripts.release).toBeUndefined();
         expect(agents).not.toContain("npm run release");
