@@ -1,5 +1,8 @@
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 
 import {
   compareGeneratedFileMaps,
@@ -10,6 +13,26 @@ import {
 import { parseCliArgs } from "../src/sdkApiDiffCli.js";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..", "..");
+const tempDirs: string[] = [];
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir) fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function git(cwd: string, args: string[]): string {
+  return execFileSync("git", args, {
+    cwd,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_CONFIG_GLOBAL: "/dev/null",
+    },
+  }).trim();
+}
 
 describe("sdkApiDiff", () => {
   it("returns semver: none for JSDoc-only edits so doc updates never trigger patch releases", () => {
@@ -166,15 +189,42 @@ export interface Order { id: string; symbol: string; }`;
     expect(addedBaseRes.breakingChanges[0]?.detail).toContain("added extends BaseAccount");
   });
 
-  it("fails closed on invalid git baseRef and reports zero changed files against HEAD on clean trees", () => {
+  it("fails closed on invalid git baseRef and compares clean and modified trees in an isolated git fixture", () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "sdk-api-diff-git-"));
+    tempDirs.push(tmpRoot);
+    const tmpRepo = path.join(tmpRoot, "work");
+    const tmpGitDir = path.join(tmpRoot, "work-git");
+    fs.mkdirSync(tmpRepo, { recursive: true });
+
+    git(tmpRepo, [
+      "init",
+      "--template=",
+      "--initial-branch=master",
+      `--separate-git-dir=${tmpGitDir}`,
+    ]);
+    git(tmpRepo, ["config", "user.name", "Test User"]);
+    git(tmpRepo, ["config", "user.email", "test@example.com"]);
+
+    const modelPath = path.join(tmpRepo, "src", "trading", "models", "Account.ts");
+    fs.mkdirSync(path.dirname(modelPath), { recursive: true });
+    fs.writeFileSync(modelPath, "export interface Account { id: string; }\n", "utf8");
+    git(tmpRepo, ["add", "-A"]);
+    git(tmpRepo, ["commit", "-m", "initial"]);
+
     expect(() =>
-      compareGeneratedTreesAgainstGit(REPO_ROOT, "refs/heads/definitely-does-not-exist-9f8e7d"),
+      compareGeneratedTreesAgainstGit(tmpRepo, "refs/heads/definitely-does-not-exist-9f8e7d"),
     ).toThrow(/Unable to resolve git base ref/);
 
-    const cleanDiff = compareGeneratedTreesAgainstGit(REPO_ROOT, "HEAD");
+    const cleanDiff = compareGeneratedTreesAgainstGit(tmpRepo, "HEAD");
     expect(cleanDiff.changedFiles).toEqual([]);
     expect(cleanDiff.breaking).toBe(false);
     expect(cleanDiff.semver).toBe("none");
+
+    fs.writeFileSync(modelPath, "export interface Account { id: string; status?: string; }\n", "utf8");
+    const dirtyDiff = compareGeneratedTreesAgainstGit(tmpRepo, "HEAD");
+    expect(dirtyDiff.changedFiles).toEqual(["src/trading/models/Account.ts"]);
+    expect(dirtyDiff.breaking).toBe(false);
+    expect(dirtyDiff.semver).toBe("minor");
   });
 
   it("resolves sdkApiDiffCli --report-dir consistently relative to repoRoot", () => {
@@ -254,5 +304,87 @@ export class OrdersApi extends runtime.BaseAPI {
     );
     expect(scalarToUnion.breaking).toBe(true);
     expect(scalarToUnion.semver).toBe("major");
+  });
+
+  it("classifies readonly property modifier transitions accurately", () => {
+    const mutableToReadonly = compareGeneratedFileMaps(
+      new Map([["src/trading/models/Account.ts", "export interface Account { id: string; }\n"]]),
+      new Map([
+        ["src/trading/models/Account.ts", "export interface Account { readonly id: string; }\n"],
+      ]),
+    );
+    expect(mutableToReadonly.breaking).toBe(true);
+    expect(mutableToReadonly.semver).toBe("major");
+    expect(mutableToReadonly.breakingChanges[0]?.detail).toContain("mutable to readonly");
+
+    const readonlyToMutable = compareGeneratedFileMaps(
+      new Map([
+        ["src/trading/models/Account.ts", "export interface Account { readonly id: string; }\n"],
+      ]),
+      new Map([["src/trading/models/Account.ts", "export interface Account { id: string; }\n"]]),
+    );
+    expect(readonlyToMutable.breaking).toBe(false);
+    expect(readonlyToMutable.semver).toBe("minor");
+    expect(readonlyToMutable.additiveChanges[0]?.detail).toContain("readonly to mutable");
+  });
+
+  it("extracts and compares interface index signatures for additionalProperties", () => {
+    const removedIdx = compareGeneratedFileMaps(
+      new Map([
+        [
+          "src/trading/models/Meta.ts",
+          "export interface Meta { [key: string]: string; id?: string; }\n",
+        ],
+      ]),
+      new Map([["src/trading/models/Meta.ts", "export interface Meta { id?: string; }\n"]]),
+    );
+    expect(removedIdx.breaking).toBe(true);
+    expect(removedIdx.semver).toBe("major");
+    expect(removedIdx.breakingChanges[0]?.detail).toContain("index signature");
+
+    const changedIdxType = compareGeneratedFileMaps(
+      new Map([["src/trading/models/Meta.ts", "export interface Meta { [key: string]: string; }\n"]]),
+      new Map([["src/trading/models/Meta.ts", "export interface Meta { [key: string]: number; }\n"]]),
+    );
+    expect(changedIdxType.breaking).toBe(true);
+    expect(changedIdxType.semver).toBe("major");
+
+    const readonlyIdx = compareGeneratedFileMaps(
+      new Map([["src/trading/models/Meta.ts", "export interface Meta { [key: string]: string; }\n"]]),
+      new Map([
+        [
+          "src/trading/models/Meta.ts",
+          "export interface Meta { readonly [key: string]: string; }\n",
+        ],
+      ]),
+    );
+    expect(readonlyIdx.breaking).toBe(true);
+    expect(readonlyIdx.semver).toBe("major");
+
+    // Adding `[key: string]: unknown` breaks nominal consumer interfaces lacking index signatures.
+    const addedUnknownIdx = compareGeneratedFileMaps(
+      new Map([["src/trading/models/Meta.ts", "export interface Meta { id: string; }\n"]]),
+      new Map([
+        [
+          "src/trading/models/Meta.ts",
+          "export interface Meta { [key: string]: unknown; id: string; }\n",
+        ],
+      ]),
+    );
+    expect(addedUnknownIdx.breaking).toBe(true);
+    expect(addedUnknownIdx.semver).toBe("major");
+
+    // Adding `[key: string]: string | any` (template additionalPropertiesType with vars) is additive.
+    const addedAnyIdx = compareGeneratedFileMaps(
+      new Map([["src/trading/models/Meta.ts", "export interface Meta { id: string; }\n"]]),
+      new Map([
+        [
+          "src/trading/models/Meta.ts",
+          "export interface Meta { [key: string]: string | any; id: string; }\n",
+        ],
+      ]),
+    );
+    expect(addedAnyIdx.breaking).toBe(false);
+    expect(addedAnyIdx.semver).toBe("minor");
   });
 });

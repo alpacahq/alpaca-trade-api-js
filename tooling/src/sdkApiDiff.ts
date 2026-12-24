@@ -60,12 +60,23 @@ interface PropertySig {
   type: string;
 }
 
+interface IndexSig {
+  keyType: string;
+  readonly: boolean;
+  valueType: string;
+}
+
 interface FileDeclarations {
   exports: Set<string>;
   classes: Map<string, Map<string, MethodSig>>;
   interfaces: Map<
     string,
-    { isApiFile: boolean; extendsTypes: string[]; props: Map<string, PropertySig> }
+    {
+      isApiFile: boolean;
+      extendsTypes: string[];
+      props: Map<string, PropertySig>;
+      indexSignatures: Map<string, IndexSig>;
+    }
   >;
   enums: Map<string, Map<string, string>>;
   typeAliases: Map<string, string>;
@@ -180,6 +191,12 @@ function isPureUnionWidening(
   return [...oldSet].every((m) => newSet.has(m)) && newSet.size > oldSet.size;
 }
 
+function isAnyIndexValueType(typeText: string): boolean {
+  const members = splitTopLevelUnion(typeText);
+  if (!members) return typeText.trim() === "any";
+  return members.some((m) => m === "any");
+}
+
 const BUILTIN_TYPE_NAMES = new Set([
   "any",
   "unknown",
@@ -292,6 +309,9 @@ function computeRequestOnlyModelsByScope(
         for (const prop of iface.props.values()) {
           for (const id of extractTypeIdentifiers(prop.type)) bucket.inputSeeds.add(id);
         }
+        for (const idx of iface.indexSignatures.values()) {
+          for (const id of extractTypeIdentifiers(idx.valueType)) bucket.inputSeeds.add(id);
+        }
       }
       for (const methods of decls.classes.values()) {
         for (const m of methods.values()) {
@@ -313,6 +333,9 @@ function computeRequestOnlyModelsByScope(
         }
         for (const prop of iface.props.values()) {
           for (const id of extractTypeIdentifiers(prop.type)) depSet.add(id);
+        }
+        for (const idx of iface.indexSignatures.values()) {
+          for (const id of extractTypeIdentifiers(idx.valueType)) depSet.add(id);
         }
       }
       for (const [typeName, typeText] of decls.typeAliases) {
@@ -412,7 +435,19 @@ function extractDeclarations(filePath: string, source: string): FileDeclarations
       }
       extendsTypes.sort();
       const props = new Map<string, PropertySig>();
+      const indexSignatures = new Map<string, IndexSig>();
       for (const member of stmt.members) {
+        if (ts.isIndexSignatureDeclaration(member)) {
+          const keyParam = member.parameters[0];
+          const keyType = keyParam?.type ? printNodeNormalized(keyParam.type, sf) : "any";
+          const mods = ts.getModifiers(member);
+          indexSignatures.set(keyType, {
+            keyType,
+            readonly: Boolean(mods?.some((m) => m.kind === ts.SyntaxKind.ReadonlyKeyword)),
+            valueType: member.type ? printNodeNormalized(member.type, sf) : "any",
+          });
+          continue;
+        }
         if (!ts.isPropertySignature(member)) continue;
         const name =
           ts.isIdentifier(member.name) || ts.isStringLiteral(member.name)
@@ -430,6 +465,7 @@ function extractDeclarations(filePath: string, source: string): FileDeclarations
         isApiFile,
         extendsTypes,
         props,
+        indexSignatures,
       });
     } else if (ts.isEnumDeclaration(stmt)) {
       const enumName = stmt.name.text;
@@ -747,6 +783,21 @@ export function compareGeneratedFileMaps(
             detail: "request property relaxed from required to optional",
           });
         }
+        if (!oldP.readonly && newP.readonly) {
+          breakingChanges.push({
+            kind: "breaking",
+            category: "property",
+            symbol: `${scope}:${ifaceName}.${pName}`,
+            detail: "property changed from mutable to readonly",
+          });
+        } else if (oldP.readonly && !newP.readonly) {
+          additiveChanges.push({
+            kind: "additive",
+            category: "property",
+            symbol: `${scope}:${ifaceName}.${pName}`,
+            detail: "property relaxed from readonly to mutable",
+          });
+        }
         if (oldP.type !== newP.type && !isSameTopLevelUnion(oldP.type, newP.type)) {
           if (isRequestOnly && isPureUnionWidening(oldP.type, newP.type)) {
             additiveChanges.push({
@@ -780,6 +831,74 @@ export function compareGeneratedFileMaps(
               category: "property",
               symbol: `${scope}:${ifaceName}.${pName}`,
               detail: `new required property added (${newP.type})`,
+            });
+          }
+        }
+      }
+      for (const [keyType, oldIdx] of oldIface.indexSignatures) {
+        const newIdx = newIface.indexSignatures.get(keyType);
+        const idxSymbol = `${scope}:${ifaceName}[${keyType}]`;
+        if (!newIdx) {
+          breakingChanges.push({
+            kind: "breaking",
+            category: "property",
+            symbol: idxSymbol,
+            detail: `index signature [${keyType}]: ${oldIdx.valueType} removed`,
+          });
+          continue;
+        }
+        if (!oldIdx.readonly && newIdx.readonly) {
+          breakingChanges.push({
+            kind: "breaking",
+            category: "property",
+            symbol: idxSymbol,
+            detail: "index signature changed from mutable to readonly",
+          });
+        } else if (oldIdx.readonly && !newIdx.readonly) {
+          additiveChanges.push({
+            kind: "additive",
+            category: "property",
+            symbol: idxSymbol,
+            detail: "index signature relaxed from readonly to mutable",
+          });
+        }
+        if (
+          oldIdx.valueType !== newIdx.valueType &&
+          !isSameTopLevelUnion(oldIdx.valueType, newIdx.valueType)
+        ) {
+          if (isRequestOnly && isPureUnionWidening(oldIdx.valueType, newIdx.valueType)) {
+            additiveChanges.push({
+              kind: "additive",
+              category: "property",
+              symbol: idxSymbol,
+              detail: `request index signature widened from ${oldIdx.valueType} to ${newIdx.valueType}`,
+            });
+          } else {
+            breakingChanges.push({
+              kind: "breaking",
+              category: "property",
+              symbol: idxSymbol,
+              detail: `index signature type changed from ${oldIdx.valueType} to ${newIdx.valueType}`,
+            });
+          }
+        }
+      }
+      for (const [keyType, newIdx] of newIface.indexSignatures) {
+        if (!oldIface.indexSignatures.has(keyType)) {
+          const idxSymbol = `${scope}:${ifaceName}[${keyType}]`;
+          if (isAnyIndexValueType(newIdx.valueType)) {
+            additiveChanges.push({
+              kind: "additive",
+              category: "property",
+              symbol: idxSymbol,
+              detail: `index signature added (${newIdx.valueType})`,
+            });
+          } else {
+            breakingChanges.push({
+              kind: "breaking",
+              category: "property",
+              symbol: idxSymbol,
+              detail: `new index signature added (${newIdx.valueType})`,
             });
           }
         }

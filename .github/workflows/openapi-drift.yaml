@@ -30,6 +30,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: master
           fetch-depth: 0
           persist-credentials: false
 
@@ -45,7 +46,6 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-          check-latest: true
 
       - name: Install dependencies (ignore lifecycle scripts)
         run: |
@@ -185,6 +185,7 @@ jobs:
         with:
           name: openapi-adopt-bundle
           path: .work/adopt-bundle
+          include-hidden-files: true
           retention-days: 5
           if-no-files-found: error
 

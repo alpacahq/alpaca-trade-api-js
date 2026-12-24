@@ -25,6 +25,7 @@ const MAX_PR_BODY_CHARS = 60_000;
 
 const SAFE_PATH_SEGMENT = /^(?!\.{1,2}$)[A-Za-z0-9_.-]+$/;
 const SAFE_TS_FILENAME = /^[A-Za-z0-9_.-]+\.ts$/;
+const GIT_COMMIT_SHA = /^[0-9a-f]{40}$/;
 
 export const ALLOWED_ALPACA_HOSTS = new Set([
     "api.alpaca.markets",
@@ -1343,9 +1344,17 @@ export function stageBundle({
         }
     }
 
+    const baseCommit = runGit(["rev-parse", "HEAD"], { cwd: repoRoot });
+    if (!GIT_COMMIT_SHA.test(baseCommit)) {
+        throw new Error(
+            `Unable to resolve valid 40-hex HEAD commit SHA (got "${baseCommit}").`,
+        );
+    }
+
     const treeDigest = computeTreeDigest(fileEntries, stagedDeletions);
     const manifest = {
         schemaVersion: 1,
+        baseCommit,
         changed,
         adoptFailed: effectiveAdoptFailed,
         sdkBuildFailed: effectiveSdkBuildFailed,
@@ -1377,6 +1386,7 @@ export function validateBundle(bundleDir) {
         throw new Error("Missing or invalid bundle-manifest.json (expected schemaVersion 1).");
     }
     const {
+        baseCommit,
         changed,
         adoptFailed,
         sdkBuildFailed,
@@ -1386,6 +1396,11 @@ export function validateBundle(bundleDir) {
         deletions,
     } = manifest;
 
+    if (typeof baseCommit !== "string" || !GIT_COMMIT_SHA.test(baseCommit)) {
+        throw new Error(
+            `bundle-manifest.json must include a valid 40-hex baseCommit (got ${JSON.stringify(baseCommit)}).`,
+        );
+    }
     if (!Array.isArray(files) || !Array.isArray(deletions)) {
         throw new Error("bundle-manifest.json must include files and deletions arrays.");
     }
@@ -1586,6 +1601,13 @@ export async function publishPr({
         return { action: "noop" };
     }
 
+    const currentHead = runGit(["rev-parse", "HEAD"], { cwd: repoRoot });
+    if (currentHead !== manifest.baseCommit) {
+        throw new Error(
+            `Publication base mismatch: bundle was verified against ${manifest.baseCommit}, but ${BASE_BRANCH} HEAD is now ${currentHead}. Re-run adoption against current ${BASE_BRANCH}.`,
+        );
+    }
+
     const repoApiBase = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
 
     const openPrRes = await githubRequest(
@@ -1594,16 +1616,46 @@ export async function publishPr({
         githubToken,
     );
     let openPr = Array.isArray(openPrRes.json) ? openPrRes.json[0] ?? null : null;
+    let currentDraft = openPr ? Boolean(openPr.draft) : null;
 
-    // 1. Human-commit protection & identical-tree skip when an open PR exists.
-    let remoteBranchFetched = false;
-    if (openPr) {
-        runGit(["fetch", "origin", `refs/heads/${ADOPT_BRANCH}:refs/remotes/origin/${ADOPT_BRANCH}`], {
+    // 1. Inspect remote bot/openapi-adopt ref upfront so pushes use an explicit
+    //    --force-with-lease tied to the exact commit we audited for human edits.
+    const lsRemoteOut = runGit(
+        ["ls-remote", "--heads", "origin", `refs/heads/${ADOPT_BRANCH}`],
+        { cwd: repoRoot, token: githubToken },
+    );
+    const lsRemoteLine = lsRemoteOut
+        .split("\n")
+        .map((line) => line.trim())
+        .find((line) => line.endsWith(`\trefs/heads/${ADOPT_BRANCH}`));
+    let inspectedRemoteSha = "";
+    if (lsRemoteLine) {
+        const remoteSha = lsRemoteLine.split(/\s+/)[0] ?? "";
+        if (!GIT_COMMIT_SHA.test(remoteSha)) {
+            throw new Error(
+                `Unexpected remote SHA from ls-remote for ${ADOPT_BRANCH}: ${remoteSha}`,
+            );
+        }
+        runGit(
+            [
+                "fetch",
+                "origin",
+                `refs/heads/${ADOPT_BRANCH}:refs/remotes/origin/${ADOPT_BRANCH}`,
+            ],
+            { cwd: repoRoot, token: githubToken },
+        );
+        inspectedRemoteSha = runGit(["rev-parse", `origin/${ADOPT_BRANCH}`], {
             cwd: repoRoot,
-            token: githubToken,
         });
-        remoteBranchFetched = true;
+    }
 
+    if (openPr && !inspectedRemoteSha) {
+        throw new Error(
+            `Open PR #${openPr.number} exists for ${ADOPT_BRANCH}, but remote branch refs/heads/${ADOPT_BRANCH} was not found on origin.`,
+        );
+    }
+
+    if (inspectedRemoteSha) {
         const commitLines = runGit(
             ["log", "--format=%ae|%ce", `HEAD..origin/${ADOPT_BRANCH}`],
             { cwd: repoRoot },
@@ -1618,12 +1670,19 @@ export async function publishPr({
             .filter(Boolean);
 
         if (hasHumanCommitsOnBranch(commitLines, touchedFiles)) {
+            const label = openPr
+                ? `Open PR #${openPr.number} on ${ADOPT_BRANCH}`
+                : `Remote branch ${ADOPT_BRANCH}`;
             logger(
-                `Open PR #${openPr.number} on ${ADOPT_BRANCH} contains maintainer commits; skipping automated force-push.`,
+                `${label} contains maintainer commits; skipping automated force-push.`,
             );
-            return { action: "skipped-human-commits", prNumber: openPr.number };
+            return openPr
+                ? { action: "skipped-human-commits", prNumber: openPr.number }
+                : { action: "skipped-human-commits" };
         }
-    } else if (eventName === "schedule") {
+    }
+
+    if (!openPr && eventName === "schedule") {
         // 2. Closed-PR circuit breaker on scheduled runs.
         const closedRes = await githubRequest(
             fetchImpl,
@@ -1694,7 +1753,7 @@ export async function publishPr({
         }
 
         const candidateTree = runGit(["write-tree"], { cwd: repoRoot });
-        const remoteTree = remoteBranchFetched
+        const remoteTree = inspectedRemoteSha
             ? runGit(["rev-parse", `origin/${ADOPT_BRANCH}^{tree}`], { cwd: repoRoot })
             : null;
 
@@ -1703,6 +1762,18 @@ export async function publishPr({
                 `PR #${openPr.number} already has identical tree ${candidateTree}; skipping force-push to preserve CI status and reviews.`,
             );
         } else {
+            // Convert an existing Ready PR to Draft BEFORE pushing a failing or
+            // breaking candidate so a broken commit can never sit on a Ready PR.
+            if (openPr && draft && !currentDraft) {
+                if (typeof openPr.node_id !== "string" || openPr.node_id.length === 0) {
+                    throw new Error(
+                        `Cannot demote Ready PR #${openPr.number} to Draft before push: missing node_id.`,
+                    );
+                }
+                await setPrDraftState(fetchImpl, githubToken, openPr.node_id, true);
+                currentDraft = true;
+                openPr = { ...openPr, draft: true };
+            }
             runGit(
                 [
                     "commit",
@@ -1712,10 +1783,18 @@ export async function publishPr({
                 ],
                 { cwd: repoRoot },
             );
-            runGit(["push", "origin", `HEAD:refs/heads/${ADOPT_BRANCH}`, "--force"], {
-                cwd: repoRoot,
-                token: githubToken,
-            });
+            runGit(
+                [
+                    "push",
+                    "origin",
+                    `HEAD:refs/heads/${ADOPT_BRANCH}`,
+                    `--force-with-lease=refs/heads/${ADOPT_BRANCH}:${inspectedRemoteSha}`,
+                ],
+                {
+                    cwd: repoRoot,
+                    token: githubToken,
+                },
+            );
             pushed = true;
         }
     }
@@ -1758,7 +1837,7 @@ export async function publishPr({
         !pushed &&
         eventName === "schedule" &&
         openPr.title === title &&
-        Boolean(openPr.draft) === draft &&
+        currentDraft === draft &&
         extractTreeDigestMarker(openPr.body) === manifest.treeDigest &&
         prLabelsAlreadyMatch(openPr.labels, desiredLabels, removeLabels)
     ) {
@@ -1774,6 +1853,16 @@ export async function publishPr({
     }
 
     if (openPr) {
+        if (draft && !currentDraft) {
+            if (typeof openPr.node_id !== "string" || openPr.node_id.length === 0) {
+                throw new Error(
+                    `Cannot demote Ready PR #${openPr.number} to Draft: missing node_id.`,
+                );
+            }
+            await setPrDraftState(fetchImpl, githubToken, openPr.node_id, true);
+            currentDraft = true;
+            openPr = { ...openPr, draft: true };
+        }
         if (pushed || openPr.title !== title || openPr.body !== body) {
             const updated = await githubRequest(
                 fetchImpl,
@@ -1784,7 +1873,13 @@ export async function publishPr({
                     body: { title, body },
                 },
             );
-            openPr = updated.json ?? openPr;
+            if (updated.json) {
+                openPr = {
+                    ...openPr,
+                    ...updated.json,
+                    draft: currentDraft,
+                };
+            }
         }
     } else {
         const created = await githubRequest(
@@ -1815,6 +1910,17 @@ export async function publishPr({
                     `Failed to create PR (HTTP 422) and no open PR was found: ${created.text.slice(0, 500)}`,
                 );
             }
+            currentDraft = Boolean(openPr.draft);
+            if (draft && !currentDraft) {
+                if (typeof openPr.node_id !== "string" || openPr.node_id.length === 0) {
+                    throw new Error(
+                        `Cannot demote Ready PR #${openPr.number} to Draft: missing node_id.`,
+                    );
+                }
+                await setPrDraftState(fetchImpl, githubToken, openPr.node_id, true);
+                currentDraft = true;
+                openPr = { ...openPr, draft: true };
+            }
             const updated = await githubRequest(
                 fetchImpl,
                 `${repoApiBase}/pulls/${openPr.number}`,
@@ -1824,9 +1930,16 @@ export async function publishPr({
                     body: { title, body },
                 },
             );
-            openPr = updated.json ?? openPr;
+            if (updated.json) {
+                openPr = {
+                    ...openPr,
+                    ...updated.json,
+                    draft: currentDraft,
+                };
+            }
         } else {
             openPr = created.json;
+            currentDraft = Boolean(openPr?.draft);
         }
     }
 
@@ -1834,8 +1947,14 @@ export async function publishPr({
         throw new Error("Could not resolve pull request number after create/update.");
     }
 
-    if (Boolean(openPr.draft) !== draft && typeof openPr.node_id === "string") {
+    if (currentDraft !== draft) {
+        if (typeof openPr.node_id !== "string" || openPr.node_id.length === 0) {
+            throw new Error(
+                `Cannot update Draft state of PR #${openPr.number} to ${draft}: missing node_id.`,
+            );
+        }
         await setPrDraftState(fetchImpl, githubToken, openPr.node_id, draft);
+        currentDraft = draft;
     }
 
     await reconcileLabels(

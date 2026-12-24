@@ -117,13 +117,15 @@ function createTempRepoPair() {
     git(workDir, ["add", "-A"]);
     git(workDir, ["commit", "-m", "initial"]);
     git(workDir, ["push", "-u", "origin", "master"]);
+    const baseCommit = git(workDir, ["rev-parse", "HEAD"]);
 
-    return { root, remoteDir, workDir };
+    return { root, remoteDir, workDir, baseCommit };
 }
 
 function createValidBundle(
     bundleDir: string,
     overrides: {
+        baseCommit?: string;
         files?: Array<{ path: string; content: string }>;
         deletions?: string[];
         changed?: boolean;
@@ -153,6 +155,7 @@ function createValidBundle(
     const treeDigest = computeTreeDigest(entries, deletions);
     const manifest = {
         schemaVersion: 1,
+        baseCommit: overrides.baseCommit ?? "0".repeat(40),
         changed: overrides.changed ?? true,
         adoptFailed: overrides.adoptFailed ?? false,
         sdkBuildFailed: overrides.sdkBuildFailed ?? false,
@@ -565,10 +568,11 @@ describe("bundle validation and publishPr orchestration", () => {
     });
 
     it("skips force-push when open bot PR already has identical tree", async () => {
-        const { workDir } = createTempRepoPair();
+        const { workDir, baseCommit } = createTempRepoPair();
         const bundleDir = makeTempDir("bundle-identical-");
         const newContent = "export interface Account { id: string; extra?: string; }\n";
         createValidBundle(bundleDir, {
+            baseCommit,
             files: [{ path: "src/trading/models/Account.ts", content: newContent }],
             semver: "minor",
         });
@@ -632,9 +636,9 @@ describe("bundle validation and publishPr orchestration", () => {
     });
 
     it("protects human commits on an existing bot/openapi-adopt PR", async () => {
-        const { workDir } = createTempRepoPair();
+        const { workDir, baseCommit } = createTempRepoPair();
         const bundleDir = makeTempDir("bundle-human-");
-        createValidBundle(bundleDir);
+        createValidBundle(bundleDir, { baseCommit });
 
         git(workDir, ["checkout", "-b", ADOPT_BRANCH]);
         writeFileSync(
@@ -677,9 +681,9 @@ describe("bundle validation and publishPr orchestration", () => {
     });
 
     it("honors closed-PR treeDigest circuit breaker on schedule runs", async () => {
-        const { workDir } = createTempRepoPair();
+        const { workDir, baseCommit } = createTempRepoPair();
         const bundleDir = makeTempDir("bundle-closed-");
-        const manifest = createValidBundle(bundleDir);
+        const manifest = createValidBundle(bundleDir, { baseCommit });
         const closedBody = buildPrBody({
             changed: true,
             sdkBreaking: false,
@@ -772,9 +776,10 @@ describe("bundle validation and publishPr orchestration", () => {
     });
 
     it("handles HTTP 422 single-PR race and throws when sdkBuildFailed after reconciling Draft PR", async () => {
-        const { workDir } = createTempRepoPair();
+        const { workDir, baseCommit } = createTempRepoPair();
         const bundleDir = makeTempDir("bundle-race-");
         createValidBundle(bundleDir, {
+            baseCommit,
             sdkBuildFailed: true,
             sdkBreaking: false,
             semver: "minor",
@@ -829,7 +834,7 @@ describe("bundle validation and publishPr orchestration", () => {
     });
 
     it("skips redundant PATCH and label calls on unchanged scheduled PRs while keeping failed runs red", async () => {
-        const { workDir } = createTempRepoPair();
+        const { workDir, baseCommit } = createTempRepoPair();
         const newContent = "export interface Account { id: string; extra?: string; }\n";
 
         git(workDir, ["checkout", "-b", ADOPT_BRANCH]);
@@ -851,6 +856,7 @@ describe("bundle validation and publishPr orchestration", () => {
         // 1. Healthy unchanged scheduled snapshot: zero PATCH / label calls, returns noop-unchanged-pr.
         const healthyBundle = makeTempDir("bundle-sched-ok-");
         const healthyManifest = createValidBundle(healthyBundle, {
+            baseCommit,
             files: [{ path: "src/trading/models/Account.ts", content: newContent }],
             semver: "minor",
         });
@@ -911,6 +917,7 @@ describe("bundle validation and publishPr orchestration", () => {
         // 2. Failing unchanged scheduled snapshot: still skips redundant PATCH / label churn AND throws to fail CI.
         const failingBundle = makeTempDir("bundle-sched-fail-");
         const failingManifest = createValidBundle(failingBundle, {
+            baseCommit,
             files: [{ path: "src/trading/models/Account.ts", content: newContent }],
             sdkBuildFailed: true,
             semver: "minor",
@@ -1013,9 +1020,9 @@ describe("bundle validation and publishPr orchestration", () => {
     });
 
     it("resets closed-PR circuit breaker when a newer bot/openapi-adopt PR was merged", async () => {
-        const { workDir } = createTempRepoPair();
+        const { workDir, baseCommit } = createTempRepoPair();
         const bundleDir = makeTempDir("bundle-cb-reset-");
-        const manifest = createValidBundle(bundleDir);
+        const manifest = createValidBundle(bundleDir, { baseCommit });
         const oldClosedBody = buildPrBody({
             changed: true,
             sdkBreaking: false,
@@ -1065,6 +1072,276 @@ describe("bundle validation and publishPr orchestration", () => {
         expect(createdPr).toBe(true);
         expect(result).toEqual({ action: "published", prNumber: 102, draft: false });
     });
+
+    it("rejects stale bundles when master HEAD advanced past manifest.baseCommit", async () => {
+        const { workDir, baseCommit } = createTempRepoPair();
+        const bundleDir = makeTempDir("bundle-stale-base-");
+        createValidBundle(bundleDir, { baseCommit });
+
+        // Advance master HEAD after the bundle was staged.
+        writeFileSync(
+            join(workDir, "src", "trading", "models", "Account.ts"),
+            "export interface Account { id: string; newerMasterField?: boolean; }\n",
+            "utf8",
+        );
+        git(workDir, ["add", "-A"]);
+        git(workDir, ["commit", "-m", "chore: advance master"]);
+        git(workDir, ["push", "origin", "master"]);
+
+        let apiCalled = false;
+        const mockFetch = async () => {
+            apiCalled = true;
+            throw new Error("Should not call GitHub API when baseCommit mismatches HEAD");
+        };
+
+        await expect(
+            publishPr({
+                repoRoot: workDir,
+                bundleDir,
+                repository: "alpacahq/alpaca-trade-api-js",
+                githubToken: "test-token",
+                fetchImpl: mockFetch as typeof fetch,
+                logger: () => {},
+            }),
+        ).rejects.toThrow(/Publication base mismatch/i);
+        expect(apiCalled).toBe(false);
+
+        // Also ensure validateBundle rejects missing/malformed baseCommit.
+        const badManifestBundle = makeTempDir("bundle-bad-base-");
+        createValidBundle(badManifestBundle, { baseCommit: "not-a-sha" });
+        expect(() => validateBundle(badManifestBundle)).toThrow(/baseCommit/i);
+    });
+
+    it("converts an existing Ready PR to Draft before pushing a Draft-gated candidate and aborts push on failure", async () => {
+        const { remoteDir, workDir, baseCommit } = createTempRepoPair();
+        git(workDir, ["checkout", "-b", ADOPT_BRANCH]);
+        writeFileSync(
+            join(workDir, "src", "trading", "models", "Account.ts"),
+            "export interface Account { id: string; v1?: string; }\n",
+            "utf8",
+        );
+        git(workDir, ["add", "-A"]);
+        git(workDir, ["commit", "-m", "chore(openapi): adopt upstream OpenAPI specs"], {
+            GIT_AUTHOR_NAME: BOT_NAME,
+            GIT_AUTHOR_EMAIL: BOT_EMAIL,
+            GIT_COMMITTER_NAME: BOT_NAME,
+            GIT_COMMITTER_EMAIL: BOT_EMAIL,
+        });
+        git(workDir, ["push", "origin", ADOPT_BRANCH]);
+        const initialRemoteSha = git(remoteDir, ["rev-parse", `refs/heads/${ADOPT_BRANCH}`]);
+        git(workDir, ["checkout", "master"]);
+
+        const bundleDir = makeTempDir("bundle-demote-first-");
+        createValidBundle(bundleDir, {
+            baseCommit,
+            files: [
+                {
+                    path: "src/trading/models/Account.ts",
+                    content: "export interface Account { id: string; v2?: number; }\n",
+                },
+            ],
+            sdkBuildFailed: true,
+            semver: "minor",
+        });
+
+        // 1. If convertPullRequestToDraft fails, abort before git push (remote SHA untouched).
+        const failingDraftFetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+            const url = String(input);
+            if (url.includes("/pulls?state=open")) {
+                return jsonResponse([
+                    { number: 60, node_id: "PR_60", draft: false, title: "old", body: "old" },
+                ]);
+            }
+            if (url === "https://api.github.com/graphql" && init?.method === "POST") {
+                return jsonResponse({ errors: [{ message: "mutation denied" }] });
+            }
+            throw new Error(`Unexpected API call: ${url}`);
+        };
+
+        await expect(
+            publishPr({
+                repoRoot: workDir,
+                bundleDir,
+                repository: "alpacahq/alpaca-trade-api-js",
+                githubToken: "test-token",
+                fetchImpl: failingDraftFetch as typeof fetch,
+                logger: () => {},
+            }),
+        ).rejects.toThrow(/GraphQL draft toggle failed/i);
+        expect(git(remoteDir, ["rev-parse", `refs/heads/${ADOPT_BRANCH}`])).toBe(initialRemoteSha);
+
+        // 2. When conversion succeeds, confirm remote branch was NOT yet pushed at GraphQL time.
+        git(workDir, ["checkout", "master"]);
+        let graphqlCalls = 0;
+        let remoteShaAtDemotion = "";
+        const orderedFetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+            const url = String(input);
+            const method = init?.method ?? "GET";
+            if (url.includes("/pulls?state=open")) {
+                return jsonResponse([
+                    { number: 60, node_id: "PR_60", draft: false, title: "old", body: "old" },
+                ]);
+            }
+            if (url === "https://api.github.com/graphql" && method === "POST") {
+                graphqlCalls += 1;
+                remoteShaAtDemotion = git(remoteDir, ["rev-parse", `refs/heads/${ADOPT_BRANCH}`]);
+                expect(String(init?.body)).toContain("convertPullRequestToDraft");
+                return jsonResponse({
+                    data: { convertPullRequestToDraft: { pullRequest: { isDraft: true } } },
+                });
+            }
+            if (url.endsWith("/pulls/60") && method === "PATCH") {
+                return jsonResponse({ number: 60, node_id: "PR_60", draft: true });
+            }
+            return jsonResponse({});
+        };
+
+        await expect(
+            publishPr({
+                repoRoot: workDir,
+                bundleDir,
+                repository: "alpacahq/alpaca-trade-api-js",
+                githubToken: "test-token",
+                fetchImpl: orderedFetch as typeof fetch,
+                logger: () => {},
+            }),
+        ).rejects.toThrow(/PR #60 holds the result/);
+
+        expect(graphqlCalls).toBe(1);
+        expect(remoteShaAtDemotion).toBe(initialRemoteSha);
+        expect(git(remoteDir, ["rev-parse", `refs/heads/${ADOPT_BRANCH}`])).not.toBe(
+            initialRemoteSha,
+        );
+    });
+
+    it("rejects push via --force-with-lease when a concurrent human commit lands after inspection", async () => {
+        const { root, remoteDir, workDir, baseCommit } = createTempRepoPair();
+        git(workDir, ["checkout", "-b", ADOPT_BRANCH]);
+        writeFileSync(
+            join(workDir, "src", "trading", "models", "Account.ts"),
+            "export interface Account { id: string; v1?: string; }\n",
+            "utf8",
+        );
+        git(workDir, ["add", "-A"]);
+        git(workDir, ["commit", "-m", "chore(openapi): adopt upstream OpenAPI specs"], {
+            GIT_AUTHOR_NAME: BOT_NAME,
+            GIT_AUTHOR_EMAIL: BOT_EMAIL,
+            GIT_COMMITTER_NAME: BOT_NAME,
+            GIT_COMMITTER_EMAIL: BOT_EMAIL,
+        });
+        git(workDir, ["push", "origin", ADOPT_BRANCH]);
+        git(workDir, ["checkout", "master"]);
+
+        // Second clone representing a maintainer pushing a concurrent fix to bot/openapi-adopt.
+        const humanClone = join(root, "human-clone");
+        const humanGitDir = join(root, "human-git");
+        mkdirSync(humanClone, { recursive: true });
+        git(humanClone, [
+            "init",
+            "--template=",
+            `--separate-git-dir=${humanGitDir}`,
+        ]);
+        git(humanClone, ["config", "user.name", "Maintainer"]);
+        git(humanClone, ["config", "user.email", "maintainer@example.com"]);
+        git(humanClone, ["remote", "add", "origin", remoteDir]);
+        git(humanClone, ["fetch", "origin", ADOPT_BRANCH]);
+        git(humanClone, ["checkout", "-B", ADOPT_BRANCH, "FETCH_HEAD"]);
+
+        const bundleDir = makeTempDir("bundle-lease-race-");
+        createValidBundle(bundleDir, {
+            baseCommit,
+            files: [
+                {
+                    path: "src/trading/models/Account.ts",
+                    content: "export interface Account { id: string; v2?: string; }\n",
+                },
+            ],
+            sdkBuildFailed: true,
+            semver: "minor",
+        });
+
+        let concurrentHumanSha = "";
+        const racingFetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+            const url = String(input);
+            const method = init?.method ?? "GET";
+            if (url.includes("/pulls?state=open")) {
+                return jsonResponse([
+                    { number: 61, node_id: "PR_61", draft: false, title: "old", body: "old" },
+                ]);
+            }
+            if (url === "https://api.github.com/graphql" && method === "POST") {
+                // Inject concurrent human push after publishPr inspected origin/bot/openapi-adopt.
+                writeFileSync(
+                    join(humanClone, "src", "trading", "models", "Account.ts"),
+                    "export interface Account { id: string; concurrentFix: boolean; }\n",
+                    "utf8",
+                );
+                git(humanClone, ["add", "-A"]);
+                git(humanClone, ["commit", "-m", "fix: concurrent maintainer repair"]);
+                git(humanClone, ["push", "origin", ADOPT_BRANCH]);
+                concurrentHumanSha = git(remoteDir, ["rev-parse", `refs/heads/${ADOPT_BRANCH}`]);
+                return jsonResponse({
+                    data: { convertPullRequestToDraft: { pullRequest: { isDraft: true } } },
+                });
+            }
+            return jsonResponse({});
+        };
+
+        await expect(
+            publishPr({
+                repoRoot: workDir,
+                bundleDir,
+                repository: "alpacahq/alpaca-trade-api-js",
+                githubToken: "test-token",
+                fetchImpl: racingFetch as typeof fetch,
+                logger: () => {},
+            }),
+        ).rejects.toThrow(/git push failed/i);
+
+        expect(concurrentHumanSha).toMatch(/^[0-9a-f]{40}$/);
+        expect(git(remoteDir, ["rev-parse", `refs/heads/${ADOPT_BRANCH}`])).toBe(
+            concurrentHumanSha,
+        );
+    });
+
+    it("protects human commits on bot/openapi-adopt even when no open PR exists yet", async () => {
+        const { remoteDir, workDir, baseCommit } = createTempRepoPair();
+        git(workDir, ["checkout", "-b", ADOPT_BRANCH]);
+        writeFileSync(
+            join(workDir, "src", "trading", "models", "Account.ts"),
+            "export interface Account { id: string; prePrHumanFix: boolean; }\n",
+            "utf8",
+        );
+        git(workDir, ["add", "-A"]);
+        git(workDir, ["commit", "-m", "fix: maintainer prep before PR"], {
+            GIT_AUTHOR_NAME: "Maintainer",
+            GIT_AUTHOR_EMAIL: "maintainer@example.com",
+            GIT_COMMITTER_NAME: "Maintainer",
+            GIT_COMMITTER_EMAIL: "maintainer@example.com",
+        });
+        git(workDir, ["push", "origin", ADOPT_BRANCH]);
+        const humanSha = git(remoteDir, ["rev-parse", `refs/heads/${ADOPT_BRANCH}`]);
+        git(workDir, ["checkout", "master"]);
+
+        const bundleDir = makeTempDir("bundle-human-nopr-");
+        createValidBundle(bundleDir, { baseCommit });
+
+        const mockFetch = async (input: RequestInfo | URL) => {
+            if (String(input).includes("/pulls?state=open")) return jsonResponse([]);
+            throw new Error(`Unexpected API call: ${String(input)}`);
+        };
+
+        const result = await publishPr({
+            repoRoot: workDir,
+            bundleDir,
+            repository: "alpacahq/alpaca-trade-api-js",
+            githubToken: "test-token",
+            fetchImpl: mockFetch as typeof fetch,
+            logger: () => {},
+        });
+        expect(result).toEqual({ action: "skipped-human-commits" });
+        expect(git(remoteDir, ["rev-parse", `refs/heads/${ADOPT_BRANCH}`])).toBe(humanSha);
+    });
 });
 
 describe("workflow and guard static security invariants", () => {
@@ -1102,6 +1379,27 @@ describe("workflow and guard static security invariants", () => {
             for (const ref of usesMatches) {
                 expect(ref).toMatch(/^actions\/[a-z0-9-]+@[0-9a-f]{40}$/);
             }
+
+            // setup-node keeps check-latest: true, while setup-java omits it so
+            // ubuntu-latest resolves its pre-installed Temurin JDK offline.
+            const setupNodeBlocks = [
+                ...yaml.matchAll(
+                    /uses:[ \t]*actions\/setup-node@[0-9a-f]{40}[^\n]*\n(?:[ \t]+(?!-[ \t])[^\n]+\n)*/g,
+                ),
+            ].map((m) => m[0]);
+            expect(setupNodeBlocks.length).toBeGreaterThan(0);
+            for (const block of setupNodeBlocks) {
+                expect(block).toContain("check-latest: true");
+            }
+            const setupJavaBlocks = [
+                ...yaml.matchAll(
+                    /uses:[ \t]*actions\/setup-java@[0-9a-f]{40}[^\n]*\n(?:[ \t]+(?!-[ \t])[^\n]+\n)*/g,
+                ),
+            ].map((m) => m[0]);
+            expect(setupJavaBlocks.length).toBeGreaterThan(0);
+            for (const block of setupJavaBlocks) {
+                expect(block).not.toContain("check-latest: true");
+            }
         }
 
         const driftYaml = readFileSync(
@@ -1110,6 +1408,8 @@ describe("workflow and guard static security invariants", () => {
         );
         expect(driftYaml).toContain("group: openapi-adopt");
         expect(driftYaml).toContain("cancel-in-progress: false");
+        expect(driftYaml).toContain("include-hidden-files: true");
+        expect([...driftYaml.matchAll(/^\s+ref:\s*master$/gm)]).toHaveLength(2);
         expect(driftYaml).toContain("bash -euo pipefail <<'EOF' 2>&1 | tee \"$log_file\"");
         expect(driftYaml).not.toContain("if run_checks");
         expect(driftYaml).not.toContain("steps.adopt.outputs.adopt_failed == 'true'");
