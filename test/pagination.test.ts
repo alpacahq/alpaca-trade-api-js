@@ -263,6 +263,27 @@ describe('symbol-map pagination', () => {
         expect(merged).toEqual({ AAPL: [1, 2], MSFT: [10, 11] });
     });
 
+    it('collectBySymbol returns empty without fetching when maxPerSymbol is 0', async () => {
+        let fetches = 0;
+        const merged = await collectBySymbol<number>(async (token) => {
+            fetches += 1;
+            return pages[token ?? ''];
+        }, { maxPerSymbol: 0 });
+        expect(merged).toEqual({});
+        expect(fetches).toBe(0);
+    });
+
+    it('collectBySymbol throws RangeError without fetching when maxPerSymbol is negative', async () => {
+        let fetches = 0;
+        await expect(
+            collectBySymbol<number>(async (token) => {
+                fetches += 1;
+                return pages[token ?? ''];
+            }, { maxPerSymbol: -2 }),
+        ).rejects.toThrow(RangeError);
+        expect(fetches).toBe(0);
+    });
+
     it('collectBySymbol stops early once every expected symbol is capped', async () => {
         let fetches = 0;
         const merged = await collectBySymbol<number>(async (token) => {
