@@ -386,5 +386,55 @@ export class OrdersApi extends runtime.BaseAPI {
     );
     expect(addedAnyIdx.breaking).toBe(false);
     expect(addedAnyIdx.semver).toBe("minor");
+
+    // Changing `string | any` to `number | any` (or `(Foo | Bar) | any` to `any`) keeps the
+    // effective dictionary type `any`, so it is non-breaking and does not suppress Changesets.
+    const equivalentAnyIdx = compareGeneratedFileMaps(
+      new Map([
+        [
+          "src/trading/models/Meta.ts",
+          "export interface Meta { [key: string]: string | any; id: string; }\n",
+        ],
+      ]),
+      new Map([
+        [
+          "src/trading/models/Meta.ts",
+          "export interface Meta { [key: string]: number | any; id: string; }\n",
+        ],
+      ]),
+    );
+    expect(equivalentAnyIdx.breaking).toBe(false);
+    expect(equivalentAnyIdx.additiveChanges).toEqual([]);
+    expect(equivalentAnyIdx.semver).toBe("none");
+
+    const equivalentNestedAnyIdxWithAdditive = compareGeneratedFileMaps(
+      new Map([
+        [
+          "src/trading/models/Meta.ts",
+          "export interface Meta { [key: string]: (Foo | Bar) | any; id: string; }\n",
+        ],
+      ]),
+      new Map([
+        [
+          "src/trading/models/Meta.ts",
+          "export interface Meta { [key: string]: any; id: string; label?: string; }\n",
+        ],
+      ]),
+    );
+    expect(equivalentNestedAnyIdxWithAdditive.breaking).toBe(false);
+    expect(equivalentNestedAnyIdxWithAdditive.semver).toBe("minor");
+
+    // Narrowing `string | any` down to `number` removes `any` and breaks callers passing strings.
+    const narrowedFromAnyIdx = compareGeneratedFileMaps(
+      new Map([
+        [
+          "src/trading/models/Meta.ts",
+          "export interface Meta { [key: string]: string | any; }\n",
+        ],
+      ]),
+      new Map([["src/trading/models/Meta.ts", "export interface Meta { [key: string]: number; }\n"]]),
+    );
+    expect(narrowedFromAnyIdx.breaking).toBe(true);
+    expect(narrowedFromAnyIdx.semver).toBe("major");
   });
 });

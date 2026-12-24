@@ -160,13 +160,71 @@ function splitTopLevelUnion(typeText: string): string[] | null {
   return parts.length > 0 ? parts : null;
 }
 
+function stripOuterParens(typeText: string): string {
+  let cur = typeText.trim();
+  while (cur.startsWith("(") && cur.endsWith(")")) {
+    let depth = 0;
+    let inQuote: string | null = null;
+    let wrapsAll = true;
+    for (let i = 0; i < cur.length; i += 1) {
+      const ch = cur[i]!;
+      if (inQuote) {
+        if (ch === "\\" && i + 1 < cur.length) i += 1;
+        else if (ch === inQuote) inQuote = null;
+        continue;
+      }
+      if (ch === "'" || ch === '"' || ch === "`") {
+        inQuote = ch;
+        continue;
+      }
+      if (ch === "(") depth += 1;
+      else if (ch === ")") {
+        depth -= 1;
+        if (depth === 0 && i < cur.length - 1) {
+          wrapsAll = false;
+          break;
+        }
+      }
+    }
+    if (!wrapsAll || depth !== 0) break;
+    cur = cur.slice(1, -1).trim();
+  }
+  return cur;
+}
+
+function flattenTopLevelUnion(typeText: string): string[] | null {
+  const stripped = stripOuterParens(typeText);
+  if (!stripped) return null;
+  const parts = splitTopLevelUnion(stripped);
+  if (!parts) return null;
+  if (parts.length === 1) {
+    return [stripOuterParens(parts[0]!)];
+  }
+  const out: string[] = [];
+  for (const part of parts) {
+    const nested = flattenTopLevelUnion(part);
+    if (nested) out.push(...nested);
+  }
+  return out.length > 0 ? out : null;
+}
+
+function normalizeUnionMembers(typeText: string): Set<string> | null {
+  const members = flattenTopLevelUnion(typeText);
+  if (!members) return null;
+  // In TypeScript, `any` absorbs every other union member (`T | any` reduces to `any`),
+  // and `never` is the identity element of a union (`T | never` reduces to `T`).
+  if (members.includes("any")) {
+    return new Set(["any"]);
+  }
+  const nonNever = members.filter((m) => m !== "never");
+  return new Set(nonNever.length > 0 ? nonNever : ["never"]);
+}
+
 function isSameTopLevelUnion(oldType: string, newType: string): boolean {
   if (oldType === newType) return true;
-  const oldMembers = splitTopLevelUnion(oldType);
-  const newMembers = splitTopLevelUnion(newType);
-  if (!oldMembers || !newMembers) return false;
-  const oldSet = new Set(oldMembers);
-  const newSet = new Set(newMembers);
+  const oldSet = normalizeUnionMembers(oldType);
+  const newSet = normalizeUnionMembers(newType);
+  if (!oldSet || !newSet) return false;
   return oldSet.size === newSet.size && [...oldSet].every((m) => newSet.has(m));
 }
 
@@ -176,25 +234,27 @@ function isPureUnionWidening(
   { requireMultiMemberOld = false }: { requireMultiMemberOld?: boolean } = {},
 ): boolean {
   if (isSameTopLevelUnion(oldType, newType)) return true;
-  const oldMembers = splitTopLevelUnion(oldType);
-  const newMembers = splitTopLevelUnion(newType);
-  if (!oldMembers || !newMembers) return false;
-  const oldSet = new Set(oldMembers);
-  const newSet = new Set(newMembers);
+  const oldSet = normalizeUnionMembers(oldType);
+  const newSet = normalizeUnionMembers(newType);
+  if (!oldSet || !newSet) return false;
   if (requireMultiMemberOld && oldSet.size < 2) return false;
+  if (oldSet.has("any")) return false;
+  if (newSet.has("any")) {
+    // Widening to `any` or `T | any` is safe for contravariant inputs, but not for
+    // exported `oneOf` type aliases (`requireMultiMemberOld`) where callers narrow variants.
+    return !requireMultiMemberOld;
+  }
   // Adding `null` or `undefined` to a type is a breaking change for callers reading it;
   // only allow widening with concrete non-nullish members.
-  const oldHasNullish = oldMembers.some((m) => m === "null" || m === "undefined");
-  const newAddsNullish =
-    !oldHasNullish && newMembers.some((m) => m === "null" || m === "undefined");
+  const oldHasNullish = oldSet.has("null") || oldSet.has("undefined");
+  const newAddsNullish = !oldHasNullish && (newSet.has("null") || newSet.has("undefined"));
   if (newAddsNullish) return false;
   return [...oldSet].every((m) => newSet.has(m)) && newSet.size > oldSet.size;
 }
 
 function isAnyIndexValueType(typeText: string): boolean {
-  const members = splitTopLevelUnion(typeText);
-  if (!members) return typeText.trim() === "any";
-  return members.some((m) => m === "any");
+  const normalized = normalizeUnionMembers(typeText);
+  return normalized !== null && normalized.has("any");
 }
 
 const BUILTIN_TYPE_NAMES = new Set([
