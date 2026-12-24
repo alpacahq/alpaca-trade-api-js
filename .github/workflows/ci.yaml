@@ -10,26 +10,29 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
   check:
     name: Typecheck, lint, test, build
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: actions/setup-node@v4
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           # Keep the security floor while automatically adopting later Node 24
           # patches instead of leaving CI on this release indefinitely.
           node-version: ">=24.22.1 <25"
           check-latest: true
-          cache: npm
-      - name: Install dependencies
-        run: npm ci
+          package-manager-cache: false
+      - name: Install dependencies (ignore lifecycle scripts)
+        run: npm ci --ignore-scripts
       - name: Verify Agent Skill is current
         run: npm run agent:skill:check
       - name: Verify pending Changesets
@@ -62,17 +65,22 @@ jobs:
   docs:
     name: Docs build
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ">=24.22.1 <25"
           check-latest: true
-          cache: npm
-      - name: Install SDK dependencies
-        run: npm ci
-      - name: Install docs dependencies
-        run: npm --prefix docs ci
+          package-manager-cache: false
+      - name: Install SDK dependencies (ignore lifecycle scripts)
+        run: npm ci --ignore-scripts
+      - name: Install docs dependencies (ignore lifecycle scripts)
+        run: npm --prefix docs ci --ignore-scripts
       # `prebuild` regenerates the API reference + examples pages, then builds.
       # `onBrokenLinks: "throw"` makes this fail on any broken link/anchor.
       - name: Build docs site
@@ -81,24 +89,35 @@ jobs:
   regen-invariant:
     name: OpenAPI trees reproduce byte-for-byte
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      TZ: UTC
+      LC_ALL: C.UTF-8
+      LANG: C.UTF-8
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ">=24.22.1 <25"
           check-latest: true
-          cache: npm
-      - uses: actions/setup-java@v4
+          package-manager-cache: false
+      - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
         with:
           distribution: temurin
-          java-version: 17
+          java-version: "17"
           check-latest: true
       # `generate:offline` runs the SDK safety gate (typecheck/lint/test/docs)
-      # at the end, so the root deps must be installed too — not just tooling.
-      - name: Install SDK dependencies
-        run: npm ci
-      - name: Install tooling dependencies
-        run: npm --prefix tooling ci
+      # at the end, so the root deps must be installed too, not just tooling.
+      - name: Install SDK dependencies (ignore lifecycle scripts)
+        run: npm ci --ignore-scripts
+      - name: Install tooling dependencies (ignore lifecycle scripts)
+        run: npm --prefix tooling ci --ignore-scripts
+      - name: Audit generated code security (AST)
+        run: npm --prefix tooling run audit
       - name: Regenerate REST trees from pinned specs (offline)
         run: npm run generate:offline
       - name: Assert generated trees are unchanged

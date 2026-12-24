@@ -1,9 +1,16 @@
-import { describe, expect, it } from "vitest";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   assertBreakingSpecRemovalsAllowed,
+  backupPinnedSpecs,
+  clearPinnedSpecBackups,
   HAND_WRITTEN_RISK_SURFACES,
   projectOrphanRisks,
+  restorePinnedSpecs,
   type GenerateOptions,
+  type Target,
 } from "../src/run.js";
 import type { SpecDiffSummary } from "../src/specDiff.js";
 
@@ -17,14 +24,20 @@ const options = (overrides: Partial<GenerateOptions> = {}): GenerateOptions => (
 
 const summary = (overrides: Partial<SpecDiffSummary> = {}): SpecDiffSummary => ({
   documentModified: false,
+  pinTextDrift: false,
   schemasAdded: [],
   schemasRemoved: [],
   schemasModified: [],
+  schemasExtended: [],
   operationsAdded: [],
   operationsRemoved: [],
   operationsModified: [],
+  operationsExtended: [],
   operationsMoved: [],
   operationsRenamed: [],
+  enumValuesAdded: [],
+  enumValuesRemoved: [],
+  changeDetails: {},
   ...overrides,
 });
 
@@ -71,6 +84,50 @@ describe("breaking spec removal gate", () => {
         options({ dryRun: true }),
       ),
     ).not.toThrow();
+  });
+
+  it("blocks non-interactive adoption on breaking moves, renames, modifications, and enum removals", () => {
+    expect(() =>
+      assertBreakingSpecRemovalsAllowed(
+        summary({ operationsMoved: ['GET /v3/clock: "Clock" -> "Calendar"'] }),
+        options(),
+      ),
+    ).toThrow(/--allow-breaking/);
+    expect(() =>
+      assertBreakingSpecRemovalsAllowed(
+        summary({ enumValuesRemoved: ["Side: sell"] }),
+        options(),
+      ),
+    ).toThrow(/--allow-breaking/);
+  });
+});
+
+describe("pin backup and restore", () => {
+  const tempDirs: string[] = [];
+  afterEach(() => {
+    for (const dir of tempDirs.splice(0)) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("backs up, restores, and clears pinned specs cleanly", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "alpaca-pin-backup-"));
+    tempDirs.push(dir);
+    const specsDir = path.join(dir, "specs");
+    const backupDir = path.join(dir, "backup");
+    fs.mkdirSync(specsDir, { recursive: true });
+    const specFile = (t: Target) => path.join(specsDir, `${t}.json`);
+    const backupFile = (t: Target) => path.join(backupDir, `${t}.json`);
+
+    fs.writeFileSync(specFile("trading"), '{"v":1}\n');
+    backupPinnedSpecs(["trading"], specFile, backupFile);
+    fs.writeFileSync(specFile("trading"), '{"v":2}\n');
+
+    restorePinnedSpecs(["trading"], specFile, backupFile);
+    expect(fs.readFileSync(specFile("trading"), "utf8")).toBe('{"v":1}\n');
+
+    clearPinnedSpecBackups(backupDir);
+    expect(fs.existsSync(backupDir)).toBe(false);
   });
 });
 

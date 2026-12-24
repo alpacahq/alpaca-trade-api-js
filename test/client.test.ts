@@ -8,6 +8,7 @@ import {
     LIVE_TRADING_BASE_PATH,
     DEFAULT_RATE_LIMIT,
 } from '../src/client';
+import { BaseAPI as CoreBaseAPI } from '../src/core/runtime';
 import * as trading from '../src/trading';
 import * as marketData from '../src/market-data';
 import * as streaming from '../src/streaming';
@@ -658,6 +659,44 @@ describe('Capability map', () => {
             for (const method of entry.methods) {
                 expect(typeof apiInstance[method], `${entry.accessor}.${method}`).toBe('function');
             }
+        }
+    });
+
+    it('registers every generated *Api class in the capability map (class-level)', () => {
+        const generatedApiNames = (mod: Record<string, unknown>): string[] =>
+            Object.entries(mod)
+                .filter(
+                    ([name, value]) =>
+                        name.endsWith('Api') &&
+                        typeof value === 'function' &&
+                        value.prototype instanceof CoreBaseAPI,
+                )
+                .map(([name]) => name)
+                .sort();
+
+        const registeredByGroup = (group: 'trading' | 'marketData') =>
+            new Set(
+                capabilities
+                    .filter((entry) => entry.group === group)
+                    .map((entry) => entry.api),
+            );
+
+        const tradingApis = generatedApiNames(trading as unknown as Record<string, unknown>);
+        const marketDataApis = generatedApiNames(marketData as unknown as Record<string, unknown>);
+        expect(tradingApis.length).toBeGreaterThan(0);
+        expect(marketDataApis.length).toBeGreaterThan(0);
+
+        for (const apiName of tradingApis) {
+            expect(
+                registeredByGroup('trading').has(apiName),
+                `Generated trading.${apiName} is missing from capabilities / TradingClient`,
+            ).toBe(true);
+        }
+        for (const apiName of marketDataApis) {
+            expect(
+                registeredByGroup('marketData').has(apiName),
+                `Generated marketData.${apiName} is missing from capabilities / MarketDataClient`,
+            ).toBe(true);
         }
     });
 

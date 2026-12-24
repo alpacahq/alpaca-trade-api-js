@@ -1,0 +1,1911 @@
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+    copyFileSync,
+    existsSync,
+    lstatSync,
+    mkdirSync,
+    readFileSync,
+    rmSync,
+    writeFileSync,
+} from "node:fs";
+import { dirname, posix, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+export const ADOPT_BRANCH = "bot/openapi-adopt";
+export const BASE_BRANCH = "master";
+export const BOT_NAME = "github-actions[bot]";
+export const BOT_EMAIL = "41898282+github-actions[bot]@users.noreply.github.com";
+
+const REQUEST_TIMEOUT_MS = 15_000;
+const MAX_SPEC_BYTES = 25 * 1024 * 1024;
+const MAX_TS_BYTES = 2 * 1024 * 1024;
+const MAX_CHANGESET_BYTES = 8 * 1024;
+const MAX_PR_BODY_CHARS = 60_000;
+
+const SAFE_PATH_SEGMENT = /^(?!\.{1,2}$)[A-Za-z0-9_.-]+$/;
+const SAFE_TS_FILENAME = /^[A-Za-z0-9_.-]+\.ts$/;
+
+export const ALLOWED_ALPACA_HOSTS = new Set([
+    "api.alpaca.markets",
+    "paper-api.alpaca.markets",
+    "data.alpaca.markets",
+    "data.sandbox.alpaca.markets",
+    "stream.data.alpaca.markets",
+    "stream.data.sandbox.alpaca.markets",
+]);
+
+const UNSAFE_CONTROL_OR_BIDI =
+    /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/;
+
+const ALLOWED_GENERATED_MODULE =
+    /^(?:\.\/(?:apis\/index|models\/index|[A-Za-z0-9_.-]+)|\.\.\/(?:runtime|models\/index))$/;
+
+const FORBIDDEN_LEXICAL_GLOBALS = new Set([
+    "fetch",
+    "XMLHttpRequest",
+    "WebSocket",
+    "EventSource",
+    "process",
+    "globalThis",
+    "global",
+    "window",
+    "document",
+    "navigator",
+    "Deno",
+    "Bun",
+    "eval",
+    "Function",
+    "RegExp",
+    "Proxy",
+    "Reflect",
+    "Buffer",
+    "child_process",
+    "atob",
+    "setTimeout",
+    "setInterval",
+    "setImmediate",
+    "importScripts",
+    "require",
+]);
+
+const FORBIDDEN_MEMBER_NAMES = new Set(["constructor", "__proto__"]);
+
+const MAX_SPEC_JSON_DEPTH = 64;
+const FORBIDDEN_JSON_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const RESERVED_EXTENSION_PREFIXES = ["x-ts-", "x-typescript-fetch-"];
+const SPEC_NAME_KEYED_MAPS = new Set([
+    "properties",
+    "patternProperties",
+    "responses",
+    "content",
+    "headers",
+    "encoding",
+    "schemas",
+    "requestBodies",
+    "variables",
+    "links",
+    "callbacks",
+    "securitySchemes",
+    "mapping",
+]);
+const SPEC_HTTP_METHODS = new Set([
+    "get",
+    "put",
+    "post",
+    "delete",
+    "options",
+    "head",
+    "patch",
+    "trace",
+]);
+const LOCAL_REF_PATTERN = /^#\/[A-Za-z0-9_~./%-]+$/;
+const SAFE_SPEC_PATH_PATTERN =
+    /^\/(?![/\\])(?:[A-Za-z0-9._~:-]+|\{[A-Za-z0-9_.-]+\})(?:\/(?:[A-Za-z0-9._~:-]+|\{[A-Za-z0-9_.-]+\}))*\/?$/;
+
+const TRIAGE_LABELS = [
+    {
+        name: "openapi-drift",
+        color: "0E8A16",
+        description: "OpenAPI pin/generated drift adopt",
+    },
+    {
+        name: "openapi-adopt",
+        color: "1D76DB",
+        description: "Automated OpenAPI adopt PR",
+    },
+    {
+        name: "breaking",
+        color: "D93F0B",
+        description: "Generated TypeScript SDK compatibility changes detected",
+    },
+    {
+        name: "sdk-build-failure",
+        color: "B60205",
+        description: "Adopted SDK does not compile or pass verification",
+    },
+    {
+        name: "openapi-adopt-failed",
+        color: "B60205",
+        description: "OpenAPI adoption failed overlay, contract, or codegen checks",
+    },
+];
+
+function parseRepository(repository) {
+    if (typeof repository !== "string") {
+        throw new Error(
+            "Missing GitHub repository identifier (expected owner/repo).",
+        );
+    }
+    const parts = repository.trim().split("/");
+    if (
+        parts.length !== 2 ||
+        !SAFE_PATH_SEGMENT.test(parts[0]) ||
+        !SAFE_PATH_SEGMENT.test(parts[1])
+    ) {
+        throw new Error(
+            `Invalid GitHub repository identifier "${repository}" (expected owner/repo).`,
+        );
+    }
+    return { owner: parts[0], repo: parts[1] };
+}
+
+function normalizeRepoPath(relPath) {
+    if (typeof relPath !== "string" || relPath.length === 0) {
+        return null;
+    }
+    if (relPath.includes("\\") || relPath.includes("\0") || relPath.startsWith("/")) {
+        return null;
+    }
+    const normalized = posix.normalize(relPath);
+    if (
+        normalized !== relPath ||
+        normalized === "." ||
+        normalized.startsWith("../") ||
+        normalized.includes("/../")
+    ) {
+        return null;
+    }
+    return normalized;
+}
+
+export function isAllowedDeletionPath(relPath) {
+    const p = normalizeRepoPath(relPath);
+    if (!p) return false;
+    const match = /^src\/(trading|market-data)\/(apis|models)\/([^/]+)$/.exec(p);
+    if (!match) return false;
+    const filename = match[3];
+    if (filename === "runtime.ts" || filename === "index.ts") return false;
+    return SAFE_TS_FILENAME.test(filename);
+}
+
+export function isAllowedStagedPath(relPath, { allowChangeset = false } = {}) {
+    const p = normalizeRepoPath(relPath);
+    if (!p) return false;
+    if (
+        p === "tooling/specs/trading-api.json" ||
+        p === "tooling/specs/market-data-api.json"
+    ) {
+        return true;
+    }
+    if (
+        p === "src/trading/index.ts" ||
+        p === "src/market-data/index.ts" ||
+        p === "src/trading/.openapi-generator/FILES" ||
+        p === "src/market-data/.openapi-generator/FILES"
+    ) {
+        return true;
+    }
+    if (p === ".changeset/openapi-adopt.md") {
+        return allowChangeset;
+    }
+    const match = /^src\/(trading|market-data)\/(apis|models)\/([^/]+)$/.exec(p);
+    if (!match) return false;
+    const filename = match[3];
+    if (filename === "runtime.ts") return false;
+    return SAFE_TS_FILENAME.test(filename);
+}
+
+/**
+ * Zero-dependency single-pass JS/TS tokenizer for Job 2's independent artifact
+ * audit. Rejects `/` (regex literals / division) and `\` (Unicode escapes)
+ * outside comments and string/template literals so parser-differential and
+ * identifier-escape bypasses fail closed.
+ */
+function tokenizeTypeScript(relPath, source) {
+    const tokens = [];
+    const templateBraceStack = [];
+    let i = 0;
+    const len = source.length;
+
+    const decodeEscape = (escPos) => {
+        const next = source[escPos];
+        if (next === undefined) {
+            throw new Error(
+                `Security audit failed for ${relPath}: trailing backslash at end of file.`,
+            );
+        }
+        if (next === "x" || next === "u") {
+            throw new Error(
+                `Security audit failed for ${relPath}: hex or Unicode escape sequence (\\${next}) is forbidden in generated literals.`,
+            );
+        }
+        if (next === "n") return "\n";
+        if (next === "r") return "\r";
+        if (next === "t") return "\t";
+        return next;
+    };
+
+    const readTemplateChunk = (startAfterDelim, isHead) => {
+        let value = "";
+        let cur = startAfterDelim;
+        while (cur < len) {
+            const c = source[cur];
+            if (c === "\\") {
+                value += decodeEscape(cur + 1);
+                cur += 2;
+                continue;
+            }
+            if (c === "`") {
+                tokens.push({
+                    type: isHead ? "template_nosub" : "template_tail",
+                    value,
+                });
+                return cur + 1;
+            }
+            if (c === "$" && source[cur + 1] === "{") {
+                tokens.push({
+                    type: isHead ? "template_head" : "template_middle",
+                    value,
+                });
+                templateBraceStack.push(0);
+                return cur + 2;
+            }
+            value += c;
+            cur += 1;
+        }
+        throw new Error(
+            `Security audit failed for ${relPath}: unterminated template literal.`,
+        );
+    };
+
+    while (i < len) {
+        const ch = source[i];
+        const next = source[i + 1];
+
+        if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n") {
+            i += 1;
+            continue;
+        }
+        if (ch === "/" && next === "/") {
+            i += 2;
+            while (i < len && source[i] !== "\n") i += 1;
+            continue;
+        }
+        if (ch === "/" && next === "*") {
+            i += 2;
+            let closed = false;
+            while (i < len) {
+                if (source[i] === "*" && source[i + 1] === "/") {
+                    i += 2;
+                    closed = true;
+                    break;
+                }
+                i += 1;
+            }
+            if (!closed) {
+                throw new Error(
+                    `Security audit failed for ${relPath}: unterminated block comment.`,
+                );
+            }
+            continue;
+        }
+        if (ch === "/") {
+            throw new Error(
+                `Security audit failed for ${relPath}: slash or regex literal outside comments/strings is forbidden.`,
+            );
+        }
+        if (ch === "\\") {
+            throw new Error(
+                `Security audit failed for ${relPath}: backslash escape outside strings/comments is forbidden.`,
+            );
+        }
+        if (ch === "'" || ch === '"') {
+            const quote = ch;
+            let value = "";
+            i += 1;
+            let closed = false;
+            while (i < len) {
+                const c = source[i];
+                if (c === "\\") {
+                    value += decodeEscape(i + 1);
+                    i += 2;
+                    continue;
+                }
+                if (c === "\n" || c === "\r") {
+                    break;
+                }
+                if (c === quote) {
+                    i += 1;
+                    closed = true;
+                    break;
+                }
+                value += c;
+                i += 1;
+            }
+            if (!closed) {
+                throw new Error(
+                    `Security audit failed for ${relPath}: unterminated string literal.`,
+                );
+            }
+            tokens.push({ type: "string", value });
+            continue;
+        }
+        if (ch === "`") {
+            i = readTemplateChunk(i + 1, true);
+            continue;
+        }
+        if (ch === "{" && templateBraceStack.length > 0) {
+            templateBraceStack[templateBraceStack.length - 1] += 1;
+            tokens.push({ type: "punct", value: "{" });
+            i += 1;
+            continue;
+        }
+        if (ch === "}" && templateBraceStack.length > 0) {
+            const depth = templateBraceStack[templateBraceStack.length - 1];
+            if (depth === 0) {
+                templateBraceStack.pop();
+                i = readTemplateChunk(i + 1, false);
+                continue;
+            }
+            templateBraceStack[templateBraceStack.length - 1] = depth - 1;
+            tokens.push({ type: "punct", value: "}" });
+            i += 1;
+            continue;
+        }
+        if (/[A-Za-z_$]/.test(ch)) {
+            let end = i + 1;
+            while (end < len && /[A-Za-z0-9_$]/.test(source[end])) end += 1;
+            tokens.push({ type: "ident", value: source.slice(i, end) });
+            i = end;
+            continue;
+        }
+        if (/[0-9]/.test(ch)) {
+            let end = i + 1;
+            while (end < len && /[A-Za-z0-9_.]/.test(source[end])) end += 1;
+            tokens.push({ type: "number", value: source.slice(i, end) });
+            i = end;
+            continue;
+        }
+        const three = source.slice(i, i + 3);
+        if (three === "..." || three === "===" || three === "!==") {
+            tokens.push({ type: "punct", value: three });
+            i += 3;
+            continue;
+        }
+        const two = source.slice(i, i + 2);
+        if (
+            two === "==" ||
+            two === "!=" ||
+            two === "<=" ||
+            two === ">=" ||
+            two === "=>" ||
+            two === "&&" ||
+            two === "||" ||
+            two === "??" ||
+            two === "?."
+        ) {
+            tokens.push({ type: "punct", value: two });
+            i += 2;
+            continue;
+        }
+        tokens.push({ type: "punct", value: ch });
+        i += 1;
+    }
+
+    return tokens;
+}
+
+function isStringLikeToken(tok) {
+    return (
+        tok?.type === "string" ||
+        tok?.type === "template_nosub" ||
+        tok?.type === "template_head" ||
+        tok?.type === "template_middle" ||
+        tok?.type === "template_tail"
+    );
+}
+
+function assertAllowedModuleToken(relPath, tok) {
+    if (tok?.type !== "string" || !ALLOWED_GENERATED_MODULE.test(tok.value)) {
+        throw new Error(
+            `Security audit failed for ${relPath}: disallowed module specifier "${String(tok?.value ?? "")}".`,
+        );
+    }
+}
+
+function skipBalancedBraceList(relPath, tokens, openBraceIdx) {
+    if (tokens[openBraceIdx]?.value !== "{") {
+        throw new Error(
+            `Security audit failed for ${relPath}: malformed brace list in import/export.`,
+        );
+    }
+    let j = openBraceIdx + 1;
+    while (j < tokens.length && tokens[j].value !== "}") {
+        if (tokens[j].value === "{" || tokens[j].value === ";") {
+            throw new Error(
+                `Security audit failed for ${relPath}: nested braces or semicolon inside import/export specifier list.`,
+            );
+        }
+        j += 1;
+    }
+    if (j >= tokens.length) {
+        throw new Error(
+            `Security audit failed for ${relPath}: unclosed brace list in import/export.`,
+        );
+    }
+    return j + 1;
+}
+
+/**
+ * Independent zero-dependency lexical audit for generated `.ts` files in Job 2.
+ */
+export function lexicalAuditTypeScript(relPath, source) {
+    if (UNSAFE_CONTROL_OR_BIDI.test(source)) {
+        throw new Error(
+            `Security audit failed for ${relPath}: contains disallowed control or Unicode BiDi character.`,
+        );
+    }
+
+    const tokens = tokenizeTypeScript(relPath, source);
+
+    for (let i = 0; i < tokens.length; i += 1) {
+        const tok = tokens[i];
+        const prev = tokens[i - 1];
+
+        // 1. Validate string & template literal contents (URL hosts, __proto__/constructor, literal concatenation).
+        if (isStringLikeToken(tok)) {
+            if (FORBIDDEN_MEMBER_NAMES.has(tok.value)) {
+                throw new Error(
+                    `Security audit failed for ${relPath}: forbidden literal "${tok.value}".`,
+                );
+            }
+            if (/^(?:https?:\/\/|wss?:\/\/|\/\/)/i.test(tok.value.trim())) {
+                const rawUrl = tok.value.trim();
+                let parsed;
+                try {
+                    parsed = new URL(rawUrl);
+                } catch {
+                    throw new Error(
+                        `Security audit failed for ${relPath}: malformed or protocol-relative URL literal "${rawUrl}".`,
+                    );
+                }
+                if (
+                    parsed.protocol !== "https:" ||
+                    !ALLOWED_ALPACA_HOSTS.has(parsed.hostname.toLowerCase())
+                ) {
+                    throw new Error(
+                        `Security audit failed for ${relPath}: URL literal "${rawUrl}" is outside allowlisted Alpaca HTTPS hosts.`,
+                    );
+                }
+            }
+            if (
+                tokens[i + 1]?.value === "+" &&
+                isStringLikeToken(tokens[i + 2])
+            ) {
+                throw new Error(
+                    `Security audit failed for ${relPath}: string literal concatenation is forbidden.`,
+                );
+            }
+            continue;
+        }
+
+        if (tok.type !== "ident") continue;
+
+        // 2. Reject prototype / Function-constructor member names anywhere (including after `.`).
+        if (FORBIDDEN_MEMBER_NAMES.has(tok.value)) {
+            throw new Error(
+                `Security audit failed for ${relPath}: forbidden construct "${tok.value}".`,
+            );
+        }
+
+        // 3. Reject `new.target`.
+        if (
+            tok.value === "new" &&
+            tokens[i + 1]?.value === "." &&
+            tokens[i + 2]?.value === "target"
+        ) {
+            throw new Error(
+                `Security audit failed for ${relPath}: forbidden meta-property "new.target".`,
+            );
+        }
+
+        // 4. Validate `import` declarations, dynamic `import()`, and `import.meta` (whitespace-independent).
+        if (tok.value === "import" && prev?.value !== ".") {
+            const after = tokens[i + 1];
+            if (after?.value === "(") {
+                throw new Error(
+                    `Security audit failed for ${relPath}: forbidden construct "import(".`,
+                );
+            }
+            if (after?.value === ".") {
+                throw new Error(
+                    `Security audit failed for ${relPath}: forbidden construct "import.meta".`,
+                );
+            }
+            if (after?.type === "string") {
+                assertAllowedModuleToken(relPath, after);
+                continue;
+            }
+            let j = i + 1;
+            if (tokens[j]?.type === "ident" && tokens[j].value === "type" && tokens[j + 1]?.value !== "from") {
+                j += 1;
+            }
+            while (j < tokens.length && !(tokens[j].type === "ident" && tokens[j].value === "from")) {
+                const cur = tokens[j];
+                if (cur.value === "{") {
+                    j = skipBalancedBraceList(relPath, tokens, j);
+                    continue;
+                }
+                if (
+                    cur.type === "ident" ||
+                    cur.value === "*" ||
+                    cur.value === ","
+                ) {
+                    j += 1;
+                    continue;
+                }
+                throw new Error(
+                    `Security audit failed for ${relPath}: unsupported or malformed import syntax near "${cur.value}".`,
+                );
+            }
+            if (j >= tokens.length) {
+                throw new Error(
+                    `Security audit failed for ${relPath}: unterminated import declaration.`,
+                );
+            }
+            assertAllowedModuleToken(relPath, tokens[j + 1]);
+            continue;
+        }
+
+        // 5. Validate `export * from <spec>` and `export [type] { ... } from <spec>` without crossing into function/class bodies.
+        if (tok.value === "export" && prev?.value !== ".") {
+            let j = i + 1;
+            if (tokens[j]?.value === "*") {
+                j += 1;
+                if (tokens[j]?.type === "ident" && tokens[j].value === "as") {
+                    if (tokens[j + 1]?.type !== "ident") {
+                        throw new Error(
+                            `Security audit failed for ${relPath}: malformed "export * as" clause.`,
+                        );
+                    }
+                    j += 2;
+                }
+                if (!(tokens[j]?.type === "ident" && tokens[j].value === "from")) {
+                    throw new Error(
+                        `Security audit failed for ${relPath}: malformed "export *" declaration.`,
+                    );
+                }
+                assertAllowedModuleToken(relPath, tokens[j + 1]);
+                continue;
+            }
+            if (tokens[j]?.type === "ident" && tokens[j].value === "type" && tokens[j + 1]?.value === "{") {
+                j += 1;
+            }
+            if (tokens[j]?.value === "{") {
+                const afterBrace = skipBalancedBraceList(relPath, tokens, j);
+                if (tokens[afterBrace]?.type === "ident" && tokens[afterBrace].value === "from") {
+                    assertAllowedModuleToken(relPath, tokens[afterBrace + 1]);
+                }
+            }
+            continue;
+        }
+
+        // 6. Validate `urlPath = ...` assignments.
+        if (tok.value === "urlPath" && tokens[i + 1]?.value === "=") {
+            const rhs = tokens[i + 2];
+            const isReplaceCall =
+                rhs?.type === "ident" &&
+                rhs.value === "urlPath" &&
+                tokens[i + 3]?.value === "." &&
+                tokens[i + 4]?.type === "ident" &&
+                tokens[i + 4]?.value === "replace" &&
+                tokens[i + 5]?.value === "(";
+            if (!isReplaceCall) {
+                const isSafeLiteral =
+                    (rhs?.type === "template_nosub" || rhs?.type === "string") &&
+                    /^\/(?![/\\])/.test(rhs.value);
+                if (!isSafeLiteral) {
+                    throw new Error(
+                        `Security audit failed for ${relPath}: unsafe urlPath assignment.`,
+                    );
+                }
+            }
+        }
+
+        // 7. Reject forbidden free global identifiers (matching tooling/src/generatedCodeAudit.ts).
+        if (prev?.value !== "." && FORBIDDEN_LEXICAL_GLOBALS.has(tok.value)) {
+            throw new Error(
+                `Security audit failed for ${relPath}: forbidden construct "${tok.value}".`,
+            );
+        }
+    }
+}
+
+/**
+ * Reject duplicate keys within any JSON object before `JSON.parse` collapses
+ * them on a last-key-wins basis (preventing parser-differential smuggling
+ * between V8 and Java's OpenAPI parser).
+ */
+function assertNoDuplicateJsonKeys(relPath, raw) {
+    const stack = [];
+    const len = raw.length;
+    let i = 0;
+
+    while (i < len) {
+        const ch = raw[i];
+        if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n") {
+            i += 1;
+            continue;
+        }
+        if (ch === "{") {
+            if (stack.length >= MAX_SPEC_JSON_DEPTH + 1) {
+                throw new Error(
+                    `Security audit failed for ${relPath}: spec exceeds maximum nesting depth of ${MAX_SPEC_JSON_DEPTH}.`,
+                );
+            }
+            stack.push({ type: "obj", keys: new Set(), expectKey: true });
+            i += 1;
+            continue;
+        }
+        if (ch === "[") {
+            if (stack.length >= MAX_SPEC_JSON_DEPTH + 1) {
+                throw new Error(
+                    `Security audit failed for ${relPath}: spec exceeds maximum nesting depth of ${MAX_SPEC_JSON_DEPTH}.`,
+                );
+            }
+            stack.push({ type: "arr" });
+            i += 1;
+            continue;
+        }
+        if (ch === "}" || ch === "]") {
+            stack.pop();
+            i += 1;
+            continue;
+        }
+        if (ch === ",") {
+            const top = stack[stack.length - 1];
+            if (top?.type === "obj") top.expectKey = true;
+            i += 1;
+            continue;
+        }
+        if (ch === ":") {
+            const top = stack[stack.length - 1];
+            if (top?.type === "obj") top.expectKey = false;
+            i += 1;
+            continue;
+        }
+        if (ch === '"') {
+            const start = i;
+            i += 1;
+            while (i < len) {
+                const c = raw[i];
+                if (c === "\\") {
+                    i += 2;
+                    continue;
+                }
+                if (c === '"') {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            const top = stack[stack.length - 1];
+            if (top?.type === "obj" && top.expectKey) {
+                let decoded;
+                try {
+                    decoded = JSON.parse(raw.slice(start, i));
+                } catch (err) {
+                    throw new Error(
+                        `Security audit failed for ${relPath}: invalid JSON key (${err instanceof Error ? err.message : String(err)}).`,
+                    );
+                }
+                if (top.keys.has(decoded)) {
+                    throw new Error(
+                        `Security audit failed for ${relPath}: duplicate JSON object key "${decoded}".`,
+                    );
+                }
+                top.keys.add(decoded);
+            }
+            continue;
+        }
+        i += 1;
+    }
+}
+
+function assertAllowedSpecServers(relPath, servers, location) {
+    if (servers === undefined) return;
+    if (!Array.isArray(servers)) {
+        throw new Error(
+            `Security audit failed for ${relPath}: ${location} must be an array.`,
+        );
+    }
+    for (let idx = 0; idx < servers.length; idx += 1) {
+        const entry = servers[idx];
+        if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+            throw new Error(
+                `Security audit failed for ${relPath}: ${location}[${idx}] must be an object.`,
+            );
+        }
+        const rawUrl = entry.url;
+        if (
+            typeof rawUrl !== "string" ||
+            rawUrl.length === 0 ||
+            UNSAFE_CONTROL_OR_BIDI.test(rawUrl) ||
+            /[{}'"`\\\s]/.test(rawUrl)
+        ) {
+            throw new Error(
+                `Security audit failed for ${relPath}: invalid server url at ${location}[${idx}].url.`,
+            );
+        }
+        let parsed;
+        try {
+            parsed = new URL(rawUrl);
+        } catch {
+            throw new Error(
+                `Security audit failed for ${relPath}: malformed server url "${rawUrl}" at ${location}[${idx}].url.`,
+            );
+        }
+        if (
+            parsed.protocol !== "https:" ||
+            parsed.username !== "" ||
+            parsed.password !== "" ||
+            parsed.search !== "" ||
+            parsed.hash !== "" ||
+            !ALLOWED_ALPACA_HOSTS.has(parsed.hostname.toLowerCase())
+        ) {
+            throw new Error(
+                `Security audit failed for ${relPath}: server url "${rawUrl}" is outside allowlisted Alpaca HTTPS hosts.`,
+            );
+        }
+    }
+}
+
+export function validatePinnedSpecJson(relPath, raw) {
+    if (UNSAFE_CONTROL_OR_BIDI.test(raw)) {
+        throw new Error(
+            `Security audit failed for ${relPath}: spec contains disallowed control or BiDi character.`,
+        );
+    }
+    assertNoDuplicateJsonKeys(relPath, raw);
+
+    let parsed;
+    try {
+        parsed = JSON.parse(raw);
+    } catch (err) {
+        throw new Error(
+            `Security audit failed for ${relPath}: invalid JSON (${err instanceof Error ? err.message : String(err)}).`,
+        );
+    }
+    if (
+        !parsed ||
+        typeof parsed !== "object" ||
+        Array.isArray(parsed) ||
+        typeof parsed.openapi !== "string" ||
+        !parsed.paths ||
+        typeof parsed.paths !== "object" ||
+        Array.isArray(parsed.paths)
+    ) {
+        throw new Error(
+            `Security audit failed for ${relPath}: document is not a valid OpenAPI object.`,
+        );
+    }
+
+    const walk = (node, depth, inNameKeyedMap) => {
+        if (depth > MAX_SPEC_JSON_DEPTH) {
+            throw new Error(
+                `Security audit failed for ${relPath}: spec exceeds maximum nesting depth of ${MAX_SPEC_JSON_DEPTH}.`,
+            );
+        }
+        if (typeof node === "string") {
+            if (UNSAFE_CONTROL_OR_BIDI.test(node)) {
+                throw new Error(
+                    `Security audit failed for ${relPath}: spec contains disallowed control or BiDi character.`,
+                );
+            }
+            return;
+        }
+        if (Array.isArray(node)) {
+            for (const item of node) {
+                walk(item, depth + 1, false);
+            }
+            return;
+        }
+        if (!node || typeof node !== "object") return;
+
+        for (const key of Object.getOwnPropertyNames(node)) {
+            if (UNSAFE_CONTROL_OR_BIDI.test(key)) {
+                throw new Error(
+                    `Security audit failed for ${relPath}: spec contains disallowed control or BiDi character in key.`,
+                );
+            }
+            if (FORBIDDEN_JSON_KEYS.has(key)) {
+                throw new Error(
+                    `Security audit failed for ${relPath}: spec contains forbidden prototype-pollution key "${key}".`,
+                );
+            }
+            const value = node[key];
+            if (!inNameKeyedMap) {
+                if (RESERVED_EXTENSION_PREFIXES.some((prefix) => key.startsWith(prefix))) {
+                    throw new Error(
+                        `Security audit failed for ${relPath}: raw pinned spec must not contain x-ts-* or x-typescript-fetch-* extensions ("${key}").`,
+                    );
+                }
+                if (key === "$ref") {
+                    if (
+                        typeof value !== "string" ||
+                        !LOCAL_REF_PATTERN.test(value) ||
+                        value.includes("..")
+                    ) {
+                        throw new Error(
+                            `Security audit failed for ${relPath}: only local JSON pointer $refs (#/...) are allowed (received ${JSON.stringify(value)}).`,
+                        );
+                    }
+                }
+                if (
+                    (key === "description" || key === "summary" || key === "title") &&
+                    typeof value === "string" &&
+                    value.includes("*/")
+                ) {
+                    throw new Error(
+                        `Security audit failed for ${relPath}: ${key} contains comment-closing sequence "*/".`,
+                    );
+                }
+            }
+            walk(value, depth + 1, !inNameKeyedMap && SPEC_NAME_KEYED_MAPS.has(key));
+        }
+    };
+
+    walk(parsed, 0, false);
+
+    assertAllowedSpecServers(relPath, parsed.servers, "servers");
+    for (const pathKey of Object.getOwnPropertyNames(parsed.paths)) {
+        if (
+            !SAFE_SPEC_PATH_PATTERN.test(pathKey) ||
+            pathKey.split("/").some((seg) => seg === "." || seg === "..")
+        ) {
+            throw new Error(
+                `Security audit failed for ${relPath}: unsafe OpenAPI path key ${JSON.stringify(pathKey)}.`,
+            );
+        }
+        const pathItem = parsed.paths[pathKey];
+        if (!pathItem || typeof pathItem !== "object" || Array.isArray(pathItem)) continue;
+        assertAllowedSpecServers(relPath, pathItem.servers, `paths[${pathKey}].servers`);
+        for (const method of Object.getOwnPropertyNames(pathItem)) {
+            if (!SPEC_HTTP_METHODS.has(method)) continue;
+            const op = pathItem[method];
+            if (op && typeof op === "object" && !Array.isArray(op)) {
+                assertAllowedSpecServers(
+                    relPath,
+                    op.servers,
+                    `paths[${pathKey}].${method}.servers`,
+                );
+            }
+        }
+    }
+}
+
+export function validateAutoChangeset(raw, expectedBump) {
+    if (typeof raw !== "string" || raw.length === 0 || raw.length > MAX_CHANGESET_BYTES) {
+        throw new Error("Invalid auto-changeset size.");
+    }
+    if (UNSAFE_CONTROL_OR_BIDI.test(raw)) {
+        throw new Error("Auto-changeset contains disallowed control or BiDi character.");
+    }
+    const normalized = raw.replace(/\r\n/g, "\n");
+    const match =
+        /^---\n"@alpacahq\/alpaca-trade-api": (minor|patch)\n---\n\n([\s\S]+)\n$/.exec(
+            normalized,
+        );
+    if (!match) {
+        throw new Error(
+            "Auto-changeset failed strict frontmatter validation (only minor/patch for @alpacahq/alpaca-trade-api allowed).",
+        );
+    }
+    const bump = match[1];
+    const body = match[2].trim();
+    if (expectedBump && bump !== expectedBump) {
+        throw new Error(
+            `Auto-changeset bump "${bump}" does not match classified semver "${expectedBump}".`,
+        );
+    }
+    const lines = body.split("\n");
+    if (lines.length === 0 || lines.length > 20) {
+        throw new Error("Auto-changeset body must be 1 to 20 lines.");
+    }
+    for (const line of lines) {
+        if (/^\s*#/.test(line)) {
+            throw new Error(
+                "Auto-changeset body must not contain Markdown headings (#).",
+            );
+        }
+        if (/[<>@]/.test(line) || /\[[^\]]+\]\([^)]+\)/.test(line)) {
+            throw new Error(
+                "Auto-changeset body must not contain HTML, @mentions, or Markdown links.",
+            );
+        }
+    }
+    return { bump, body };
+}
+
+export function computeDraftDecision({
+    changed,
+    sdkBreaking,
+    adoptFailed,
+    sdkBuildFailed,
+}) {
+    const compatIncomplete = Boolean(changed) && typeof sdkBreaking !== "boolean";
+    const draft =
+        sdkBreaking === true ||
+        Boolean(adoptFailed) ||
+        Boolean(sdkBuildFailed) ||
+        compatIncomplete;
+    return { draft, compatIncomplete };
+}
+
+function sanitizePrMarkdown(text) {
+    return String(text ?? "")
+        .replace(UNSAFE_CONTROL_OR_BIDI, "")
+        .replace(/(^|[^A-Za-z0-9_])@([A-Za-z0-9-]+)/g, "$1@\\$2");
+}
+
+export function computeTreeDigest(fileEntries, deletions) {
+    const hash = createHash("sha256");
+    for (const { path: relPath, content } of [...fileEntries].sort((a, b) =>
+        a.path.localeCompare(b.path),
+    )) {
+        hash.update(`F:${relPath}\0`);
+        hash.update(content);
+        hash.update("\0");
+    }
+    for (const delPath of [...deletions].sort()) {
+        hash.update(`D:${delPath}\0`);
+    }
+    return hash.digest("hex");
+}
+
+export function extractTreeDigestMarker(body) {
+    if (typeof body !== "string") return null;
+    const match = /<!--\s*openapi-adopt-tree:([0-9a-f]{64})\s*-->/.exec(body);
+    return match ? match[1] : null;
+}
+
+export function formatPrTitle({ adoptFailed, draft }) {
+    if (adoptFailed) {
+        return "chore(openapi): adopt upstream OpenAPI specs (broken: needs repair)";
+    }
+    if (draft) {
+        return "chore(openapi): adopt upstream OpenAPI specs (draft: needs review)";
+    }
+    return "chore(openapi): adopt upstream OpenAPI specs";
+}
+
+export function buildPrBody({
+    changed,
+    sdkBreaking,
+    openapiBreaking,
+    adoptFailed,
+    sdkBuildFailed,
+    compatIncomplete,
+    draft,
+    semver,
+    hasChangeset,
+    sdkBuildReport,
+    adoptReport,
+    sdkCompatReport,
+    treeDigest,
+    runUrl,
+}) {
+    const lines = [];
+    if (sdkBreaking === true) {
+        lines.push(
+            "Automated OpenAPI adopt with **breaking TypeScript SDK compatibility changes**.",
+        );
+    } else if (sdkBreaking === false) {
+        lines.push(
+            "Automated OpenAPI adopt with no breaking TypeScript SDK compatibility changes.",
+        );
+    } else if (compatIncomplete) {
+        lines.push(
+            "Automated OpenAPI adopt; TypeScript SDK compatibility classification **did not complete**.",
+        );
+    } else {
+        lines.push(
+            "Automated OpenAPI adopt with no spec or generated TypeScript changes to classify.",
+        );
+    }
+    lines.push("");
+
+    if (openapiBreaking) {
+        lines.push(
+            "The upstream OpenAPI classifier also found contract changes; they are included below as diagnostic context.",
+            "",
+        );
+    }
+
+    if (adoptFailed) {
+        lines.push(
+            "> [!WARNING]",
+            "> OpenAPI regeneration failed during adopt (overlay drift, custom contract failure, or generator error).",
+            "> Candidate pins and any surviving generated output have been retained on this branch for repair.",
+            "",
+        );
+    }
+
+    if (hasChangeset) {
+        lines.push(
+            `Included \`.changeset/openapi-adopt.md\` (\`${semver}\`). Merging this PR will propose a release through \`.github/workflows/release.yaml\`.`,
+            "",
+        );
+    } else if (!draft && changed && semver === "none") {
+        lines.push(
+            "No `.changeset/openapi-adopt.md` was generated because shipped runtime JS and public TypeScript declarations did not change (pin or documentation catch-up only).",
+            "",
+        );
+    } else if (draft) {
+        lines.push(
+            "No `.changeset/openapi-adopt.md` was generated because this PR is a **draft**. Add a changeset after reviewing/wiring any breaking or build changes.",
+            "",
+        );
+    }
+
+    if (sdkBuildReport) {
+        lines.push(sanitizePrMarkdown(sdkBuildReport.trim()), "");
+    }
+
+    if (draft) {
+        lines.push(
+            "Opened as a **draft**. Review the reports and generated diff carefully before marking ready to merge.",
+            "",
+        );
+    } else {
+        lines.push(
+            "A maintainer must click **Approve and run** on the PR's CI workflow and complete CODEOWNERS review before merging.",
+            "",
+        );
+    }
+
+    if (runUrl) {
+        lines.push(`Workflow run: ${runUrl}`, "");
+    }
+
+    if (adoptReport) {
+        lines.push(sanitizePrMarkdown(adoptReport.trim()), "");
+    }
+    if (sdkCompatReport) {
+        lines.push(sanitizePrMarkdown(sdkCompatReport.trim()), "");
+    }
+
+    let body = lines.join("\n").trimEnd();
+    const marker = `\n\n<!-- openapi-adopt-tree:${treeDigest} -->\n`;
+    const budget = MAX_PR_BODY_CHARS - marker.length - 80;
+    if (body.length > budget) {
+        body = `${body.slice(0, budget)}\n\n_(Report truncated; see the workflow run for full details.)_`;
+    }
+    return `${body}${marker}`;
+}
+
+/**
+ * Inspect commits on an existing `bot/openapi-adopt` branch and return true if
+ * any commit was authored/committed by a human or modified files outside the
+ * bot allowlist. Protects maintainer repair commits from Monday force-pushes.
+ */
+export function hasHumanCommitsOnBranch(commitLines, touchedFiles) {
+    for (const line of commitLines) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        const [authorEmail, committerEmail] = trimmed.split("|");
+        if (authorEmail !== BOT_EMAIL || committerEmail !== BOT_EMAIL) {
+            return true;
+        }
+    }
+    for (const file of touchedFiles) {
+        const trimmed = file.trim();
+        if (!trimmed) continue;
+        if (!isAllowedStagedPath(trimmed, { allowChangeset: true })) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function runGit(args, { cwd, token, trim = true } = {}) {
+    const fullArgs = [];
+    if (token) {
+        const basic = Buffer.from(`x-access-token:${token}`).toString("base64");
+        fullArgs.push(
+            "-c",
+            `http.https://github.com/.extraheader=AUTHORIZATION: basic ${basic}`,
+        );
+    }
+    fullArgs.push(...args);
+    const res = spawnSync("git", fullArgs, {
+        cwd,
+        encoding: "utf8",
+        shell: false,
+    });
+    if (res.error) throw res.error;
+    if (res.status !== 0) {
+        throw new Error(
+            `git ${args[0] ?? ""} failed (exit ${res.status}): ${(res.stderr || res.stdout || "").trim()}`,
+        );
+    }
+    const out = String(res.stdout ?? "");
+    return trim ? out.trim() : out;
+}
+
+function githubHeaders(token, extra = {}) {
+    return {
+        Accept: "application/vnd.github+json",
+        Authorization: `Bearer ${token}`,
+        "User-Agent": "@alpacahq/alpaca-trade-api-openapi-drift",
+        "X-GitHub-Api-Version": "2022-11-28",
+        ...extra,
+    };
+}
+
+async function githubRequest(
+    fetchImpl,
+    url,
+    token,
+    { method = "GET", body, allowStatuses = [] } = {},
+) {
+    const init = {
+        method,
+        redirect: "error",
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        headers: githubHeaders(
+            token,
+            body !== undefined ? { "Content-Type": "application/json" } : {},
+        ),
+    };
+    if (body !== undefined) {
+        init.body = JSON.stringify(body);
+    }
+    const res = await fetchImpl(url, init);
+    const text = await res.text();
+    let json = null;
+    if (text.length > 0) {
+        try {
+            json = JSON.parse(text);
+        } catch {
+            json = null;
+        }
+    }
+    if (!res.ok && !allowStatuses.includes(res.status)) {
+        throw new Error(
+            `GitHub API ${method} ${url} failed (${res.status}): ${text.slice(0, 500)}`,
+        );
+    }
+    return { status: res.status, ok: res.ok, json, text };
+}
+
+function assertRegularFile(fullPath, maxBytes) {
+    const stat = lstatSync(fullPath);
+    if (stat.isSymbolicLink() || !stat.isFile()) {
+        throw new Error(`Refusing non-regular file or symlink: ${fullPath}`);
+    }
+    if (stat.size > maxBytes) {
+        throw new Error(
+            `File ${fullPath} (${stat.size} bytes) exceeds max allowed ${maxBytes} bytes.`,
+        );
+    }
+}
+
+function readJsonIfExists(filePath) {
+    if (!existsSync(filePath)) return null;
+    assertRegularFile(filePath, 2 * 1024 * 1024);
+    return JSON.parse(readFileSync(filePath, "utf8"));
+}
+
+function readTextIfExists(filePath, maxBytes = 2 * 1024 * 1024) {
+    if (!existsSync(filePath)) return "";
+    assertRegularFile(filePath, maxBytes);
+    return readFileSync(filePath, "utf8");
+}
+
+function parsePorcelainStatus(porcelain) {
+    const modified = [];
+    const deleted = [];
+    for (const rawLine of porcelain.split("\n")) {
+        if (!rawLine) continue;
+        const code = rawLine.slice(0, 2);
+        let filePath = rawLine.slice(3);
+        if (filePath.includes(" -> ")) {
+            filePath = filePath.split(" -> ").at(-1);
+        }
+        // Strip optional git quoting around paths.
+        if (filePath.startsWith('"') && filePath.endsWith('"')) {
+            filePath = JSON.parse(filePath);
+        }
+        if (code.includes("D")) {
+            deleted.push(filePath);
+        } else {
+            modified.push(filePath);
+        }
+    }
+    return { modified: modified.sort(), deleted: deleted.sort() };
+}
+
+/**
+ * Job 1 subcommand: stage only allowlisted files + reports into `<bundleDir>`.
+ */
+export function stageBundle({
+    repoRoot,
+    reportDir,
+    bundleDir,
+    adoptFailed,
+    sdkBuildFailed,
+}) {
+    const adoptStatus = readJsonIfExists(
+        resolve(reportDir, "openapi-adopt-status.json"),
+    ) ?? {
+        adoptFailed: Boolean(adoptFailed),
+        breaking: false,
+        changed: false,
+        changedApis: [],
+    };
+    const sdkCompatStatus = readJsonIfExists(
+        resolve(reportDir, "sdk-api-compatibility-status.json"),
+    );
+
+    const effectiveAdoptFailed = Boolean(adoptFailed || adoptStatus.adoptFailed);
+    const effectiveSdkBuildFailed = Boolean(sdkBuildFailed);
+    const sdkBreaking =
+        typeof sdkCompatStatus?.breaking === "boolean"
+            ? sdkCompatStatus.breaking
+            : null;
+    const semver =
+        typeof sdkCompatStatus?.semver === "string" ? sdkCompatStatus.semver : "none";
+
+    const porcelain = runGit(
+        [
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+            "--",
+            "tooling/specs",
+            "src/trading",
+            "src/market-data",
+            ".changeset",
+        ],
+        { cwd: repoRoot, trim: false },
+    );
+    const { modified, deleted } = parsePorcelainStatus(porcelain);
+    const changed = Boolean(
+        adoptStatus.changed || modified.length > 0 || deleted.length > 0,
+    );
+
+    const { draft } = computeDraftDecision({
+        changed,
+        sdkBreaking,
+        adoptFailed: effectiveAdoptFailed,
+        sdkBuildFailed: effectiveSdkBuildFailed,
+    });
+    const allowChangeset = !draft && (semver === "minor" || semver === "patch");
+
+    rmSync(bundleDir, { recursive: true, force: true });
+    mkdirSync(resolve(bundleDir, "files"), { recursive: true });
+    mkdirSync(resolve(bundleDir, "reports"), { recursive: true });
+
+    const stagedFiles = [];
+    const fileEntries = [];
+    for (const relPath of modified) {
+        if (relPath === ".changeset/openapi-adopt.md" && !allowChangeset) {
+            continue;
+        }
+        if (!isAllowedStagedPath(relPath, { allowChangeset })) {
+            throw new Error(`Refusing to stage disallowed modified path: ${relPath}`);
+        }
+        const srcFull = resolve(repoRoot, relPath);
+        const maxBytes = relPath.endsWith(".json")
+            ? MAX_SPEC_BYTES
+            : relPath.endsWith(".md")
+              ? MAX_CHANGESET_BYTES
+              : MAX_TS_BYTES;
+        assertRegularFile(srcFull, maxBytes);
+        const dstFull = resolve(bundleDir, "files", relPath);
+        mkdirSync(dirname(dstFull), { recursive: true });
+        copyFileSync(srcFull, dstFull);
+        stagedFiles.push(relPath);
+        fileEntries.push({ path: relPath, content: readFileSync(srcFull) });
+    }
+
+    const stagedDeletions = [];
+    for (const relPath of deleted) {
+        if (!isAllowedDeletionPath(relPath)) {
+            throw new Error(`Refusing to stage disallowed deleted path: ${relPath}`);
+        }
+        stagedDeletions.push(relPath);
+    }
+
+    for (const reportName of [
+        "openapi-adopt-status.json",
+        "openapi-adopt-report.md",
+        "sdk-api-compatibility-status.json",
+        "sdk-api-compatibility-report.md",
+        "sdk-build-report.md",
+    ]) {
+        const src = resolve(reportDir, reportName);
+        if (existsSync(src)) {
+            assertRegularFile(src, 2 * 1024 * 1024);
+            copyFileSync(src, resolve(bundleDir, "reports", reportName));
+        }
+    }
+
+    const treeDigest = computeTreeDigest(fileEntries, stagedDeletions);
+    const manifest = {
+        schemaVersion: 1,
+        changed,
+        adoptFailed: effectiveAdoptFailed,
+        sdkBuildFailed: effectiveSdkBuildFailed,
+        openapiBreaking: Boolean(adoptStatus.breaking),
+        sdkBreaking,
+        semver,
+        changedApis: Array.isArray(adoptStatus.changedApis)
+            ? adoptStatus.changedApis.filter((a) => typeof a === "string")
+            : [],
+        files: stagedFiles,
+        deletions: stagedDeletions,
+        treeDigest,
+    };
+    writeFileSync(
+        resolve(bundleDir, "bundle-manifest.json"),
+        `${JSON.stringify(manifest, null, 2)}\n`,
+        "utf8",
+    );
+    return manifest;
+}
+
+/**
+ * Validate every staged file and deletion inside `<bundleDir>` before Job 2
+ * writes a single byte into the repository worktree.
+ */
+export function validateBundle(bundleDir) {
+    const manifest = readJsonIfExists(resolve(bundleDir, "bundle-manifest.json"));
+    if (!manifest || manifest.schemaVersion !== 1) {
+        throw new Error("Missing or invalid bundle-manifest.json (expected schemaVersion 1).");
+    }
+    const {
+        changed,
+        adoptFailed,
+        sdkBuildFailed,
+        sdkBreaking,
+        semver,
+        files,
+        deletions,
+    } = manifest;
+
+    if (!Array.isArray(files) || !Array.isArray(deletions)) {
+        throw new Error("bundle-manifest.json must include files and deletions arrays.");
+    }
+    if (changed && files.length === 0 && deletions.length === 0) {
+        throw new Error(
+            "bundle-manifest.json reports changed=true but contains no staged files or deletions.",
+        );
+    }
+
+    const { draft, compatIncomplete } = computeDraftDecision({
+        changed,
+        sdkBreaking,
+        adoptFailed,
+        sdkBuildFailed,
+    });
+    const allowChangeset = !draft && (semver === "minor" || semver === "patch");
+
+    const fileEntries = [];
+    for (const rawRel of files) {
+        const relPath = normalizeRepoPath(rawRel);
+        if (!relPath || !isAllowedStagedPath(relPath, { allowChangeset })) {
+            throw new Error(
+                `Bundle contains disallowed file path "${String(rawRel)}" (allowChangeset=${allowChangeset}).`,
+            );
+        }
+        const fullPath = resolve(bundleDir, "files", relPath);
+        const maxBytes = relPath.endsWith(".json")
+            ? MAX_SPEC_BYTES
+            : relPath.endsWith(".md")
+              ? MAX_CHANGESET_BYTES
+              : MAX_TS_BYTES;
+        assertRegularFile(fullPath, maxBytes);
+        const content = readFileSync(fullPath);
+        const text = content.toString("utf8");
+
+        if (relPath.endsWith(".ts")) {
+            lexicalAuditTypeScript(relPath, text);
+        } else if (relPath.endsWith(".json")) {
+            validatePinnedSpecJson(relPath, text);
+        } else if (relPath === ".changeset/openapi-adopt.md") {
+            validateAutoChangeset(text, semver);
+        } else if (relPath.endsWith("/.openapi-generator/FILES")) {
+            if (UNSAFE_CONTROL_OR_BIDI.test(text)) {
+                throw new Error(`Manifest ${relPath} contains disallowed control/BiDi chars.`);
+            }
+        }
+        fileEntries.push({ path: relPath, content });
+    }
+
+    const validatedDeletions = [];
+    for (const rawRel of deletions) {
+        const relPath = normalizeRepoPath(rawRel);
+        if (!relPath || !isAllowedDeletionPath(relPath)) {
+            throw new Error(`Bundle contains disallowed deletion path "${String(rawRel)}".`);
+        }
+        validatedDeletions.push(relPath);
+    }
+
+    const recomputedDigest = computeTreeDigest(fileEntries, validatedDeletions);
+    if (recomputedDigest !== manifest.treeDigest) {
+        throw new Error(
+            `Bundle treeDigest mismatch: manifest=${String(manifest.treeDigest)} actual=${recomputedDigest}`,
+        );
+    }
+
+    return {
+        manifest,
+        draft,
+        compatIncomplete,
+        allowChangeset,
+        fileEntries,
+        deletions: validatedDeletions,
+    };
+}
+
+async function setPrDraftState(fetchImpl, token, nodeId, wantDraft) {
+    const mutation = wantDraft
+        ? `mutation($id: ID!) { convertPullRequestToDraft(input: { pullRequestId: $id }) { pullRequest { isDraft } } }`
+        : `mutation($id: ID!) { markPullRequestReadyForReview(input: { pullRequestId: $id }) { pullRequest { isDraft } } }`;
+    const res = await githubRequest(
+        fetchImpl,
+        "https://api.github.com/graphql",
+        token,
+        {
+            method: "POST",
+            body: { query: mutation, variables: { id: nodeId } },
+        },
+    );
+    if (Array.isArray(res.json?.errors) && res.json.errors.length > 0) {
+        throw new Error(
+            `GraphQL draft toggle failed: ${JSON.stringify(res.json.errors)}`,
+        );
+    }
+}
+
+function computeDesiredTriageLabels({
+    adoptFailed,
+    sdkBreaking,
+    sdkBuildFailed,
+}) {
+    const desired = ["openapi-drift", "openapi-adopt"];
+    const remove = [];
+    if (adoptFailed) desired.push("openapi-adopt-failed");
+    else remove.push("openapi-adopt-failed");
+
+    if (sdkBreaking === true) desired.push("breaking");
+    else remove.push("breaking");
+
+    if (sdkBuildFailed) desired.push("sdk-build-failure");
+    else remove.push("sdk-build-failure");
+
+    return { desired, remove };
+}
+
+function prLabelsAlreadyMatch(prLabels, desired, remove) {
+    if (!Array.isArray(prLabels)) return false;
+    const present = new Set(
+        prLabels
+            .map((lbl) => (typeof lbl === "string" ? lbl : lbl?.name))
+            .filter((name) => typeof name === "string"),
+    );
+    return (
+        desired.every((name) => present.has(name)) &&
+        remove.every((name) => !present.has(name))
+    );
+}
+
+async function reconcileLabels(
+    fetchImpl,
+    repoApiBase,
+    token,
+    prNumber,
+    triageFlags,
+) {
+    for (const label of TRIAGE_LABELS) {
+        await githubRequest(fetchImpl, `${repoApiBase}/labels`, token, {
+            method: "POST",
+            body: label,
+            allowStatuses: [422],
+        });
+    }
+
+    const { desired, remove } = computeDesiredTriageLabels(triageFlags);
+
+    await githubRequest(
+        fetchImpl,
+        `${repoApiBase}/issues/${prNumber}/labels`,
+        token,
+        {
+            method: "POST",
+            body: { labels: desired },
+        },
+    );
+
+    for (const name of remove) {
+        await githubRequest(
+            fetchImpl,
+            `${repoApiBase}/issues/${prNumber}/labels/${encodeURIComponent(name)}`,
+            token,
+            {
+                method: "DELETE",
+                allowStatuses: [404],
+            },
+        );
+    }
+}
+
+/**
+ * Job 2 subcommand: validate artifact, protect human commits, avoid churn on
+ * unchanged trees or closed snapshots, push `bot/openapi-adopt`, and reconcile
+ * the single rolling PR.
+ */
+export async function publishPr({
+    repoRoot,
+    bundleDir,
+    repository,
+    githubToken,
+    eventName = "workflow_dispatch",
+    runUrl = "",
+    fetchImpl = fetch,
+    logger = console.log,
+}) {
+    const { owner, repo } = parseRepository(repository);
+    if (typeof githubToken !== "string" || githubToken.trim().length === 0) {
+        throw new Error("Missing GH_TOKEN for publish-pr.");
+    }
+
+    const validated = validateBundle(bundleDir);
+    const { manifest, draft, compatIncomplete, fileEntries, deletions } = validated;
+
+    if (!manifest.changed) {
+        if (manifest.adoptFailed) {
+            throw new Error(
+                "Refusing to mutate bot/openapi-adopt PR for a pre-write adopt failure with no candidate changes.",
+            );
+        }
+        logger("No OpenAPI changes to publish.");
+        return { action: "noop" };
+    }
+
+    const repoApiBase = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
+
+    const openPrRes = await githubRequest(
+        fetchImpl,
+        `${repoApiBase}/pulls?state=open&head=${encodeURIComponent(`${owner}:${ADOPT_BRANCH}`)}&base=${encodeURIComponent(BASE_BRANCH)}&per_page=10`,
+        githubToken,
+    );
+    let openPr = Array.isArray(openPrRes.json) ? openPrRes.json[0] ?? null : null;
+
+    // 1. Human-commit protection & identical-tree skip when an open PR exists.
+    let remoteBranchFetched = false;
+    if (openPr) {
+        runGit(["fetch", "origin", `refs/heads/${ADOPT_BRANCH}:refs/remotes/origin/${ADOPT_BRANCH}`], {
+            cwd: repoRoot,
+            token: githubToken,
+        });
+        remoteBranchFetched = true;
+
+        const commitLines = runGit(
+            ["log", "--format=%ae|%ce", `HEAD..origin/${ADOPT_BRANCH}`],
+            { cwd: repoRoot },
+        )
+            .split("\n")
+            .filter(Boolean);
+        const touchedFiles = runGit(
+            ["diff", "--name-only", `HEAD...origin/${ADOPT_BRANCH}`],
+            { cwd: repoRoot },
+        )
+            .split("\n")
+            .filter(Boolean);
+
+        if (hasHumanCommitsOnBranch(commitLines, touchedFiles)) {
+            logger(
+                `Open PR #${openPr.number} on ${ADOPT_BRANCH} contains maintainer commits; skipping automated force-push.`,
+            );
+            return { action: "skipped-human-commits", prNumber: openPr.number };
+        }
+    } else if (eventName === "schedule") {
+        // 2. Closed-PR circuit breaker on scheduled runs.
+        const closedRes = await githubRequest(
+            fetchImpl,
+            `${repoApiBase}/pulls?state=closed&head=${encodeURIComponent(`${owner}:${ADOPT_BRANCH}`)}&base=${encodeURIComponent(BASE_BRANCH)}&sort=updated&direction=desc&per_page=5`,
+            githubToken,
+        );
+        const latestClosed = Array.isArray(closedRes.json)
+            ? closedRes.json[0] ?? null
+            : null;
+        if (
+            latestClosed &&
+            latestClosed.merged_at === null &&
+            extractTreeDigestMarker(latestClosed.body) === manifest.treeDigest
+        ) {
+            logger(
+                `Candidate tree matches most recently closed unmerged PR #${latestClosed.number}; skipping duplicate scheduled PR.`,
+            );
+            return { action: "skipped-closed-snapshot", prNumber: latestClosed.number };
+        }
+    }
+
+    // 3. Apply candidate files & deletions onto bot/openapi-adopt (if needed).
+    runGit(["config", "user.name", BOT_NAME], { cwd: repoRoot });
+    runGit(["config", "user.email", BOT_EMAIL], { cwd: repoRoot });
+
+    let pushed = false;
+    if (manifest.changed) {
+        runGit(["checkout", "-B", ADOPT_BRANCH], { cwd: repoRoot });
+        for (const relPath of deletions) {
+            const dst = resolve(repoRoot, relPath);
+            if (existsSync(dst)) rmSync(dst, { force: true });
+        }
+        for (const { path: relPath, content } of fileEntries) {
+            const dst = resolve(repoRoot, relPath);
+            mkdirSync(dirname(dst), { recursive: true });
+            writeFileSync(dst, content);
+        }
+
+        const pathsToStage = [
+            ...fileEntries.map((f) => f.path),
+            ...deletions,
+        ];
+        if (pathsToStage.length > 0) {
+            runGit(["add", "-A", "--", ...pathsToStage], { cwd: repoRoot });
+        }
+
+        const cachedNames = runGit(["diff", "--cached", "--name-only"], {
+            cwd: repoRoot,
+        })
+            .split("\n")
+            .filter(Boolean);
+        if (cachedNames.length === 0) {
+            throw new Error(
+                "Manifest reported changes, but no staged diff remained to commit.",
+            );
+        }
+        for (const stagedPath of cachedNames) {
+            if (
+                !isAllowedStagedPath(stagedPath, {
+                    allowChangeset: validated.allowChangeset,
+                }) &&
+                !isAllowedDeletionPath(stagedPath)
+            ) {
+                throw new Error(
+                    `Refusing commit containing disallowed staged path: ${stagedPath}`,
+                );
+            }
+        }
+
+        const candidateTree = runGit(["write-tree"], { cwd: repoRoot });
+        const remoteTree = remoteBranchFetched
+            ? runGit(["rev-parse", `origin/${ADOPT_BRANCH}^{tree}`], { cwd: repoRoot })
+            : null;
+
+        if (openPr && remoteTree && candidateTree === remoteTree) {
+            logger(
+                `PR #${openPr.number} already has identical tree ${candidateTree}; skipping force-push to preserve CI status and reviews.`,
+            );
+        } else {
+            runGit(
+                [
+                    "commit",
+                    "--no-gpg-sign",
+                    "-m",
+                    "chore(openapi): adopt upstream OpenAPI specs",
+                ],
+                { cwd: repoRoot },
+            );
+            runGit(["push", "origin", `HEAD:refs/heads/${ADOPT_BRANCH}`, "--force"], {
+                cwd: repoRoot,
+                token: githubToken,
+            });
+            pushed = true;
+        }
+    }
+
+    // 4. Create or update the single rolling PR.
+    const reportsDir = resolve(bundleDir, "reports");
+    const hasChangeset = fileEntries.some(
+        (f) => f.path === ".changeset/openapi-adopt.md",
+    );
+    const title = formatPrTitle({ adoptFailed: manifest.adoptFailed, draft });
+    const body = buildPrBody({
+        changed: manifest.changed,
+        sdkBreaking: manifest.sdkBreaking,
+        openapiBreaking: manifest.openapiBreaking,
+        adoptFailed: manifest.adoptFailed,
+        sdkBuildFailed: manifest.sdkBuildFailed,
+        compatIncomplete,
+        draft,
+        semver: manifest.semver,
+        hasChangeset,
+        sdkBuildReport: readTextIfExists(resolve(reportsDir, "sdk-build-report.md")),
+        adoptReport: readTextIfExists(resolve(reportsDir, "openapi-adopt-report.md")),
+        sdkCompatReport: readTextIfExists(
+            resolve(reportsDir, "sdk-api-compatibility-report.md"),
+        ),
+        treeDigest: manifest.treeDigest,
+        runUrl,
+    });
+
+    const triageFlags = {
+        adoptFailed: manifest.adoptFailed,
+        sdkBreaking: manifest.sdkBreaking,
+        sdkBuildFailed: manifest.sdkBuildFailed,
+    };
+    const { desired: desiredLabels, remove: removeLabels } =
+        computeDesiredTriageLabels(triageFlags);
+
+    if (
+        openPr &&
+        !pushed &&
+        eventName === "schedule" &&
+        openPr.title === title &&
+        Boolean(openPr.draft) === draft &&
+        extractTreeDigestMarker(openPr.body) === manifest.treeDigest &&
+        prLabelsAlreadyMatch(openPr.labels, desiredLabels, removeLabels)
+    ) {
+        logger(
+            `Open PR #${openPr.number} already matches scheduled snapshot (${manifest.treeDigest}); skipping redundant PR body and label updates.`,
+        );
+        if (manifest.adoptFailed || manifest.sdkBuildFailed) {
+            throw new Error(
+                `Adopt or SDK build failed; PR #${openPr.number} holds the result for review.`,
+            );
+        }
+        return { action: "noop-unchanged-pr", prNumber: openPr.number, draft };
+    }
+
+    if (openPr) {
+        if (pushed || openPr.title !== title || openPr.body !== body) {
+            const updated = await githubRequest(
+                fetchImpl,
+                `${repoApiBase}/pulls/${openPr.number}`,
+                githubToken,
+                {
+                    method: "PATCH",
+                    body: { title, body },
+                },
+            );
+            openPr = updated.json ?? openPr;
+        }
+    } else {
+        const created = await githubRequest(
+            fetchImpl,
+            `${repoApiBase}/pulls`,
+            githubToken,
+            {
+                method: "POST",
+                body: {
+                    title,
+                    head: ADOPT_BRANCH,
+                    base: BASE_BRANCH,
+                    body,
+                    draft,
+                },
+                allowStatuses: [422],
+            },
+        );
+        if (created.status === 422) {
+            const retryRes = await githubRequest(
+                fetchImpl,
+                `${repoApiBase}/pulls?state=open&head=${encodeURIComponent(`${owner}:${ADOPT_BRANCH}`)}&base=${encodeURIComponent(BASE_BRANCH)}&per_page=10`,
+                githubToken,
+            );
+            openPr = Array.isArray(retryRes.json) ? retryRes.json[0] ?? null : null;
+            if (!openPr) {
+                throw new Error(
+                    `Failed to create PR (HTTP 422) and no open PR was found: ${created.text.slice(0, 500)}`,
+                );
+            }
+            const updated = await githubRequest(
+                fetchImpl,
+                `${repoApiBase}/pulls/${openPr.number}`,
+                githubToken,
+                {
+                    method: "PATCH",
+                    body: { title, body },
+                },
+            );
+            openPr = updated.json ?? openPr;
+        } else {
+            openPr = created.json;
+        }
+    }
+
+    if (typeof openPr?.number !== "number") {
+        throw new Error("Could not resolve pull request number after create/update.");
+    }
+
+    if (Boolean(openPr.draft) !== draft && typeof openPr.node_id === "string") {
+        await setPrDraftState(fetchImpl, githubToken, openPr.node_id, draft);
+    }
+
+    await reconcileLabels(
+        fetchImpl,
+        repoApiBase,
+        githubToken,
+        openPr.number,
+        triageFlags,
+    );
+
+    logger(
+        `Reconciled PR #${openPr.number} (${draft ? "draft" : "ready"}, pushed=${pushed}).`,
+    );
+
+    if (manifest.adoptFailed || manifest.sdkBuildFailed) {
+        throw new Error(
+            `Adopt or SDK build failed; PR #${openPr.number} holds the result for review.`,
+        );
+    }
+
+    return { action: pushed ? "published" : "updated", prNumber: openPr.number, draft };
+}
+
+async function main() {
+    const command = process.argv[2];
+    const repoRoot = dirname(dirname(fileURLToPath(import.meta.url)));
+
+    if (command === "stage-bundle") {
+        const reportDir = resolve(repoRoot, process.env.REPORT_DIR || ".work/adopt");
+        const bundleDir = resolve(
+            repoRoot,
+            process.env.BUNDLE_DIR || ".work/adopt-bundle",
+        );
+        const manifest = stageBundle({
+            repoRoot,
+            reportDir,
+            bundleDir,
+            adoptFailed: process.env.ADOPT_FAILED === "true",
+            sdkBuildFailed: process.env.SDK_BUILD_FAILED === "true",
+        });
+        console.log(
+            `Staged adopt bundle: changed=${manifest.changed} files=${manifest.files.length} deletions=${manifest.deletions.length} semver=${manifest.semver}`,
+        );
+        return;
+    }
+
+    if (command === "publish-pr") {
+        const bundleDir = process.env.BUNDLE_DIR;
+        if (!bundleDir) {
+            throw new Error("Missing BUNDLE_DIR environment variable.");
+        }
+        await publishPr({
+            repoRoot,
+            bundleDir: resolve(bundleDir),
+            repository: process.env.REPO,
+            githubToken: process.env.GH_TOKEN,
+            eventName: process.env.GITHUB_EVENT_NAME || "workflow_dispatch",
+            runUrl: process.env.RUN_URL || "",
+        });
+        return;
+    }
+
+    throw new Error(
+        `Unknown command "${String(command ?? "")}". Expected "stage-bundle" or "publish-pr".`,
+    );
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+    main().catch((err) => {
+        console.error(err instanceof Error ? err.message : String(err));
+        process.exitCode = 1;
+    });
+}

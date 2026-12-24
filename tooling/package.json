@@ -9,12 +9,13 @@
   },
   "scripts": {
     "generate": "tsx src/cli.ts",
+    "audit": "tsx src/auditCli.ts",
+    "sdk-api-diff": "tsx src/sdkApiDiffCli.ts",
     "jar:fetch": "bash scripts/ensure-jar.sh",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
   "devDependencies": {
-    "@openapitools/openapi-generator-cli": "^2.44.1",
     "@types/node": "^24.0.0",
     "fast-json-patch": "^3.1.1",
     "tsx": "^4.22.4",

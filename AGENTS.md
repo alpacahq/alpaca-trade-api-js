@@ -174,13 +174,9 @@ Notes:
 Releases are automated by GitHub Actions:
 
 - **`.github/workflows/release.yaml`** runs on every push to `master` via [`changesets/action`](https://github.com/changesets/action) (`select-mode`, `version`, `pack`, `publish`, `reconcile`). When unreleased changesets exist, `version` opens or updates the **"chore: version packages"** PR (bumping `package.json` and `CHANGELOG.md`). Merging that PR builds, verifies, and packs the tarball, publishes it to the **`latest`** dist-tag via npm **Trusted Publishing** (`npm-publish` environment, GitHub Actions OIDC, and SLSA **provenance**), and creates the `v<version>` git tag and GitHub Release.
-- **`.github/workflows/ci.yaml`** runs on PRs and pushes to `master`: typecheck,
-  lint, test, build; a docs build (`onBrokenLinks: "throw"`); and a
-  regeneration-invariant job that runs `npm run generate:offline` and asserts the
-  generated trees are byte-for-byte unchanged (`git diff --exit-code`).
-- **`.github/workflows/docs.yaml`** builds and deploys the Docusaurus site to
-  GitHub Pages on push to `master` (and `workflow_dispatch`), publishing to
-  <https://alpacahq.github.io/alpaca-trade-api-js/>.
+- **`.github/workflows/ci.yaml`** runs on PRs and pushes to `master`: typecheck, lint, test, build; a docs build (`onBrokenLinks: "throw"`); and a regeneration-invariant job that runs `npm --prefix tooling run audit` and `npm run generate:offline`, asserting the generated trees are byte-for-byte unchanged (`git diff --exit-code`).
+- **`.github/workflows/openapi-drift.yaml`** runs weekly (Monday 09:15 UTC) and on `workflow_dispatch` with a two-job privilege split: `adopt-and-verify` (`contents: read`) fetches upstream specs with strict fetch/JSON/AST security gates, regenerates, verifies post-adopt idempotency, classifies TypeScript public API compatibility (`npm --prefix tooling run sdk-api-diff`), runs the full Node.js verification suite, and stages only allowlisted paths into an artifact; `publish-pr` (`contents: write`, `pull-requests: write`, `issues: write`) validates the artifact from clean `master` via zero-dependency `scripts/openapi-drift-guards.mjs` and reconciles a single rolling `bot/openapi-adopt` PR. Safe non-breaking Ready PRs include `.changeset/openapi-adopt.md` (`minor` or `patch`) only when shipped public TypeScript declarations or runtime JavaScript actually change (omitted on pin-only or doc-only updates, and always stripped on breaking or failing Draft PRs). If a maintainer pushes commits to an open `bot/openapi-adopt` PR, subsequent scheduled runs skip force-pushing so manual fixes are never overwritten.
+- **`.github/workflows/docs.yaml`** builds and deploys the Docusaurus site to GitHub Pages on push to `master` (and `workflow_dispatch`), publishing to <https://alpacahq.github.io/alpaca-trade-api-js/>.
 
 ## Assisted regeneration (agent helping a human run `npm run generate`)
 
@@ -202,10 +198,7 @@ output, recommend a decision, and let the human own the irreversible calls.
   - Reproduce/verify from pinned specs: `npm run generate:offline` then
     `git diff -- src/trading src/market-data`.
   - Iterate on one API: add `--target trading` or `--target market-data`.
-  - Only run an adopting generation (`npm run generate`, or `… -- --yes`) after
-    the human approves the diff. Non-interactive real adoption with any removed
-    schema or operation is blocked before spec writes unless the explicit
-    `--allow-breaking-spec-removals` flag is supplied.
+  - Only run an adopting generation (`npm run generate`, or `... -- --yes`) after the human approves the diff. Non-interactive real adoption with any breaking spec change is blocked before spec writes unless `--allow-breaking` (or its alias `--allow-breaking-spec-removals`) is supplied. Automation also uses `--keep-failed-adopt`, `--skip-safety-gate`, and `--report-dir <dir>` to retain candidate pins and emit machine-readable drift reports for draft PR triage.
 - **Interpret each output and surface it.**
   - *Spec diff* (`schemas +/-/~`, `operations +/-`): classify additive vs
     breaking. Removed/renamed schemas or operations, or modified shapes on models

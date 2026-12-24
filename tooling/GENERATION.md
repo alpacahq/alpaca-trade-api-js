@@ -30,9 +30,16 @@ npm run generate                     # fetch, diff, confirm, adopt, and regenera
 # Useful flags (after `--`):
 npm run generate -- --target trading      # one target only
 npm run generate -- --offline --dry-run   # plan without writing anything
-npm run generate -- --yes                 # auto-adopt only when no schemas/operations were removed
-npm run generate -- --yes --allow-breaking-spec-removals
-                                          # explicit override after removal review
+npm run generate -- --yes                 # auto-adopt only when no breaking spec changes exist
+npm run generate -- --yes --allow-breaking
+                                          # explicit override after breaking-change review
+npm run generate -- --yes --allow-breaking --keep-failed-adopt --skip-safety-gate --report-dir .work/adopt
+                                          # CI adopt mode: retain candidate pins on failure + write reports
+
+# Security audit & SDK compatibility tools (in tooling/):
+npm --prefix tooling run audit            # TypeScript AST security audit on generated trees
+npm --prefix tooling run sdk-api-diff -- --base-ref HEAD --report-dir .work/adopt
+                                          # classify breaking/minor/patch/none vs HEAD
 ```
 
 Requirements: Node.js `>=24.22.1 <25` or `>=26.12.1 <27` (see the repository
@@ -289,9 +296,10 @@ tooling/
    removed.
 5. Commit the regenerated trees together with the updated pinned spec/overlay.
 
-## Pinning notes
+## Pinning & security notes
 
-- Generator version is locked in `openapitools.json`; the jar is fetched by digest
-  of that version. Bumping it can change formatting — re-verify the empty-diff.
-- Specs are stored canonical (sorted keys, 2-space indent) so diffs reflect real
-  surface changes, not upstream formatting churn.
+- Generator version and SHA-256 digest are locked in `openapitools.json`. `scripts/ensure-jar.sh` and `src/jar.ts` verify the cached JAR digest fail-closed before invoking `java -Djava.awt.headless=true -jar` directly (no `npx` or `@openapitools/openapi-generator-cli` wrapper). Bumping the JAR version requires updating both `version` and `sha256` and re-verifying the empty-diff.
+- Upstream fetches (`src/fetchSpecs.ts`) reject redirects, enforce a 30s timeout and 25 MiB cap, and run `src/specSecurity.ts` (JSON depth/prototype checks, Unicode BiDi/control-char rejection, external `$ref` blocking, 6-host Alpaca server allowlist, safe path/token checks, and rejection of upstream `x-ts-*`/`x-typescript-fetch-*` vendor extensions) before any overlay or codegen runs.
+- Every generation run finishes with `src/generatedCodeAudit.ts` (`npm --prefix tooling run audit`), which parses all generated `.ts` files via the TypeScript Compiler API and enforces relative-only imports, zero dynamic imports or forbidden globals, zero top-level side effects, and allowlisted HTTPS URLs.
+- Specs are stored canonical (sorted keys, 2-space indent) so diffs reflect real surface changes, not upstream formatting churn.
+- Weekly automated adoption runs in `.github/workflows/openapi-drift.yaml` via a two-job privilege split (`adopt-and-verify` read-only + `publish-pr` validated by zero-dependency `scripts/openapi-drift-guards.mjs`), reconciling a single rolling `bot/openapi-adopt` PR with human-commit protection and zero-churn Changesets classification (`src/sdkApiDiff.ts`).

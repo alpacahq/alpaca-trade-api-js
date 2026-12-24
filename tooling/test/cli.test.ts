@@ -27,10 +27,26 @@ describe("CLI arguments", () => {
     });
   });
 
-  it("parses the explicit breaking-removal override", () => {
+  it("parses the explicit breaking-removal override and --allow-breaking alias", () => {
     expect(parseArgs(["--yes", "--allow-breaking-spec-removals"])).toMatchObject({
       yes: true,
       allowBreakingSpecRemovals: true,
+    });
+    expect(
+      parseArgs([
+        "--yes",
+        "--allow-breaking",
+        "--keep-failed-adopt",
+        "--skip-safety-gate",
+        "--report-dir",
+        ".work/adopt",
+      ]),
+    ).toMatchObject({
+      yes: true,
+      allowBreakingSpecRemovals: true,
+      keepFailedAdopt: true,
+      skipSafetyGate: true,
+      reportDir: ".work/adopt",
     });
   });
 
