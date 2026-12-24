@@ -1,5 +1,11 @@
 # @alpacahq/alpaca-trade-api
 
+## 6.3.2
+
+### Patch Changes
+
+- [#410](https://github.com/alpacahq/alpaca-trade-api-js/pull/410) [`39708ef`](https://github.com/alpacahq/alpaca-trade-api-js/commit/39708eff9fe14fc11056fa1feb490cc7aff6d613) Thanks [@Tyagiquamar](https://github.com/Tyagiquamar)! - Guard `maxPerSymbol` in `collectBySymbol`: throw `RangeError` for negative values and return `{}` immediately without fetching when `maxPerSymbol` is `0`, matching `collect` and `collectCursor`.
+
 ## 6.3.1
 
 ### Patch Changes
