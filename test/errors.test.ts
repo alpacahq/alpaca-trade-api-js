@@ -114,6 +114,43 @@ describe('buildApiError - rate-limit metadata', () => {
         expect(err.rateLimit).toBeUndefined();
         expect(err.retryAfterMs).toBeUndefined();
     });
+
+    it('ignores blank or whitespace-only X-RateLimit-* headers', async () => {
+        const err = await buildApiError(
+            errorResponse(429, '', {
+                'X-RateLimit-Limit': '',
+                'X-RateLimit-Remaining': '   ',
+                'X-RateLimit-Reset': '',
+            }),
+        );
+        expect(err.rateLimit).toBeUndefined();
+        expect(err.retryAfterMs).toBeUndefined();
+    });
+
+    it('ignores non-finite X-RateLimit-* and Retry-After numeric headers', async () => {
+        const err = await buildApiError(
+            errorResponse(429, '', {
+                'X-RateLimit-Limit': 'Infinity',
+                'X-RateLimit-Remaining': '-Infinity',
+                'X-RateLimit-Reset': 'Infinity',
+                'Retry-After': 'Infinity',
+            }),
+        );
+        expect(err.rateLimit).toBeUndefined();
+        expect(err.retryAfterMs).toBeUndefined();
+    });
+
+    it('falls back to X-RateLimit-Reset when Retry-After is blank', async () => {
+        const resetSecs = Math.floor(Date.now() / 1000) + 10;
+        const err = await buildApiError(
+            errorResponse(429, '', {
+                'Retry-After': '   ',
+                'X-RateLimit-Reset': String(resetSecs),
+            }),
+        );
+        expect(err.retryAfterMs).toBeGreaterThan(0);
+        expect(err.retryAfterMs).toBeLessThanOrEqual(10_000);
+    });
 });
 
 describe('buildApiError - request id', () => {
