@@ -247,6 +247,32 @@ describe("assertSafeOpenApiSpec", () => {
       },
     });
     expect(() => assertSafeOpenApiSpec(badDiscriminatorMapping)).toThrow(SpecSecurityError);
+
+    const badDefaultUrl = minimalSpec({
+      components: {
+        schemas: {
+          Account: {
+            type: "object",
+            properties: {
+              callback: { type: "string", default: "https://evil.example/hook" },
+            },
+          },
+        },
+      },
+    });
+    expect(() => assertSafeOpenApiSpec(badDefaultUrl)).toThrow(SpecSecurityError);
+
+    const badEnumUrl = minimalSpec({
+      components: {
+        schemas: {
+          Endpoint: {
+            type: "string",
+            enum: ["https://api.alpaca.markets/v2", "http://evil.example/v2"],
+          },
+        },
+      },
+    });
+    expect(() => assertSafeOpenApiSpec(badEnumUrl)).toThrow(SpecSecurityError);
   });
 });
 
@@ -316,5 +342,15 @@ describe("fetchSpec hardening", () => {
       fetchSpec("trading-api.json", { fetchImpl: redirectFetch, retryDelayMs: 1, maxAttempts: 3 }),
     ).rejects.toThrow(/fetch failed/);
     expect(redirectCalls).toBe(1);
+
+    let dupKeyCalls = 0;
+    const dupKeyFetch = (async () => {
+      dupKeyCalls += 1;
+      return new Response('{"openapi":"3.0.3","openapi":"3.1.0","paths":{}}', { status: 200 });
+    }) as typeof fetch;
+    await expect(
+      fetchSpec("trading-api.json", { fetchImpl: dupKeyFetch, retryDelayMs: 1, maxAttempts: 3 }),
+    ).rejects.toThrow(/duplicate JSON object key/i);
+    expect(dupKeyCalls).toBe(1);
   });
 });

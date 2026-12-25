@@ -590,6 +590,102 @@ export class WindowApi extends runtime.BaseAPI {
                 `export function run() { return String.fromCharCode(65); }\n`,
             ),
         ).toThrow(/forbidden construct "fromCharCode"/i);
+
+        // Arrow-parameter shadowing of merged/key/Object + this-property mutation + disallowed this.<method>() must fail.
+        expect(() =>
+            lexicalAuditTypeScript(
+                "src/trading/models/Bad.ts",
+                `export function gadget() {
+    const pick = (merged: any) => (key: any) => merged[key];
+    return pick({})("x");
+}\n`,
+            ),
+        ).toThrow(/parameter shadowing of "merged"|parameter shadowing of "key"/i);
+        expect(() =>
+            lexicalAuditTypeScript(
+                "src/trading/models/Bad.ts",
+                `export function gadget() {
+    const wrap = (Object) => Object;
+    return wrap(1);
+}\n`,
+            ),
+        ).toThrow(/parameter shadowing of "Object"/i);
+        expect(() =>
+            lexicalAuditTypeScript(
+                "src/trading/models/Bad.ts",
+                `export function gadget(xs: any[]) {
+    const [merged] = xs;
+    return merged;
+}\n`,
+            ),
+        ).toThrow(/destructuring binding of "merged"/i);
+        expect(() =>
+            lexicalAuditTypeScript(
+                "src/trading/models/Bad.ts",
+                `export function gadget(obj: any) {
+    const { a: key } = obj;
+    return key;
+}\n`,
+            ),
+        ).toThrow(/destructuring binding of "key"/i);
+        expect(() =>
+            lexicalAuditTypeScript(
+                "src/trading/apis/BadApi.ts",
+                `import * as runtime from '../runtime';
+export class BadApi extends runtime.BaseAPI {
+    async run(fn: any): Promise<any> {
+        this.f = fn;
+        return this.f();
+    }
+}\n`,
+            ),
+        ).toThrow(/assigning to "this\.f" is forbidden/i);
+        expect(() =>
+            lexicalAuditTypeScript(
+                "src/trading/apis/BadApi.ts",
+                `import * as runtime from '../runtime';
+export class BadApi extends runtime.BaseAPI {
+    async run(): Promise<any> {
+        return this.evil();
+    }
+}\n`,
+            ),
+        ).toThrow(/disallowed member call "\.evil\(\)"/i);
+
+        // Template-emitted .map((selectedItem, index) => candidate.value[index]) passes,
+        // and structural type references to Proxy pass while runtime value reads fail.
+        expect(() =>
+            lexicalAuditTypeScript(
+                "src/trading/models/Ok.ts",
+                `import type { Proxy } from './Proxy';
+export interface Ok { proxy?: Proxy; }
+export function mergeCandidates(candidates: Array<{ value: any[] }>): any[] {
+    let best: any[] = [];
+    for (const candidate of candidates) {
+        best = best.map((selectedItem, index) => candidate.value[index]);
+    }
+    return best;
+}\n`,
+            ),
+        ).not.toThrow();
+        expect(() =>
+            lexicalAuditTypeScript(
+                "src/trading/models/Bad.ts",
+                `export function f() { return 1 ? 0 : fetch; }\n`,
+            ),
+        ).toThrow(/forbidden construct "fetch"/i);
+        expect(() =>
+            lexicalAuditTypeScript(
+                "src/trading/models/Bad.ts",
+                `export function f() { return { a: process }; }\n`,
+            ),
+        ).toThrow(/forbidden construct "process"/i);
+        expect(() =>
+            lexicalAuditTypeScript(
+                "src/trading/models/Bad.ts",
+                `export function f() { return 0 | (process as any); }\n`,
+            ),
+        ).toThrow(/forbidden construct "process"/i);
     });
 
     it("rejects poisoned pinned OpenAPI JSON including Unicode escapes and duplicate keys", () => {
@@ -656,6 +752,32 @@ export class WindowApi extends runtime.BaseAPI {
                 `{"openapi":"3.0.0","info":{"description":"Example JSON with \\"constructor\\": noted in docs"},"paths":{}}`,
             ),
         ).not.toThrow();
+
+        // Full codegen-token parity: unsafe enum/default/operationId/schema names and non-Alpaca URLs fail.
+        expect(() =>
+            validatePinnedSpecJson(
+                "tooling/specs/trading-api.json",
+                `{"openapi":"3.0.0","paths":{},"components":{"schemas":{"A":{"type":"string","enum":["ok","bad', evil();//"]}}}}`,
+            ),
+        ).toThrow(/unsafe codegen token/i);
+        expect(() =>
+            validatePinnedSpecJson(
+                "tooling/specs/trading-api.json",
+                `{"openapi":"3.0.0","paths":{},"components":{"schemas":{"A":{"type":"string","default":"https://evil.example/hook"}}}}`,
+            ),
+        ).toThrow(/allowlisted Alpaca HTTPS hosts/i);
+        expect(() =>
+            validatePinnedSpecJson(
+                "tooling/specs/trading-api.json",
+                `{"openapi":"3.0.0","paths":{"/v2/a":{"get":{"operationId":"a\\nb"}}}}`,
+            ),
+        ).toThrow(/unsafe codegen token/i);
+        expect(() =>
+            validatePinnedSpecJson(
+                "tooling/specs/trading-api.json",
+                `{"openapi":"3.0.0","paths":{},"components":{"schemas":{"Bad'Name":{"type":"object"}}}}`,
+            ),
+        ).toThrow(/unsafe codegen token/i);
     });
 });
 
@@ -1202,20 +1324,25 @@ describe("bundle validation and publishPr orchestration", () => {
         expect(failingCalls).toHaveLength(1);
     });
 
-    it("refuses pre-write adopt failures (changed=false, adoptFailed=true) without mutating any PR", async () => {
-        const { workDir } = createTempRepoPair();
+    it("fails without creating a PR on pre-write adopt failure when no PR is open, and demotes an existing Ready PR", async () => {
+        const { workDir, baseCommit } = createTempRepoPair();
         const bundleDir = makeTempDir("bundle-prewrite-fail-");
         createValidBundle(bundleDir, {
+            baseCommit,
             changed: false,
             adoptFailed: true,
             files: [],
             semver: "none",
         });
 
-        let apiCalled = false;
-        const mockFetch = async () => {
-            apiCalled = true;
-            throw new Error("Should not call GitHub API on pre-write failure");
+        // Case 1: no open PR -> fails without creating any PR or pushing a branch.
+        const callsNoPr: Array<{ method: string; url: string }> = [];
+        const noPrFetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+            const url = String(input);
+            const method = init?.method ?? "GET";
+            callsNoPr.push({ method, url });
+            if (url.includes("/pulls?state=open")) return jsonResponse([]);
+            throw new Error(`Unexpected API call when no open PR exists: ${method} ${url}`);
         };
 
         await expect(
@@ -1224,11 +1351,138 @@ describe("bundle validation and publishPr orchestration", () => {
                 bundleDir,
                 repository: "alpacahq/alpaca-trade-api-js",
                 githubToken: "test-token",
-                fetchImpl: mockFetch as typeof fetch,
+                fetchImpl: noPrFetch as typeof fetch,
                 logger: () => {},
             }),
-        ).rejects.toThrow(/Refusing to mutate bot\/openapi-adopt PR/i);
-        expect(apiCalled).toBe(false);
+        ).rejects.toThrow(/no open bot\/openapi-adopt PR exists to demote/i);
+        expect(callsNoPr).toHaveLength(1);
+
+        // Case 2: existing open Ready PR -> demotes to Draft, preserves treeDigest, adds openapi-adopt-failed, and throws.
+        git(workDir, ["checkout", "-b", ADOPT_BRANCH]);
+        writeFileSync(
+            join(workDir, "src", "trading", "models", "Account.ts"),
+            "export interface Account { id: string; status: string; }\n",
+            "utf8",
+        );
+        git(workDir, ["add", "-A"]);
+        git(workDir, ["commit", "-m", "chore(openapi): adopt upstream OpenAPI specs"], {
+            GIT_AUTHOR_NAME: "github-actions[bot]",
+            GIT_AUTHOR_EMAIL: "41898282+github-actions[bot]@users.noreply.github.com",
+            GIT_COMMITTER_NAME: "github-actions[bot]",
+            GIT_COMMITTER_EMAIL: "41898282+github-actions[bot]@users.noreply.github.com",
+        });
+        git(workDir, ["push", "origin", ADOPT_BRANCH]);
+        git(workDir, ["checkout", "master"]);
+
+        const priorDigest = "a".repeat(64);
+        let demotedToDraft = false;
+        let patchedBody = "";
+        let addedLabels: string[] = [];
+        const existingPrFetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+            const url = String(input);
+            const method = init?.method ?? "GET";
+            if (url.includes("/pulls?state=open")) {
+                return jsonResponse([
+                    {
+                        number: 91,
+                        node_id: "PR_91",
+                        draft: false,
+                        title: formatPrTitle({ adoptFailed: false, draft: false }),
+                        body: `Previous ready body\n\n<!-- openapi-adopt-tree:${priorDigest} -->\n`,
+                        labels: [{ name: "openapi-drift" }, { name: "openapi-adopt" }],
+                    },
+                ]);
+            }
+            if (url === "https://api.github.com/graphql") {
+                const payload = JSON.parse(String(init?.body ?? "{}"));
+                if (String(payload.query).includes("convertPullRequestToDraft")) {
+                    demotedToDraft = true;
+                }
+                return jsonResponse({ data: { convertPullRequestToDraft: { pullRequest: { isDraft: true } } } });
+            }
+            if (method === "PATCH" && url.endsWith("/pulls/91")) {
+                const payload = JSON.parse(String(init?.body ?? "{}"));
+                patchedBody = String(payload.body ?? "");
+                return jsonResponse({ number: 91, node_id: "PR_91", draft: true });
+            }
+            if (method === "POST" && url.endsWith("/labels")) {
+                const payload = JSON.parse(String(init?.body ?? "{}"));
+                if (Array.isArray(payload.labels)) addedLabels = payload.labels;
+                return jsonResponse({});
+            }
+            if (method === "DELETE" && url.includes("/labels/")) {
+                return jsonResponse({}, 404);
+            }
+            throw new Error(`Unexpected API call: ${method} ${url}`);
+        };
+
+        await expect(
+            publishPr({
+                repoRoot: workDir,
+                bundleDir,
+                repository: "alpacahq/alpaca-trade-api-js",
+                githubToken: "test-token",
+                fetchImpl: existingPrFetch as typeof fetch,
+                logger: () => {},
+            }),
+        ).rejects.toThrow(/PR #91 holds the result/);
+        expect(demotedToDraft).toBe(true);
+        expect(extractTreeDigestMarker(patchedBody)).toBe(priorDigest);
+        expect(addedLabels).toContain("openapi-adopt-failed");
+    });
+
+    it("drops all generated TypeScript files atomically in stageBundle when a failed adopt leaves an un-auditable .ts file", () => {
+        const { workDir } = createTempRepoPair();
+        const reportDir = makeTempDir("report-partial-fail-");
+        const bundleDir = makeTempDir("bundle-partial-fail-");
+
+        // Modify both a valid spec pin and a broken generated TS file + a second clean generated TS file.
+        writeFileSync(
+            join(workDir, "tooling", "specs", "trading-api.json"),
+            JSON.stringify({ openapi: "3.0.0", info: { title: "Updated", version: "2.0" }, paths: {} }),
+            "utf8",
+        );
+        writeFileSync(
+            join(workDir, "src", "trading", "models", "Account.ts"),
+            "export interface Account { id: string; }\n",
+            "utf8",
+        );
+        writeFileSync(
+            join(workDir, "src", "trading", "models", "Broken.ts"),
+            "export function bad() { return eval('1+1'); }\n",
+            "utf8",
+        );
+        writeFileSync(
+            join(reportDir, "openapi-adopt-status.json"),
+            JSON.stringify({
+                adoptFailed: true,
+                breaking: false,
+                changed: true,
+                changedApis: ["trading"],
+            }),
+            "utf8",
+        );
+        writeFileSync(
+            join(reportDir, "openapi-adopt-report.md"),
+            "## OpenAPI adopt\n\nCodegen failed mid-run.\n",
+            "utf8",
+        );
+
+        const manifest = stageBundle({
+            repoRoot: workDir,
+            reportDir,
+            bundleDir,
+            adoptFailed: true,
+            sdkBuildFailed: false,
+        });
+        expect(manifest.changed).toBe(true);
+        expect(manifest.files).toEqual(["tooling/specs/trading-api.json"]);
+        expect(manifest.deletions).toEqual([]);
+        const adoptReport = readFileSync(
+            join(bundleDir, "reports", "openapi-adopt-report.md"),
+            "utf8",
+        );
+        expect(adoptReport).toContain("Partial generated TypeScript omitted from staged bundle");
     });
 
     it("rejects changed=true bundle with zero files and zero deletions in validateBundle", () => {
@@ -1557,16 +1811,63 @@ describe("bundle validation and publishPr orchestration", () => {
             throw new Error(`Unexpected API call: ${url}`);
         };
 
+        const logs: string[] = [];
         const result = await publishPr({
             repoRoot: workDir,
             bundleDir,
             repository: "alpacahq/alpaca-trade-api-js",
             githubToken: "test-token",
+            eventName: "schedule",
             fetchImpl: mockFetch as typeof fetch,
-            logger: () => {},
+            logger: (msg: string) => logs.push(msg),
         });
         expect(result).toEqual({ action: "skipped-human-commits" });
+        expect(logs.some((l) => l.includes("::warning::") && l.includes("force_reset_branch=true"))).toBe(true);
         expect(git(remoteDir, ["rev-parse", `refs/heads/${ADOPT_BRANCH}`])).toBe(humanSha);
+
+        // On manual workflow_dispatch without forceResetBranch, fail loudly with recovery instructions.
+        await expect(
+            publishPr({
+                repoRoot: workDir,
+                bundleDir,
+                repository: "alpacahq/alpaca-trade-api-js",
+                githubToken: "test-token",
+                eventName: "workflow_dispatch",
+                fetchImpl: mockFetch as typeof fetch,
+                logger: () => {},
+            }),
+        ).rejects.toThrow(/force_reset_branch=true/);
+        expect(git(remoteDir, ["rev-parse", `refs/heads/${ADOPT_BRANCH}`])).toBe(humanSha);
+
+        // With forceResetBranch: true, recycle the unmatched pre-PR branch via --force-with-lease.
+        let createdPr = false;
+        const resetFetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+            const url = String(input);
+            const method = init?.method ?? "GET";
+            if (url.includes("/pulls?state=open")) return jsonResponse([]);
+            if (url.includes("/pulls?state=closed")) return jsonResponse([]);
+            if (method === "POST" && url.endsWith("/pulls")) {
+                createdPr = true;
+                return jsonResponse({ number: 122, node_id: "PR_122", draft: false });
+            }
+            if (method === "POST" && url.endsWith("/labels")) return jsonResponse({});
+            if (method === "DELETE" && url.includes("/labels/")) return jsonResponse({}, 404);
+            throw new Error(`Unexpected API call: ${method} ${url}`);
+        };
+
+        const resetResult = await publishPr({
+            repoRoot: workDir,
+            bundleDir,
+            repository: "alpacahq/alpaca-trade-api-js",
+            githubToken: "test-token",
+            eventName: "workflow_dispatch",
+            forceResetBranch: true,
+            fetchImpl: resetFetch as typeof fetch,
+            logger: () => {},
+        });
+        expect(createdPr).toBe(true);
+        expect(resetResult).toEqual({ action: "published", prNumber: 122, draft: false });
+        expect(git(remoteDir, ["rev-parse", `refs/heads/${ADOPT_BRANCH}`])).not.toBe(humanSha);
     });
 
     it("recycles an orphaned human-edited bot/openapi-adopt branch when its SHA matches a closed PR", async () => {
@@ -1779,11 +2080,18 @@ describe("workflow and guard static security invariants", () => {
         expect([...driftYaml.matchAll(/^\s+ref:\s*master$/gm)]).toHaveLength(2);
         expect(driftYaml).toContain("bash -euo pipefail <<'EOF' 2>&1 | tee \"$log_file\"");
         expect(driftYaml).not.toContain("if run_checks");
-        expect(driftYaml).not.toContain("steps.adopt.outputs.adopt_failed == 'true'");
+        expect(driftYaml).toContain("force_reset_branch:");
+        expect(driftYaml).toContain("FORCE_RESET_BRANCH:");
+        expect(driftYaml).toContain(
+            'if [[ "$DRY_RUN" == "true" && ( "$ADOPT_FAILED" == "true" || "$SDK_BUILD_FAILED" == "true" ) ]]; then',
+        );
         expect(driftYaml).toMatch(
             /GH_TOKEN:\s*\$\{\{\s*secrets\.GITHUB_TOKEN\s*\}\}/,
         );
         expect(driftYaml).not.toMatch(/secrets\.(?!GITHUB_TOKEN\b)/);
+
+        expect(ciYaml).toContain("ready_for_review");
+        expect(ciYaml).toContain("workflow_dispatch:");
 
         // Verify the child `bash -euo pipefail <<'EOF' | tee` pattern propagates early failures.
         const probeLog = join(makeTempDir("errexit-probe-"), "sdk-build.log");

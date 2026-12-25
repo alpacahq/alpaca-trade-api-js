@@ -192,5 +192,31 @@ export class AuthApi extends runtime.BaseAPI {
 }\n`,
     );
     expect(shadowedBuiltin.some((v) => v.message.includes('calling non-allowlisted identifier "String"'))).toBe(true);
+
+    const thisMutationAndDisallowedCall = auditGeneratedSource(
+      "src/trading/apis/BadApi.ts",
+      `import * as runtime from '../runtime';
+export class BadApi extends runtime.BaseAPI {
+  run(fn: any): any {
+    (this as any).f = fn;
+    return (this as any).evil();
+  }
+}\n`,
+    );
+    expect(
+      thisMutationAndDisallowedCall.some((v) => v.message.includes("assigning to")),
+    ).toBe(true);
+    expect(
+      thisMutationAndDisallowedCall.some((v) => v.message.includes('disallowed member call ".evil()"')),
+    ).toBe(true);
+
+    const proxyTypeRefs = auditGeneratedSource(
+      "src/trading/models/ProxyHolder.ts",
+      `import type { Proxy } from './Proxy';
+export interface ProxyHolder {
+  proxy?: Proxy;
+}\n`,
+    );
+    expect(proxyTypeRefs).toEqual([]);
   });
 });

@@ -53,6 +53,7 @@ interface MethodSig {
   returnType: string;
   httpMethod?: string;
   urlPath?: string;
+  requiredRuntimeParams?: string[];
 }
 
 interface PropertySig {
@@ -445,10 +446,11 @@ function extractConstEnumObject(expr: ts.Expression, sf: ts.SourceFile): Map<str
 
 function extractWireContract(
   body: ts.Block | undefined,
-): { httpMethod?: string; urlPath?: string } {
+): { httpMethod?: string; urlPath?: string; requiredRuntimeParams?: string[] } {
   if (!body) return {};
   let httpMethod: string | undefined;
   let urlPath: string | undefined;
+  const requiredSet = new Set<string>();
 
   const visit = (node: ts.Node): void => {
     if (
@@ -461,6 +463,21 @@ function extractWireContract(
         ts.isNoSubstitutionTemplateLiteral(node.initializer))
     ) {
       urlPath = node.initializer.text;
+    }
+
+    if (
+      ts.isNewExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      ts.isIdentifier(node.expression.expression) &&
+      node.expression.expression.text === "runtime" &&
+      node.expression.name.text === "RequiredError" &&
+      node.arguments &&
+      node.arguments.length >= 1
+    ) {
+      const firstArg = node.arguments[0]!;
+      if (ts.isStringLiteral(firstArg) || ts.isNoSubstitutionTemplateLiteral(firstArg)) {
+        requiredSet.add(firstArg.text);
+      }
     }
 
     if (
@@ -492,7 +509,11 @@ function extractWireContract(
   };
 
   visit(body);
-  return { httpMethod, urlPath };
+  return {
+    httpMethod,
+    urlPath,
+    requiredRuntimeParams: requiredSet.size > 0 ? [...requiredSet].sort() : undefined,
+  };
 }
 
 function extractDeclarations(filePath: string, source: string): FileDeclarations {
@@ -656,6 +677,17 @@ function compareMethods(
       detail: `URL path changed from ${oldM.urlPath} to ${newM.urlPath}`,
     });
   }
+  const oldReqRuntime = new Set(oldM.requiredRuntimeParams ?? []);
+  for (const paramName of newM.requiredRuntimeParams ?? []) {
+    if (!oldReqRuntime.has(paramName)) {
+      breaking.push({
+        kind: "breaking",
+        category: "method",
+        symbol,
+        detail: `runtime required parameter check added for "${paramName}"`,
+      });
+    }
+  }
 
   // Adding a parameter to a previously 0-param `*Api` method shifts `initOverrides`
   // from argument 0 to argument 1 (or removes it from position 0).
@@ -761,7 +793,19 @@ export function compareGeneratedFileMaps(
   let requestOnlyByScope: Map<string, Set<string>> | null = null;
   const getRequestOnlySet = (scope: string): ReadonlySet<string> => {
     if (!requestOnlyByScope) {
-      requestOnlyByScope = computeRequestOnlyModelsByScope(oldFiles);
+      const oldMap = computeRequestOnlyModelsByScope(oldFiles);
+      const newMap = computeRequestOnlyModelsByScope(newFiles);
+      requestOnlyByScope = new Map();
+      for (const [s, oldSet] of oldMap) {
+        const newSet = newMap.get(s);
+        const intersection = new Set<string>();
+        if (newSet) {
+          for (const modelName of oldSet) {
+            if (newSet.has(modelName)) intersection.add(modelName);
+          }
+        }
+        requestOnlyByScope.set(s, intersection);
+      }
     }
     return requestOnlyByScope.get(scope) ?? new Set();
   };
@@ -1144,12 +1188,16 @@ export function compareGeneratedFileMaps(
           detail: "type alias removed",
         });
       } else if (newType !== oldType && !isSameTopLevelUnion(oldType, newType)) {
-        if (isPureUnionWidening(oldType, newType, { requireMultiMemberOld: true })) {
+        const isRequestOnlyType = getRequestOnlySet(scope).has(typeName);
+        if (
+          isRequestOnlyType &&
+          isPureUnionWidening(oldType, newType, { requireMultiMemberOld: true })
+        ) {
           additiveChanges.push({
             kind: "additive",
             category: "type",
             symbol: `${scope}:${typeName}`,
-            detail: `type widened from ${oldType} to ${newType}`,
+            detail: `request type widened from ${oldType} to ${newType}`,
           });
         } else {
           breakingChanges.push({

@@ -117,6 +117,11 @@ const ALLOWED_STATIC_MEMBER_CALLEES: ReadonlySet<string> = new Set([
   "this.configuration?.accessToken",
 ]);
 
+const ALLOWED_THIS_BASE_METHODS: ReadonlySet<string> = new Set([
+  "request",
+  "requestSse",
+]);
+
 const ALLOWED_NEW_CONSTRUCTORS: ReadonlySet<string> = new Set([
   "Date",
   "Headers",
@@ -453,6 +458,7 @@ export function auditGeneratedSource(file: string, source: string): AuditViolati
     readonly accessTokenBindings: ReadonlySet<string>;
     readonly safeMergeObjects: ReadonlySet<string>;
     readonly safeForKeyBinding: boolean;
+    readonly currentClassMethods: ReadonlySet<string>;
   }
 
   const visit = (node: ts.Node, scope: ScopeState): void => {
@@ -471,6 +477,36 @@ export function auditGeneratedSource(file: string, source: string): AuditViolati
         file,
         line,
         message: `computed property name "${node.getText(sf)}" is forbidden in generated code`,
+      });
+    }
+
+    const unwrapExpr = (expr: ts.Expression): ts.Expression => {
+      let cur = expr;
+      while (
+        ts.isParenthesizedExpression(cur) ||
+        ts.isAsExpression(cur) ||
+        ts.isNonNullExpression(cur) ||
+        ts.isTypeAssertionExpression(cur) ||
+        ts.isSatisfiesExpression(cur)
+      ) {
+        cur = cur.expression;
+      }
+      return cur;
+    };
+    if (
+      ts.isBinaryExpression(node) &&
+      !isInsideTypeNode(node) &&
+      node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+      node.operatorToken.kind <= ts.SyntaxKind.LastAssignment &&
+      ((ts.isPropertyAccessExpression(node.left) &&
+        unwrapExpr(node.left.expression).kind === ts.SyntaxKind.ThisKeyword) ||
+        (ts.isElementAccessExpression(node.left) &&
+          unwrapExpr(node.left.expression).kind === ts.SyntaxKind.ThisKeyword))
+    ) {
+      violations.push({
+        file,
+        line,
+        message: `assigning to "${node.left.getText(sf)}" is forbidden in generated code`,
       });
     }
 
@@ -516,7 +552,9 @@ export function auditGeneratedSource(file: string, source: string): AuditViolati
 
         const isThisCall =
           callee.expression.kind === ts.SyntaxKind.ThisKeyword &&
-          !FORBIDDEN_MEMBER_NAMES.has(memberName);
+          !FORBIDDEN_MEMBER_NAMES.has(memberName) &&
+          (ALLOWED_THIS_BASE_METHODS.has(memberName) ||
+            scope.currentClassMethods.has(memberName));
         const isStaticCall =
           !rootShadowed && ALLOWED_STATIC_MEMBER_CALLEES.has(normalized);
         const isInstanceCall = ALLOWED_INSTANCE_MEMBER_CALLEES.has(memberName);
@@ -672,7 +710,18 @@ export function auditGeneratedSource(file: string, source: string): AuditViolati
     // legitimate model property or parameter never triggers a false positive,
     // while preventing local shadowing of callees or safe dynamic-index bindings.
     let nextScope = scope;
-    if (
+    if (ts.isClassDeclaration(node) || ts.isClassExpression(node)) {
+      const methods = new Set<string>();
+      for (const member of node.members) {
+        if (ts.isMethodDeclaration(member) && ts.isIdentifier(member.name)) {
+          methods.add(member.name.text);
+        }
+      }
+      nextScope = {
+        ...scope,
+        currentClassMethods: methods,
+      };
+    } else if (
       ts.isFunctionLike(node) ||
       ts.isBlock(node) ||
       ts.isForStatement(node) ||
@@ -771,6 +820,7 @@ export function auditGeneratedSource(file: string, source: string): AuditViolati
         accessTokenBindings: addedTokens,
         safeMergeObjects: addedMergeObjs,
         safeForKeyBinding: safeKey,
+        currentClassMethods: scope.currentClassMethods,
       };
     }
 
@@ -823,8 +873,45 @@ export function auditGeneratedSource(file: string, source: string): AuditViolati
     accessTokenBindings: new Set(),
     safeMergeObjects: new Set(),
     safeForKeyBinding: false,
+    currentClassMethods: new Set(),
   });
   return violations;
+}
+
+function readRegularTsFile(fullPath: string, repoRoot: string): string {
+  const rel = path.relative(repoRoot, fullPath).split(path.sep).join("/");
+  const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0);
+  let fd: number;
+  try {
+    fd = fs.openSync(fullPath, flags);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | undefined)?.code;
+    if (code === "ELOOP" || code === "EFTYPE" || code === "EISDIR") {
+      throw new GeneratedCodeAuditError([
+        {
+          file: rel,
+          line: 1,
+          message: "generated file must be a regular file, not a symlink",
+        },
+      ]);
+    }
+    throw err;
+  }
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile()) {
+      throw new GeneratedCodeAuditError([
+        {
+          file: rel,
+          line: 1,
+          message: "generated file must be a regular file, not a symlink",
+        },
+      ]);
+    }
+    return fs.readFileSync(fd, "utf8");
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 function collectGeneratedTsFiles(treeDir: string, repoRoot: string): string[] {
@@ -836,12 +923,13 @@ function collectGeneratedTsFiles(treeDir: string, repoRoot: string): string[] {
   for (const sub of ["apis", "models"]) {
     const dir = path.join(treeDir, sub);
     if (!fs.existsSync(dir)) continue;
-    const entries = fs.readdirSync(dir).sort();
+    const entries = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
+      a.name.localeCompare(b.name),
+    );
     for (const entry of entries) {
-      if (!entry.endsWith(".ts")) continue;
-      const full = path.join(dir, entry);
-      const stat = fs.lstatSync(full);
-      if (stat.isSymbolicLink() || !stat.isFile()) {
+      if (!entry.name.endsWith(".ts")) continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isSymbolicLink() || !entry.isFile()) {
         throw new GeneratedCodeAuditError([
           {
             file: path.relative(repoRoot, full),
@@ -868,7 +956,7 @@ export function auditGeneratedTrees(
     const files = collectGeneratedTsFiles(treeDir, repoRoot);
     for (const fullPath of files) {
       const rel = path.relative(repoRoot, fullPath).split(path.sep).join("/");
-      const source = fs.readFileSync(fullPath, "utf8");
+      const source = readRegularTsFile(fullPath, repoRoot);
       violations.push(...auditGeneratedSource(rel, source));
       filesChecked += 1;
     }

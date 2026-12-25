@@ -2,9 +2,11 @@ name: CI
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches:
       - master
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -45,11 +47,9 @@ jobs:
             exit 0
           fi
 
-          # Pull request checkouts do not create a local base branch, but
-          # Changesets resolves `baseBranch: master` through that local ref.
-          if [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
-            git show-ref --verify --quiet refs/heads/master || git branch master origin/master
-          fi
+          # Pull request and manual branch checkouts may not create a local base
+          # branch, and Changesets resolves `baseBranch: master` via that ref.
+          git show-ref --verify --quiet refs/heads/master || git branch master origin/master
           npm exec -- changeset status
       - name: Typecheck
         run: npm run typecheck

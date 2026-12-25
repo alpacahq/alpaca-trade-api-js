@@ -39,6 +39,88 @@ const SAFE_PATH_PATTERN =
 const SAFE_MEDIA_TYPE_PATTERN =
   /^(?:\*\/\*|[A-Za-z0-9!#$&^_.+-]+\/(?:\*|[A-Za-z0-9!#$&^_.+-]+))(?:\s*;\s*[A-Za-z0-9!#$&^_.+-]+=(?:[A-Za-z0-9!#$&^_.+-]+|"[A-Za-z0-9!#$&^_.+\s/:=,-]+"))*$/;
 const TEMPLATE_ESCAPE_CHARS = /['"`\\]|\$\{|\*\/|[\r\n]/;
+const URL_LIKE_LITERAL = /^(?:https?:\/\/|wss?:\/\/|\/\/)/i;
+
+/**
+ * Reject duplicate keys within any JSON object before `JSON.parse` collapses
+ * them on a last-key-wins basis.
+ */
+export function assertNoDuplicateJsonKeys(raw: string, label = "OpenAPI spec"): void {
+  const stack: Array<{ type: "object"; keys: Set<string>; expectKey: boolean } | { type: "array" }> = [];
+  const len = raw.length;
+  let i = 0;
+
+  while (i < len) {
+    const ch = raw[i]!;
+    if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n") {
+      i += 1;
+      continue;
+    }
+    const top = stack[stack.length - 1];
+    if (ch === "{") {
+      if (top?.type === "object") top.expectKey = false;
+      stack.push({ type: "object", keys: new Set(), expectKey: true });
+      i += 1;
+      continue;
+    }
+    if (ch === "}") {
+      stack.pop();
+      i += 1;
+      continue;
+    }
+    if (ch === "[") {
+      if (top?.type === "object") top.expectKey = false;
+      stack.push({ type: "array" });
+      i += 1;
+      continue;
+    }
+    if (ch === "]") {
+      stack.pop();
+      i += 1;
+      continue;
+    }
+    if (ch === ",") {
+      if (top?.type === "object") top.expectKey = true;
+      i += 1;
+      continue;
+    }
+    if (ch === ":") {
+      if (top?.type === "object") top.expectKey = false;
+      i += 1;
+      continue;
+    }
+    if (ch === '"') {
+      const start = i;
+      i += 1;
+      while (i < len && raw[i] !== '"') {
+        if (raw[i] === "\\") i += 2;
+        else i += 1;
+      }
+      if (i >= len) {
+        fail(label, "unterminated JSON string");
+      }
+      i += 1;
+      const literal = raw.slice(start, i);
+      if (top?.type === "object" && top.expectKey) {
+        let key: string;
+        try {
+          key = JSON.parse(literal) as string;
+        } catch {
+          fail(label, `malformed JSON key ${literal}`);
+        }
+        if (top.keys.has(key)) {
+          fail(label, `duplicate JSON object key ${JSON.stringify(key)}`);
+        }
+        top.keys.add(key);
+        top.expectKey = false;
+      }
+      continue;
+    }
+    while (i < len && !/[\s,}\]:]/.test(raw[i]!)) {
+      i += 1;
+    }
+  }
+}
 
 const HTTP_METHODS = new Set([
   "get",
@@ -84,6 +166,23 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
 function assertNoControlOrBidi(value: string, location: string): void {
   if (UNSAFE_CONTROL_OR_BIDI.test(value)) {
     fail(location, "contains disallowed control or Unicode BiDi character");
+  }
+}
+
+function assertSafeOptionalUrlValue(value: string, location: string): void {
+  const trimmed = value.trim();
+  if (!URL_LIKE_LITERAL.test(trimmed)) return;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    fail(location, `malformed or protocol-relative URL value ${JSON.stringify(value)}`);
+  }
+  if (parsed.protocol !== "https:" || !ALLOWED_ALPACA_HOSTS.has(parsed.hostname.toLowerCase())) {
+    fail(
+      location,
+      `URL value ${JSON.stringify(value)} is outside allowlisted Alpaca HTTPS hosts`,
+    );
   }
 }
 
@@ -267,12 +366,14 @@ export function assertSafeOpenApiSpec(
           value.forEach((item, index) => {
             if (typeof item === "string") {
               assertSafeCodegenToken(item, `${childLocation}[${index}]`);
+              assertSafeOptionalUrlValue(item, `${childLocation}[${index}]`);
             }
           });
         }
 
         if (key === "default" && typeof value === "string") {
           assertSafeCodegenToken(value, childLocation);
+          assertSafeOptionalUrlValue(value, childLocation);
         }
 
         if (key === "discriminator") {

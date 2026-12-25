@@ -54,7 +54,7 @@ URL="https://repo1.maven.org/maven2/org/openapitools/openapi-generator-cli/${VER
 echo "Downloading openapi-generator ${VERSION} ..."
 echo "  $URL"
 rm -f "$JAR.tmp"
-curl --proto '=https' --tlsv1.2 --max-time 120 --max-filesize 62914560 -fsSL "$URL" -o "$JAR.tmp"
+curl --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 120 --max-filesize 62914560 --retry 3 --retry-delay 2 --retry-connrefused -fsSL "$URL" -o "$JAR.tmp"
 if ! verify_sha256 "$JAR.tmp" "$EXPECTED_SHA256"; then
   rm -f "$JAR.tmp"
   exit 1

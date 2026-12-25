@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -7,6 +8,21 @@ import {
   formatAutoChangeset,
   formatSdkCompatReport,
 } from "./sdkApiDiff.js";
+
+function isWithinBaseDir(candidate: string, baseDir: string): boolean {
+  const rel = path.relative(path.resolve(baseDir), path.resolve(candidate));
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
+function resolveContainedReportDir(rawDir: string, repoRoot: string): string {
+  const resolved = path.resolve(repoRoot, rawDir);
+  if (isWithinBaseDir(resolved, repoRoot) || isWithinBaseDir(resolved, os.tmpdir())) {
+    return resolved;
+  }
+  throw new Error(
+    `Refusing --report-dir outside repository root or system temp directory: ${resolved}`,
+  );
+}
 
 export function parseCliArgs(
   argv: string[],
@@ -29,9 +45,12 @@ export function parseCliArgs(
     } else if (arg.startsWith("--base-ref=")) {
       baseRef = arg.slice("--base-ref=".length) || "HEAD";
     } else if (arg === "--report-dir") {
-      reportDir = path.resolve(repoRoot, argv[++i] ?? ".work/adopt");
+      reportDir = resolveContainedReportDir(argv[++i] ?? ".work/adopt", repoRoot);
     } else if (arg.startsWith("--report-dir=")) {
-      reportDir = path.resolve(repoRoot, arg.slice("--report-dir=".length) || ".work/adopt");
+      reportDir = resolveContainedReportDir(
+        arg.slice("--report-dir=".length) || ".work/adopt",
+        repoRoot,
+      );
     } else if (arg === "--write-changeset") {
       writeChangesetPath = argv[++i];
     } else if (arg.startsWith("--write-changeset=")) {

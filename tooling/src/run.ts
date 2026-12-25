@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import readline from "node:readline/promises";
 import type { Operation } from "fast-json-patch";
@@ -411,10 +412,25 @@ function printTreeStatus(targets: Target[]): void {
   log(out && out.length > 0 ? out : "  (none)");
 }
 
+function isWithinBaseDir(candidate: string, baseDir: string): boolean {
+  const rel = path.relative(path.resolve(baseDir), path.resolve(candidate));
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
+function resolveContainedReportDir(rawDir: string, repoRoot: string): string {
+  const resolved = path.resolve(repoRoot, rawDir);
+  if (isWithinBaseDir(resolved, repoRoot) || isWithinBaseDir(resolved, os.tmpdir())) {
+    return resolved;
+  }
+  throw new Error(
+    `Refusing --report-dir outside repository root or system temp directory: ${resolved}`,
+  );
+}
+
 export async function runGenerate(opts: GenerateOptions): Promise<void> {
   const targets = opts.target ? [assertTarget(opts.target)] : ALL_TARGETS;
   const resolvedReportDir = opts.reportDir
-    ? path.resolve(REPO_ROOT, opts.reportDir)
+    ? resolveContainedReportDir(opts.reportDir, REPO_ROOT)
     : undefined;
 
   log(

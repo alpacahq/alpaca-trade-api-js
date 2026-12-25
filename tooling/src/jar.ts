@@ -42,22 +42,60 @@ export function readGeneratorJarConfig(toolingRoot: string): GeneratorJarConfig 
   };
 }
 
-export function computeFileSha256(filePath: string): string {
-  return createHash("sha256").update(fs.readFileSync(filePath)).digest("hex");
+const MAX_JAR_BYTES = 100 * 1024 * 1024;
+
+function readRegularFileBuffer(filePath: string, maxBytes: number): Buffer {
+  const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0);
+  let fd: number;
+  try {
+    fd = fs.openSync(filePath, flags);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | undefined)?.code;
+    if (code === "ENOENT") {
+      throw new Error(`Generator jar not found at ${filePath}; run ensure-jar.sh first`);
+    }
+    if (code === "ELOOP" || code === "EFTYPE" || code === "EISDIR") {
+      throw new Error(`Refusing non-regular generator jar file or symlink: ${filePath}`);
+    }
+    throw err;
+  }
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile()) {
+      throw new Error(`Refusing non-regular generator jar file: ${filePath}`);
+    }
+    if (stat.size > maxBytes) {
+      throw new Error(
+        `Generator jar ${filePath} (${stat.size} bytes) exceeds max allowed ${maxBytes} bytes`,
+      );
+    }
+    return fs.readFileSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
-export function verifyFileSha256(filePath: string, expectedSha256: string): void {
+function verifyBufferSha256(buf: Buffer, label: string, expectedSha256: string): void {
   if (!SHA256_PATTERN.test(expectedSha256)) {
     throw new Error(`Invalid expected SHA-256 digest: ${expectedSha256}`);
   }
-  const actual = computeFileSha256(filePath);
+  const actual = createHash("sha256").update(buf).digest("hex");
   const actualBuf = Buffer.from(actual, "hex");
   const expectedBuf = Buffer.from(expectedSha256, "hex");
   if (actualBuf.length !== expectedBuf.length || !timingSafeEqual(actualBuf, expectedBuf)) {
     throw new Error(
-      `SHA-256 mismatch for ${filePath}: expected ${expectedSha256}, received ${actual}`,
+      `SHA-256 mismatch for ${label}: expected ${expectedSha256}, received ${actual}`,
     );
   }
+}
+
+export function computeFileSha256(filePath: string): string {
+  return createHash("sha256").update(readRegularFileBuffer(filePath, MAX_JAR_BYTES)).digest("hex");
+}
+
+export function verifyFileSha256(filePath: string, expectedSha256: string): void {
+  const buf = readRegularFileBuffer(filePath, MAX_JAR_BYTES);
+  verifyBufferSha256(buf, filePath, expectedSha256);
 }
 
 /**
@@ -74,13 +112,7 @@ export function resolveVerifiedGeneratorJar(toolingRoot: string): string {
   if (rel !== `${version}.jar` || rel.includes("..") || path.isAbsolute(rel)) {
     throw new Error(`Refusing unsafe generator jar path: ${jarPath}`);
   }
-  if (!fs.existsSync(jarPath)) {
-    throw new Error(`Generator jar not found at ${jarPath}; run ensure-jar.sh first`);
-  }
-  const stat = fs.lstatSync(jarPath);
-  if (!stat.isFile() || stat.isSymbolicLink()) {
-    throw new Error(`Refusing non-regular generator jar file: ${jarPath}`);
-  }
-  verifyFileSha256(jarPath, sha256);
+  const buf = readRegularFileBuffer(jarPath, MAX_JAR_BYTES);
+  verifyBufferSha256(buf, jarPath, sha256);
   return jarPath;
 }

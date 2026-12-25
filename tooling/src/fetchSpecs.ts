@@ -1,3 +1,5 @@
+import { assertNoDuplicateJsonKeys } from "./specSecurity.js";
+
 /**
  * Canonical Alpaca OpenAPI spec sources. Fetched fresh from docs.alpaca.markets
  * over HTTPS without following redirects, bounded by timeout and response size.
@@ -137,6 +139,7 @@ export async function fetchSpec(
       }
       const text = await readBoundedUtf8(res, url, maxBytes);
       try {
+        assertNoDuplicateJsonKeys(text, url);
         return JSON.parse(text);
       } catch (err) {
         throw new NonRetryableFetchError(

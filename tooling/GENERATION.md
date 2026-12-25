@@ -62,15 +62,7 @@ found: `brew install openjdk`.
    the early warning that the hand-written facade/capability map will need
    rewiring — e.g. the clock retag surfaced as
    `GET /v3/clock: "Clock" -> "Calendar"` before any code broke).
-3. **Confirm + adopt** — prompt before overwriting the pinned spec. `--yes`
-   auto-adopts additive changes, but a non-interactive real adoption containing
-   any removed schema or operation refuses before any spec write unless
-   `--allow-breaking-spec-removals` is also supplied. `--dry-run --yes` remains
-   fully write-free and does not require the override. Interactive mode lists
-   removals and keeps the existing confirmation prompt. Declining keeps the
-   current baseline. Every selected candidate is overlaid and its SSE contracts
-   are validated before any selected pinned spec is written, so one invalid
-   target cannot leave a partially adopted baseline.
+3. **Confirm + adopt**: prompt before overwriting the pinned spec. `--yes` auto-adopts non-breaking changes, while a non-interactive real adoption containing any breaking spec change (removed schemas/operations, moved/renamed operations, or breaking schema/operation contract changes) refuses before any spec write unless `--allow-breaking` (or its legacy alias `--allow-breaking-spec-removals`) is also supplied. `--dry-run --yes` remains fully write-free and does not require the override. Interactive mode lists breaking changes and keeps the existing confirmation prompt. Declining keeps the current baseline. Every selected candidate is overlaid and its SSE contracts are validated before any selected pinned spec is written, so one invalid target cannot leave a partially adopted baseline.
 4. **Derive** — apply the per-target JSON Patch overlay to the pinned spec
    (`src/overlay.ts`) to produce the generator input in `.work/derived/`. A stale
    overlay path is a hard failure (`OverlayDriftError`). `src/sseContract.ts`
@@ -286,10 +278,7 @@ tooling/
 
 1. Run `npm run generate -- --dry-run --yes` and review the write-free spec diff,
    overlay projection, and projected orphan risks.
-2. Run `npm run generate` and confirm interactively to adopt the new pinned spec.
-   For automation, `--yes` is allowed only when no schemas/operations were
-   removed; after explicit owner approval of removals, add
-   `--allow-breaking-spec-removals`.
+2. Run `npm run generate` and confirm interactively to adopt the new pinned spec. For automation, `--yes` is allowed only when no breaking spec changes are detected; after explicit owner approval of breaking changes, add `--allow-breaking` (or its legacy alias `--allow-breaking-spec-removals`).
 3. If generation fails with `OverlayDriftError`, the upstream spec moved a path an
    overlay targets — update the overlay in `overlays/` and re-run.
 4. Review the orphan report; update hand-written references if a symbol was

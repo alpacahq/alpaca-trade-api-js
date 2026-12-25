@@ -355,13 +355,54 @@ export class OrdersApi extends runtime.BaseAPI {
     expect(reqWidening.breaking).toBe(false);
     expect(reqWidening.semver).toBe("minor");
 
-    // 4. Multi-member oneOf type alias widening is additive, while scalar -> union type alias change is breaking.
+    // 4. Response/standalone oneOf type alias widening is breaking (covariant),
+    //    while contravariant request-only oneOf type alias widening is additive,
+    //    and scalar -> union type alias change is always breaking.
     const oneOfWidening = compareGeneratedFileMaps(
       new Map([["src/trading/models/Event.ts", "export type Event = A | B;\n"]]),
       new Map([["src/trading/models/Event.ts", "export type Event = A | B | C;\n"]]),
     );
-    expect(oneOfWidening.breaking).toBe(false);
-    expect(oneOfWidening.semver).toBe("minor");
+    expect(oneOfWidening.breaking).toBe(true);
+    expect(oneOfWidening.semver).toBe("major");
+
+    const reqOneOfApi = `
+export class SubmitApi {
+  async submit(req: SubmitReq): Promise<void> {}
+}
+export interface SubmitReq { payload: EventInput; }
+`;
+    const reqOneOfWidening = compareGeneratedFileMaps(
+      new Map([
+        ["src/trading/apis/SubmitApi.ts", reqOneOfApi],
+        ["src/trading/models/EventInput.ts", "export type EventInput = A | B;\n"],
+      ]),
+      new Map([
+        ["src/trading/apis/SubmitApi.ts", reqOneOfApi],
+        ["src/trading/models/EventInput.ts", "export type EventInput = A | B | C;\n"],
+      ]),
+    );
+    expect(reqOneOfWidening.breaking).toBe(false);
+    expect(reqOneOfWidening.semver).toBe("minor");
+
+    // 5. Model that was request-only in oldFiles but becomes returned in newFiles is covariant (breaking).
+    const newlyReturnedModel = compareGeneratedFileMaps(
+      new Map([
+        ["src/trading/apis/OrdersApi.ts", ordersApi],
+        ["src/trading/models/CreateOrderRequest.ts", "export interface CreateOrderRequest { qty: string; }\n"],
+      ]),
+      new Map([
+        [
+          "src/trading/apis/OrdersApi.ts",
+          `${ordersApi}\nexport class EchoApi { async echo(): Promise<CreateOrderRequest> { return {} as any; } }\n`,
+        ],
+        [
+          "src/trading/models/CreateOrderRequest.ts",
+          "export interface CreateOrderRequest { qty: string | number; }\n",
+        ],
+      ]),
+    );
+    expect(newlyReturnedModel.breaking).toBe(true);
+    expect(newlyReturnedModel.semver).toBe("major");
 
     const scalarToUnion = compareGeneratedFileMaps(
       new Map([["src/trading/models/Price.ts", "export type Price = string;\n"]]),
@@ -369,6 +410,37 @@ export class OrdersApi extends runtime.BaseAPI {
     );
     expect(scalarToUnion.breaking).toBe(true);
     expect(scalarToUnion.semver).toBe("major");
+  });
+
+  it("flags newly added runtime RequiredError checks as breaking even when signatures are unchanged", () => {
+    const oldApi = `
+export class OrdersApi {
+  async listOrders(req: any): Promise<void> {
+    let urlPath = \`/v2/orders\`;
+    await this.request({ path: urlPath, method: 'GET' });
+  }
+}
+`;
+    const newApi = `
+export class OrdersApi {
+  async listOrders(req: any): Promise<void> {
+    if (req['status'] == null) {
+      throw new runtime.RequiredError('status', 'Required parameter "status" was null or undefined.');
+    }
+    let urlPath = \`/v2/orders\`;
+    await this.request({ path: urlPath, method: 'GET' });
+  }
+}
+`;
+    const diff = compareGeneratedFileMaps(
+      new Map([["src/trading/apis/OrdersApi.ts", oldApi]]),
+      new Map([["src/trading/apis/OrdersApi.ts", newApi]]),
+    );
+    expect(diff.breaking).toBe(true);
+    expect(diff.semver).toBe("major");
+    expect(
+      diff.breakingChanges.some((c) => c.detail.includes("runtime required parameter check added")),
+    ).toBe(true);
   });
 
   it("classifies readonly property modifier transitions accurately", () => {

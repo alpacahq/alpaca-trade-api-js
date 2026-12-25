@@ -11,6 +11,11 @@ on:
         required: false
         type: boolean
         default: false
+      force_reset_branch:
+        description: "Allow recycling a pre-PR bot/openapi-adopt branch with unmatched commits via --force-with-lease"
+        required: false
+        type: boolean
+        default: false
 
 # Reset default permissions so each job grants only the minimum scope it needs.
 permissions: {}
@@ -92,10 +97,8 @@ jobs:
           echo "adopt_failed=$adopt_failed" >> "$GITHUB_OUTPUT"
 
           if [[ "$adopt_failed" == "true" && "$changed" == "false" ]]; then
-            echo "::error::adopt exited $adopt_exit before writing candidate pins (fetch or pre-codegen validation failure); aborting without modifying PR state"
-            exit 1
-          fi
-          if [[ "$adopt_failed" == "true" ]]; then
+            echo "::warning::adopt exited $adopt_exit before writing candidate pins; staging failure bundle so publish-pr can demote any existing open PR"
+          elif [[ "$adopt_failed" == "true" ]]; then
             echo "::warning::adopt exited $adopt_exit; staging partial result for draft PR triage"
           fi
 
@@ -177,7 +180,7 @@ jobs:
           } > "$report_file"
 
       - name: Stage allowlisted adopt bundle
-        if: always() && steps.adopt.outputs.changed == 'true'
+        if: always() && (steps.adopt.outputs.changed == 'true' || steps.adopt.outputs.adopt_failed == 'true')
         env:
           REPORT_DIR: .work/adopt
           BUNDLE_DIR: .work/adopt-bundle
@@ -212,8 +215,13 @@ jobs:
             done
           } >> "$GITHUB_STEP_SUMMARY"
 
+          if [[ "$DRY_RUN" == "true" && ( "$ADOPT_FAILED" == "true" || "$SDK_BUILD_FAILED" == "true" ) ]]; then
+            echo "::error::Dry-run OpenAPI drift check detected adopt or SDK verification failures."
+            exit 1
+          fi
+
       - name: Upload adopt bundle artifact
-        if: always() && steps.adopt.outputs.changed == 'true' && !(github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run == 'true')
+        if: always() && (steps.adopt.outputs.changed == 'true' || steps.adopt.outputs.adopt_failed == 'true') && !(github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run == 'true')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: openapi-adopt-bundle
@@ -263,6 +271,7 @@ jobs:
           REPO: ${{ github.repository }}
           GITHUB_EVENT_NAME: ${{ github.event_name }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          FORCE_RESET_BRANCH: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.force_reset_branch == 'true' }}
         run: node scripts/openapi-drift-guards.mjs publish-pr
 
       - name: Fail if adopt-and-verify aborted before staging
