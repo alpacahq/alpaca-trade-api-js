@@ -97,7 +97,7 @@ jobs:
           echo "adopt_failed=$adopt_failed" >> "$GITHUB_OUTPUT"
 
           if [[ "$adopt_failed" == "true" && "$changed" == "false" ]]; then
-            echo "::warning::adopt exited $adopt_exit before writing candidate pins; failing run without mutating any open PR"
+            echo "::warning::adopt exited $adopt_exit before writing candidate pins; staging failure bundle for triage"
           elif [[ "$adopt_failed" == "true" ]]; then
             echo "::warning::adopt exited $adopt_exit; staging partial result for draft PR triage"
           fi
@@ -127,13 +127,28 @@ jobs:
 
           set +e
           bash -euo pipefail <<'EOF' 2>&1 | tee "$log_file"
-          if [[ "$ADOPT_FAILED" == "false" ]]; then
+          before_dir=""
+          tmp_cs=""
+          cleanup() {
+            [[ -n "$before_dir" ]] && rm -rf "$before_dir"
+            [[ -n "$tmp_cs" ]] && rm -f "$tmp_cs"
+          }
+          trap cleanup EXIT
+
+          audited_targets="$(node -e '
+            const fs = require("node:fs");
+            const p = ".work/adopt/openapi-adopt-status.json";
+            const s = fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, "utf8")) : {};
+            const targets = Array.isArray(s.auditedTargets) ? s.auditedTargets : [];
+            console.log(targets.filter((t) => t === "trading" || t === "market-data").join(" "));
+          ')"
+          if [[ -n "$audited_targets" ]]; then
             before_dir="$(mktemp -d)"
-            trap 'rm -rf "$before_dir"' EXIT
-            cp -R src/trading src/market-data "$before_dir/"
-            npm run generate:offline -- --skip-safety-gate
-            diff -ru "$before_dir/trading" src/trading
-            diff -ru "$before_dir/market-data" src/market-data
+            for target in $audited_targets; do
+              cp -R "src/${target}" "$before_dir/${target}"
+              npm run generate:offline -- --target "$target" --skip-safety-gate
+              diff -ru "$before_dir/${target}" "src/${target}"
+            done
           fi
           npm run agent:skill:check
           npm --prefix tooling run audit
@@ -141,9 +156,9 @@ jobs:
             git show-ref --verify --quiet refs/heads/master || git branch master origin/master
             tmp_cs=".changeset/openapi-adopt-verify-tmp.md"
             cp .work/adopt/candidate-changeset.md "$tmp_cs"
-            trap 'rm -f "$tmp_cs"' EXIT
             npm exec -- changeset status
             rm -f "$tmp_cs"
+            tmp_cs=""
           fi
           npm run typecheck
           npm run lint
@@ -184,12 +199,13 @@ jobs:
           } > "$report_file"
 
       - name: Stage allowlisted adopt bundle
-        if: always() && steps.adopt.outputs.changed == 'true'
+        id: stage_bundle
+        if: always() && steps.adopt.outcome == 'success' && !(github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run == 'true')
         env:
           REPORT_DIR: .work/adopt
           BUNDLE_DIR: .work/adopt-bundle
-          ADOPT_FAILED: ${{ steps.adopt.outputs.adopt_failed }}
-          SDK_BUILD_FAILED: ${{ steps.sdk_build.outputs.failed == 'true' || steps.sdk_build.outcome == 'failure' }}
+          ADOPT_FAILED: ${{ steps.adopt.outputs.adopt_failed == 'true' || steps.adopt.outcome != 'success' }}
+          SDK_BUILD_FAILED: ${{ steps.sdk_build.outputs.failed == 'true' || steps.sdk_build.outcome == 'failure' || steps.sdk_compat.outcome == 'failure' }}
         run: node scripts/openapi-drift-guards.mjs stage-bundle
 
       - name: Write job summary
@@ -197,8 +213,8 @@ jobs:
         env:
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run == 'true' }}
           CHANGED: ${{ steps.adopt.outputs.changed }}
-          ADOPT_FAILED: ${{ steps.adopt.outputs.adopt_failed }}
-          SDK_BUILD_FAILED: ${{ steps.sdk_build.outputs.failed == 'true' || steps.sdk_build.outcome == 'failure' }}
+          ADOPT_FAILED: ${{ steps.adopt.outputs.adopt_failed == 'true' || steps.adopt.outcome != 'success' }}
+          SDK_BUILD_FAILED: ${{ steps.sdk_build.outputs.failed == 'true' || steps.sdk_build.outcome == 'failure' || steps.sdk_compat.outcome == 'failure' }}
         run: |
           {
             echo "## OpenAPI drift check"
@@ -223,13 +239,9 @@ jobs:
             echo "::error::Dry-run OpenAPI drift check detected adopt or SDK verification failures."
             exit 1
           fi
-          if [[ "$ADOPT_FAILED" == "true" && "$CHANGED" != "true" ]]; then
-            echo "::error::OpenAPI adopt failed before writing candidate changes; failing workflow without mutating any open PR."
-            exit 1
-          fi
 
       - name: Upload adopt bundle artifact
-        if: always() && steps.adopt.outputs.changed == 'true' && !(github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run == 'true')
+        if: always() && steps.stage_bundle.outcome == 'success' && !(github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run == 'true')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: openapi-adopt-bundle

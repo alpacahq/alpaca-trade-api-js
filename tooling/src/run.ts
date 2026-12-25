@@ -180,6 +180,74 @@ interface RefreshResult {
   projectedRisks: string[];
   records: TargetAdoptRecord[];
   adoptedTargets: Target[];
+  fetchFailures: Array<{ target: Target; message: string }>;
+}
+
+const DOC_COMMENT_NAME_KEYED_MAPS = new Set([
+  "properties",
+  "patternProperties",
+  "responses",
+  "content",
+  "headers",
+  "encoding",
+  "schemas",
+  "requestBodies",
+  "variables",
+  "links",
+  "callbacks",
+  "securitySchemes",
+  "mapping",
+]);
+
+/**
+ * Normalize raw comment-closing star-slash sequences in upstream
+ * documentation-only string fields (`description`, `summary`, `title`) to
+ * escaped `*\/` during live fetch/adopt so benign prose never triggers
+ * false-positive JSDoc breakouts while keeping `spec-security.mjs` fail-closed
+ * on pinned/derived specs.
+ */
+const MAX_SANITIZE_DEPTH = 65;
+
+export function sanitizeUpstreamDocComments<T>(value: T): T {
+  const walk = (node: unknown, inNameKeyedMap: boolean, depth: number): unknown => {
+    // Leave pathologically deep structures untouched so `assertSafeOpenApiSpec`
+    // rejects them cleanly via `MAX_SPEC_DEPTH` without overflowing the call stack.
+    if (depth > MAX_SANITIZE_DEPTH) {
+      return node;
+    }
+    if (Array.isArray(node)) {
+      return node.map((item) => walk(item, false, depth + 1));
+    }
+    if (node !== null && typeof node === "object") {
+      const src = node as Record<string, unknown>;
+      const out: Record<string, unknown> = {};
+      for (const k of Object.getOwnPropertyNames(src)) {
+        const v = src[k];
+        let nextValue: unknown;
+        if (
+          !inNameKeyedMap &&
+          (k === "description" || k === "summary" || k === "title") &&
+          typeof v === "string" &&
+          v.includes("*/")
+        ) {
+          nextValue = v.replaceAll("*/", "*\\/");
+        } else {
+          nextValue = walk(v, !inNameKeyedMap && DOC_COMMENT_NAME_KEYED_MAPS.has(k), depth + 1);
+        }
+        // Define own data properties explicitly so `"__proto__"` from `JSON.parse`
+        // cannot invoke `Object.prototype.__proto__` and hide from `assertSafeOpenApiSpec`.
+        Object.defineProperty(out, k, {
+          value: nextValue,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+      }
+      return out;
+    }
+    return node;
+  };
+  return walk(value, false, 0) as T;
 }
 
 /** Steps 2-5: fetch latest specs, sanitize, diff vs pinned, prompt, adopt. */
@@ -187,6 +255,7 @@ async function refreshSpecs(targets: Target[], opts: GenerateOptions): Promise<R
   const projectedRisks: string[] = [];
   const records: TargetAdoptRecord[] = [];
   const adoptedTargets: Target[] = [];
+  const fetchFailures: Array<{ target: Target; message: string }> = [];
 
   if (opts.offline) {
     log("• Offline: skipping spec fetch/diff; using pinned specs.");
@@ -200,7 +269,7 @@ async function refreshSpecs(targets: Target[], opts: GenerateOptions): Promise<R
         changed: false,
       });
     }
-    return { projectedRisks, records, adoptedTargets };
+    return { projectedRisks, records, adoptedTargets, fetchFailures };
   }
 
   const refreshes: Array<{
@@ -214,17 +283,34 @@ async function refreshSpecs(targets: Target[], opts: GenerateOptions): Promise<R
     assertTarget(target);
     const file = SPEC_FILES[target]!;
     log(`• Fetching latest ${file} ...`);
-    const live = await fetchSpec(file);
-    assertSafeOpenApiSpec(live, file);
-    const pinned = readJson(specPath(target));
-    const summary = summarizeSpecDiff(pinned, live);
+    try {
+      const rawLive = await fetchSpec(file);
+      const live = sanitizeUpstreamDocComments(rawLive);
+      assertSafeOpenApiSpec(live, file);
+      const pinned = readJson(specPath(target));
+      const summary = summarizeSpecDiff(pinned, live);
 
-    if (!hasChanges(summary)) {
-      log(`  ${target}: no spec changes vs pinned.`);
-    } else {
-      log(`  ${target} spec changes:\n${formatSummary(summary)}`);
+      if (!hasChanges(summary)) {
+        log(`  ${target}: no spec changes vs pinned.`);
+      } else {
+        log(`  ${target} spec changes:\n${formatSummary(summary)}`);
+      }
+      refreshes.push({ target, file, live, summary });
+    } catch (err) {
+      if (!opts.keepFailedAdopt) {
+        throw err;
+      }
+      const message = err instanceof Error ? err.message : String(err);
+      fetchFailures.push({ target, message });
+      records.push({
+        target,
+        summary: summarizeSpecDiff({}, {}),
+        changed: false,
+        audited: false,
+        error: message,
+      });
+      log(`  [--keep-failed-adopt] ${target} fetch/security check failed (continuing with remaining targets): ${message}`);
     }
-    refreshes.push({ target, file, live, summary });
   }
 
   assertBreakingSpecRemovalsAllowed(
@@ -266,19 +352,20 @@ async function refreshSpecs(targets: Target[], opts: GenerateOptions): Promise<R
   }
 
   if (!opts.dryRun && adoptions.length > 0) {
-    backupPinnedSpecs(targets);
+    const targetsToWrite = adoptions.map((a) => a.target);
+    backupPinnedSpecs(targetsToWrite);
     try {
       for (const { target, file, live } of adoptions) {
         fs.writeFileSync(specPath(target), canonicalize(live));
         log(`  Adopted new ${file}.`);
       }
     } catch (err) {
-      restorePinnedSpecs(targets);
+      restorePinnedSpecs(targetsToWrite);
       clearPinnedSpecBackups();
       throw err;
     }
   }
-  return { projectedRisks, records, adoptedTargets };
+  return { projectedRisks, records, adoptedTargets, fetchFailures };
 }
 
 /** Step 6: pinned spec + overlay -> derived input the generator consumes. */
@@ -439,14 +526,13 @@ export async function runGenerate(opts: GenerateOptions): Promise<void> {
   );
 
   let jarPath: string | undefined;
-  if (opts.dryRun) {
-    log("• [dry-run] skipping generator toolchain setup.");
-  } else {
-    jarPath = ensureToolchain();
-  }
-
   let refresh: RefreshResult;
   try {
+    if (opts.dryRun) {
+      log("• [dry-run] skipping generator toolchain setup.");
+    } else {
+      jarPath = ensureToolchain();
+    }
     refresh = await refreshSpecs(targets, opts);
   } catch (err) {
     if (resolvedReportDir) {
@@ -465,9 +551,16 @@ export async function runGenerate(opts: GenerateOptions): Promise<void> {
   }
 
   const removedExports: string[] = [...refresh.projectedRisks];
-  const failures: Array<{ target: Target; message: string }> = [];
+  const failures: Array<{ target: Target; message: string }> = [
+    ...refresh.fetchFailures,
+  ];
+  const failedFetchTargets = new Set(refresh.fetchFailures.map((f) => f.target));
 
   for (const target of targets) {
+    if (failedFetchTargets.has(target)) {
+      log(`  [--keep-failed-adopt] skipping codegen for ${target} after fetch/security failure.`);
+      continue;
+    }
     // Regenerate every requested target so offline verification and live adoption
     // always produce complete, self-consistent generated trees.
     try {

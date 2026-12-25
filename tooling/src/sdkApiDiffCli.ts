@@ -109,6 +109,7 @@ function main(): void {
         breaking: result.breaking,
         semver: result.semver,
         runtimeChanged: result.runtimeChanged,
+        unclassifiedRuntimeFiles: result.unclassifiedRuntimeFiles,
         breakingCount: result.breakingChanges.length,
         additiveCount: result.additiveChanges.length,
         changedFilesCount: result.changedFiles.length,

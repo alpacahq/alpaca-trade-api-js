@@ -88,6 +88,7 @@ export function formatPrTitle({ adoptFailed, draft }) {
  *   adoptFailed: boolean;
  *   sdkBuildFailed: boolean;
  *   compatIncomplete: boolean;
+ *   unclassifiedRuntime?: boolean;
  *   draft: boolean;
  *   semver: string;
  *   hasChangeset: boolean;
@@ -106,6 +107,7 @@ export function buildPrBody({
     openapiBreaking,
     adoptFailed,
     compatIncomplete,
+    unclassifiedRuntime = false,
     draft,
     semver,
     hasChangeset,
@@ -144,11 +146,21 @@ export function buildPrBody({
         );
     }
 
+    if (unclassifiedRuntime) {
+        lines.push(
+            "> [!WARNING]",
+            "> Shipped runtime JavaScript changed in files with unclassified runtime diffs or alongside upstream OpenAPI breaking contract changes. Held as a **draft** for manual review without an auto-changeset.",
+            "",
+        );
+    }
+
     if (adoptFailed) {
         lines.push(
             "> [!WARNING]",
             "> OpenAPI regeneration failed during adopt (overlay drift, custom contract failure, or generator error).",
-            "> Candidate pins and any audited generated output have been retained on this branch for repair.",
+            changed
+                ? "> Candidate pins and any audited generated output have been retained on this branch for repair."
+                : "> No spec pins or generated files passed validation; this empty-commit draft PR surfaces the failure report for triage.",
             "",
         );
     }
@@ -454,21 +466,17 @@ export async function publishPr({
     }
 
     const validated = validateBundle(bundleDir);
-    const { manifest, draft, compatIncomplete, fileEntries, deletions } =
-        validated;
+    const {
+        manifest,
+        draft,
+        compatIncomplete,
+        unclassifiedRuntime,
+        fileEntries,
+        deletions,
+    } = validated;
 
-    if (!manifest.changed && !manifest.adoptFailed) {
-        logger("No OpenAPI changes to publish.");
-        return { action: "noop" };
-    }
-
-    // Never demote or overwrite an existing open bot/openapi-adopt PR on a
-    // pre-write failure (changed === false); fail the workflow run visibly instead.
-    if (!manifest.changed && manifest.adoptFailed) {
-        throw new Error(
-            "Adopt failed with no staged changes; refusing to mutate any open bot/openapi-adopt PR.",
-        );
-    }
+    const isEmptyFailedAdopt = !manifest.changed && manifest.adoptFailed;
+    const isCleanNoop = !manifest.changed && !manifest.adoptFailed;
 
     const currentHead = runGit(["rev-parse", "HEAD"], { cwd: repoRoot });
     if (currentHead !== manifest.baseCommit) {
@@ -498,6 +506,11 @@ export async function publishPr({
         : null;
     /** @type {boolean | null} */
     let currentDraft = openPr ? Boolean(openPr.draft) : null;
+
+    if (isCleanNoop && !openPr) {
+        logger("No OpenAPI changes to publish.");
+        return { action: "noop" };
+    }
 
     // 1. Inspect remote bot/openapi-adopt ref upfront so pushes use an explicit
     //    --force-with-lease tied to the exact commit we audited for human edits.
@@ -542,13 +555,24 @@ export async function publishPr({
         if (cachedClosedPrs !== null) return cachedClosedPrs;
         const closedRes = await githubRequest(
             fetchImpl,
-            `${repoApiBase}/pulls?state=closed&head=${encodeURIComponent(`${owner}:${ADOPT_BRANCH}`)}&base=${encodeURIComponent(BASE_BRANCH)}&sort=updated&direction=desc&per_page=10`,
+            `${repoApiBase}/pulls?state=closed&head=${encodeURIComponent(`${owner}:${ADOPT_BRANCH}`)}&base=${encodeURIComponent(BASE_BRANCH)}&sort=updated&direction=desc&per_page=30`,
             githubToken,
         );
-        cachedClosedPrs = Array.isArray(closedRes.json) ? closedRes.json : [];
+        const rawList = Array.isArray(closedRes.json) ? closedRes.json : [];
+        // Sort by `closed_at` descending rather than GitHub's `updated_at` order so a
+        // later comment on an older merged PR cannot mask a newer closed unmerged PR.
+        cachedClosedPrs = [...rawList].sort((a, b) => {
+            const aTime = Date.parse(String(a?.closed_at ?? ""));
+            const bTime = Date.parse(String(b?.closed_at ?? ""));
+            const aNum = Number.isFinite(aTime) ? aTime : -1;
+            const bNum = Number.isFinite(bTime) ? bTime : -1;
+            return bNum - aNum;
+        });
         return cachedClosedPrs;
     };
 
+    let remoteHasHumanCommits = false;
+    let remoteHasChanges = false;
     if (inspectedRemoteSha) {
         const commitLines = runGit(
             ["log", "--format=%ae|%ce", `HEAD..origin/${ADOPT_BRANCH}`],
@@ -562,37 +586,114 @@ export async function publishPr({
         )
             .split("\n")
             .filter(Boolean);
+        remoteHasChanges = touchedFiles.length > 0;
+        remoteHasHumanCommits = hasHumanCommitsOnBranch(
+            commitLines,
+            touchedFiles,
+        );
+    }
 
-        if (hasHumanCommitsOnBranch(commitLines, touchedFiles)) {
-            if (openPr) {
-                logger(
-                    `Open PR #${openPr.number} on ${ADOPT_BRANCH} contains maintainer commits; skipping automated force-push.`,
-                );
-                return {
-                    action: "skipped-human-commits",
-                    prNumber: openPr.number,
-                };
-            }
-            const closedPrs = await fetchClosedPrs();
-            const matchingClosedPr = closedPrs.find(
-                (pr) => pr?.head?.sha === inspectedRemoteSha,
+    // Auto-close a stale untouched bot PR when upstream specs cleanly match master again.
+    if (isCleanNoop && openPr) {
+        if (remoteHasHumanCommits) {
+            logger(
+                `Open PR #${openPr.number} on ${ADOPT_BRANCH} contains maintainer commits; leaving open on clean recovery run.`,
             );
-            if (matchingClosedPr) {
-                logger(
-                    `Remote branch ${ADOPT_BRANCH} (${inspectedRemoteSha.slice(0, 12)}) is an orphaned branch from closed PR #${matchingClosedPr.number}; recycling branch via --force-with-lease.`,
-                );
-            } else if (forceResetBranch) {
-                logger(
-                    `Remote branch ${ADOPT_BRANCH} (${inspectedRemoteSha.slice(0, 12)}) contains unmatched commits; force_reset_branch=true enabled, recycling branch via --force-with-lease.`,
-                );
-            } else {
-                const msg = `Remote branch ${ADOPT_BRANCH} contains maintainer commits with no closed PR matching ${inspectedRemoteSha.slice(0, 12)}; skipping automated force-push. Re-run workflow_dispatch with force_reset_branch=true to recycle the branch.`;
-                logger(`::warning::${msg}`);
-                if (eventName === "workflow_dispatch") {
-                    throw new Error(msg);
-                }
-                return { action: "skipped-human-commits" };
+            return {
+                action: "skipped-human-commits",
+                prNumber: openPr.number,
+            };
+        }
+        // Delete the remote branch with --force-with-lease FIRST so a concurrent
+        // maintainer push arriving after fetch aborts atomically before we post
+        // a closing comment or mark the PR closed via the GitHub API.
+        runGit(
+            [
+                "push",
+                "origin",
+                `:refs/heads/${ADOPT_BRANCH}`,
+                `--force-with-lease=refs/heads/${ADOPT_BRANCH}:${inspectedRemoteSha}`,
+            ],
+            { cwd: repoRoot, token: githubToken },
+        );
+        await githubRequest(
+            fetchImpl,
+            `${repoApiBase}/issues/${openPr.number}/comments`,
+            githubToken,
+            {
+                method: "POST",
+                body: {
+                    body: `Closing this automated PR because upstream OpenAPI specs now match \`${BASE_BRANCH}\` with zero drift.`,
+                },
+            },
+        );
+        await githubRequest(
+            fetchImpl,
+            `${repoApiBase}/pulls/${openPr.number}`,
+            githubToken,
+            {
+                method: "PATCH",
+                body: { state: "closed" },
+            },
+        );
+        logger(
+            `Closed stale bot PR #${openPr.number} and deleted ${ADOPT_BRANCH} after clean recovery.`,
+        );
+        return {
+            action: "closed-stale-pr",
+            prNumber: openPr.number,
+        };
+    }
+
+    const remoteTree = inspectedRemoteSha
+        ? runGit(["rev-parse", `origin/${ADOPT_BRANCH}^{tree}`], {
+              cwd: repoRoot,
+          })
+        : null;
+
+    // Never demote or overwrite an open PR with real file changes or human commits
+    // on a pre-write failure (changed === false, adoptFailed === true). Use 3-dot
+    // merge-base diff (`remoteHasChanges`) rather than `remoteTree !== headTree` so
+    // an existing `--allow-empty` diagnostic PR is still recognized after `master` advances.
+    if (
+        isEmptyFailedAdopt &&
+        openPr &&
+        (remoteHasHumanCommits || remoteHasChanges)
+    ) {
+        throw new Error(
+            `Adopt failed with no staged changes; preserving open PR #${openPr.number} untouched.`,
+        );
+    }
+
+    if (inspectedRemoteSha && remoteHasHumanCommits) {
+        if (openPr) {
+            logger(
+                `Open PR #${openPr.number} on ${ADOPT_BRANCH} contains maintainer commits; skipping automated force-push.`,
+            );
+            return {
+                action: "skipped-human-commits",
+                prNumber: openPr.number,
+            };
+        }
+        const closedPrs = await fetchClosedPrs();
+        const matchingClosedPr = closedPrs.find(
+            (pr) => pr?.head?.sha === inspectedRemoteSha,
+        );
+        if (matchingClosedPr) {
+            logger(
+                `Remote branch ${ADOPT_BRANCH} (${inspectedRemoteSha.slice(0, 12)}) is an orphaned branch from closed PR #${matchingClosedPr.number}; recycling branch via --force-with-lease.`,
+            );
+        } else if (forceResetBranch) {
+            logger(
+                `Remote branch ${ADOPT_BRANCH} (${inspectedRemoteSha.slice(0, 12)}) contains unmatched commits; force_reset_branch=true enabled, recycling branch via --force-with-lease.`,
+            );
+        } else {
+            const msg = `Remote branch ${ADOPT_BRANCH} contains maintainer commits with no closed PR matching ${inspectedRemoteSha.slice(0, 12)}; skipping automated force-push. Re-run workflow_dispatch with force_reset_branch=true to recycle the branch.`;
+            logger(`::warning::${msg}`);
+            if (eventName === "workflow_dispatch" || isEmptyFailedAdopt) {
+                throw new Error(msg);
             }
+            return { action: "skipped-human-commits" };
         }
     }
 
@@ -608,6 +709,11 @@ export async function publishPr({
             logger(
                 `Candidate tree matches most recently closed unmerged PR #${latestClosed.number}; skipping duplicate scheduled PR.`,
             );
+            if (isEmptyFailedAdopt) {
+                throw new Error(
+                    `Adopt failed with no staged changes; matches closed PR #${latestClosed.number}, skipping duplicate scheduled PR.`,
+                );
+            }
             return {
                 action: "skipped-closed-snapshot",
                 prNumber: latestClosed.number,
@@ -615,99 +721,132 @@ export async function publishPr({
         }
     }
 
-    // 3. Apply candidate files & deletions onto bot/openapi-adopt.
+    // 3. Apply candidate files & deletions onto bot/openapi-adopt (or create an
+    //    --allow-empty commit when surfacing a pre-write failure with no open PR).
     runGit(["config", "user.name", BOT_NAME], { cwd: repoRoot });
     runGit(["config", "user.email", BOT_EMAIL], { cwd: repoRoot });
 
     let pushed = false;
     runGit(["checkout", "-B", ADOPT_BRANCH], { cwd: repoRoot });
-    for (const relPath of deletions) {
-        const dst = resolve(repoRoot, relPath);
-        rmSync(dst, { force: true });
-    }
-    for (const { path: relPath, content } of fileEntries) {
-        const dst = resolve(repoRoot, relPath);
-        mkdirSync(dirname(dst), { recursive: true });
-        writeFileSync(dst, content);
-    }
 
-    const pathsToStage = [...fileEntries.map((f) => f.path), ...deletions];
-    if (pathsToStage.length > 0) {
-        runGit(["add", "-A", "--", ...pathsToStage], { cwd: repoRoot });
-    }
+    if (isEmptyFailedAdopt) {
+        if (openPr && !remoteHasChanges) {
+            logger(
+                `Empty-commit failure PR #${openPr.number} already has zero file diff against ${BASE_BRANCH}; skipping redundant force-push.`,
+            );
+        } else {
+            runGit(
+                [
+                    "commit",
+                    "--allow-empty",
+                    "--no-gpg-sign",
+                    "-m",
+                    "chore(openapi): record failed OpenAPI adopt",
+                ],
+                { cwd: repoRoot },
+            );
+            runGit(
+                [
+                    "push",
+                    "origin",
+                    `HEAD:refs/heads/${ADOPT_BRANCH}`,
+                    `--force-with-lease=refs/heads/${ADOPT_BRANCH}:${inspectedRemoteSha}`,
+                ],
+                {
+                    cwd: repoRoot,
+                    token: githubToken,
+                },
+            );
+            pushed = true;
+        }
+    } else {
+        for (const relPath of deletions) {
+            const dst = resolve(repoRoot, relPath);
+            rmSync(dst, { force: true });
+        }
+        for (const { path: relPath, content } of fileEntries) {
+            const dst = resolve(repoRoot, relPath);
+            mkdirSync(dirname(dst), { recursive: true });
+            writeFileSync(dst, content);
+        }
 
-    const cachedNames = runGit(["diff", "--cached", "--name-only"], {
-        cwd: repoRoot,
-    })
-        .split("\n")
-        .filter(Boolean);
-    if (cachedNames.length === 0) {
-        throw new Error(
-            "Manifest reported changes, but no staged diff remained to commit.",
-        );
-    }
-    for (const stagedPath of cachedNames) {
-        if (
-            !isAllowedStagedPath(stagedPath, {
-                allowChangeset: validated.allowChangeset,
-            }) &&
-            !isAllowedDeletionPath(stagedPath)
-        ) {
+        const pathsToStage = [...fileEntries.map((f) => f.path), ...deletions];
+        if (pathsToStage.length > 0) {
+            runGit(["add", "-A", "--", ...pathsToStage], { cwd: repoRoot });
+        }
+
+        const cachedNames = runGit(["diff", "--cached", "--name-only"], {
+            cwd: repoRoot,
+        })
+            .split("\n")
+            .filter(Boolean);
+        if (cachedNames.length === 0) {
             throw new Error(
-                `Refusing commit containing disallowed staged path: ${stagedPath}`,
+                "Manifest reported changes, but no staged diff remained to commit.",
             );
         }
-    }
-
-    const candidateTree = runGit(["write-tree"], { cwd: repoRoot });
-    const remoteTree = inspectedRemoteSha
-        ? runGit(["rev-parse", `origin/${ADOPT_BRANCH}^{tree}`], {
-              cwd: repoRoot,
-          })
-        : null;
-
-    if (openPr && remoteTree && candidateTree === remoteTree) {
-        logger(
-            `PR #${openPr.number} already has identical tree ${candidateTree}; skipping force-push to preserve CI status and reviews.`,
-        );
-    } else {
-        // Convert an existing Ready PR to Draft BEFORE pushing a failing or
-        // breaking candidate so a broken commit can never sit on a Ready PR.
-        if (openPr && draft && !currentDraft) {
+        for (const stagedPath of cachedNames) {
             if (
-                typeof openPr.node_id !== "string" ||
-                openPr.node_id.length === 0
+                !isAllowedStagedPath(stagedPath, {
+                    allowChangeset: validated.allowChangeset,
+                }) &&
+                !isAllowedDeletionPath(stagedPath)
             ) {
                 throw new Error(
-                    `Cannot demote Ready PR #${openPr.number} to Draft before push: missing node_id.`,
+                    `Refusing commit containing disallowed staged path: ${stagedPath}`,
                 );
             }
-            await setPrDraftState(fetchImpl, githubToken, openPr.node_id, true);
-            currentDraft = true;
-            openPr = { ...openPr, draft: true };
         }
-        runGit(
-            [
-                "commit",
-                "--no-gpg-sign",
-                "-m",
-                "chore(openapi): adopt upstream OpenAPI specs",
-            ],
-            { cwd: repoRoot },
-        );
-        runGit(
-            [
-                "push",
-                "origin",
-                `HEAD:refs/heads/${ADOPT_BRANCH}`,
-                `--force-with-lease=refs/heads/${ADOPT_BRANCH}:${inspectedRemoteSha}`,
-            ],
-            {
-                cwd: repoRoot,
-                token: githubToken,
-            },
-        );
-        pushed = true;
+
+        const candidateTree = runGit(["write-tree"], { cwd: repoRoot });
+        if (openPr && remoteTree && candidateTree === remoteTree) {
+            logger(
+                `PR #${openPr.number} already has identical tree ${candidateTree}; skipping force-push to preserve CI status and reviews.`,
+            );
+        } else {
+            // Convert an existing Ready PR to Draft BEFORE pushing a failing or
+            // breaking candidate so a broken commit can never sit on a Ready PR.
+            if (openPr && draft && !currentDraft) {
+                if (
+                    typeof openPr.node_id !== "string" ||
+                    openPr.node_id.length === 0
+                ) {
+                    throw new Error(
+                        `Cannot demote Ready PR #${openPr.number} to Draft before push: missing node_id.`,
+                    );
+                }
+                await setPrDraftState(
+                    fetchImpl,
+                    githubToken,
+                    openPr.node_id,
+                    true,
+                );
+                currentDraft = true;
+                openPr = { ...openPr, draft: true };
+            }
+            runGit(
+                [
+                    "commit",
+                    "--no-gpg-sign",
+                    "-m",
+                    "chore(openapi): adopt upstream OpenAPI specs",
+                ],
+                { cwd: repoRoot },
+            );
+            runGit(
+                [
+                    "push",
+                    "origin",
+                    `HEAD:refs/heads/${ADOPT_BRANCH}`,
+                    `--force-with-lease=refs/heads/${ADOPT_BRANCH}:${inspectedRemoteSha}`,
+                ],
+                {
+                    cwd: repoRoot,
+                    token: githubToken,
+                },
+            );
+            pushed = true;
+        }
     }
 
     // 4. Create or update the single rolling PR.
@@ -721,6 +860,7 @@ export async function publishPr({
         adoptFailed: manifest.adoptFailed,
         sdkBuildFailed: manifest.sdkBuildFailed,
         compatIncomplete,
+        unclassifiedRuntime,
         draft,
         semver: manifest.semver,
         hasChangeset,

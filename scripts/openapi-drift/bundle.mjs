@@ -42,6 +42,8 @@ import {
  *   sdkBuildFailed: boolean;
  *   openapiBreaking: boolean;
  *   sdkBreaking: boolean | null;
+ *   runtimeChanged?: boolean;
+ *   unclassifiedRuntimeFiles?: string[];
  *   semver: string;
  *   changedApis: string[];
  *   files: string[];
@@ -363,23 +365,34 @@ export function validateAutoChangeset(raw, expectedBump) {
  *   sdkBreaking: boolean | null;
  *   adoptFailed: boolean;
  *   sdkBuildFailed: boolean;
+ *   openapiBreaking?: boolean;
+ *   runtimeChanged?: boolean;
+ *   unclassifiedRuntimeFiles?: readonly string[];
  * }} input
- * @returns {{ draft: boolean; compatIncomplete: boolean }}
+ * @returns {{ draft: boolean; compatIncomplete: boolean; unclassifiedRuntime: boolean }}
  */
 export function computeDraftDecision({
     changed,
     sdkBreaking,
     adoptFailed,
     sdkBuildFailed,
+    openapiBreaking = false,
+    runtimeChanged = false,
+    unclassifiedRuntimeFiles = [],
 }) {
     const compatIncomplete =
         Boolean(changed) && typeof sdkBreaking !== "boolean";
+    const unclassifiedRuntime =
+        (Boolean(runtimeChanged) && Boolean(openapiBreaking)) ||
+        (Array.isArray(unclassifiedRuntimeFiles) &&
+            unclassifiedRuntimeFiles.length > 0);
     const draft =
         sdkBreaking === true ||
         Boolean(adoptFailed) ||
         Boolean(sdkBuildFailed) ||
-        compatIncomplete;
-    return { draft, compatIncomplete };
+        compatIncomplete ||
+        unclassifiedRuntime;
+    return { draft, compatIncomplete, unclassifiedRuntime };
 }
 
 /**
@@ -400,6 +413,38 @@ export function computeTreeDigest(fileEntries, deletions) {
         hash.update(`D:${delPath}\0`);
     }
     return hash.digest("hex");
+}
+
+/**
+ * Shared digest computation across `stageBundle` and `validateBundle`.
+ * When an adopt failed with zero staged file changes (`!changed && adoptFailed`),
+ * digest the bounded adopt failure report so the scheduled closed-PR circuit
+ * breaker and Draft PR reconciliation still have a deterministic marker.
+ *
+ * @param {string} bundleDir
+ * @param {readonly FileEntry[]} fileEntries
+ * @param {readonly string[]} deletions
+ * @param {{ changed: boolean; adoptFailed: boolean }} flags
+ * @returns {string}
+ */
+export function computeBundleDigest(
+    bundleDir,
+    fileEntries,
+    deletions,
+    { changed, adoptFailed },
+) {
+    if (!changed && adoptFailed) {
+        const reportPath = resolve(
+            bundleDir,
+            "reports",
+            "openapi-adopt-report.md",
+        );
+        const reportText = readTextIfExists(reportPath, 2 * 1024 * 1024);
+        return createHash("sha256")
+            .update(`failed-adopt:${reportText}`)
+            .digest("hex");
+    }
+    return computeTreeDigest(fileEntries, deletions);
 }
 
 /**
@@ -480,6 +525,14 @@ export function stageBundle({
         typeof sdkCompatStatus?.breaking === "boolean"
             ? sdkCompatStatus.breaking
             : null;
+    const runtimeChanged = Boolean(sdkCompatStatus?.runtimeChanged);
+    const unclassifiedRuntimeFiles = Array.isArray(
+        sdkCompatStatus?.unclassifiedRuntimeFiles,
+    )
+        ? sdkCompatStatus.unclassifiedRuntimeFiles.filter(
+              (f) => typeof f === "string",
+          )
+        : [];
     const semver =
         typeof sdkCompatStatus?.semver === "string"
             ? sdkCompatStatus.semver
@@ -658,11 +711,15 @@ export function stageBundle({
 
     const hasSourceChanges =
         stagedFiles.length > 0 || stagedDeletions.length > 0;
+    const openapiBreaking = Boolean(adoptStatus.breaking);
     const { draft } = computeDraftDecision({
         changed: hasSourceChanges,
         sdkBreaking,
         adoptFailed: effectiveAdoptFailed,
         sdkBuildFailed: effectiveSdkBuildFailed,
+        openapiBreaking,
+        runtimeChanged,
+        unclassifiedRuntimeFiles,
     });
     const allowChangeset = !draft && (semver === "minor" || semver === "patch");
 
@@ -707,7 +764,12 @@ export function stageBundle({
     }
 
     const finalChanged = stagedFiles.length > 0 || stagedDeletions.length > 0;
-    const treeDigest = computeTreeDigest(fileEntries, stagedDeletions);
+    const treeDigest = computeBundleDigest(
+        bundleDir,
+        fileEntries,
+        stagedDeletions,
+        { changed: finalChanged, adoptFailed: effectiveAdoptFailed },
+    );
     /** @type {BundleManifest} */
     const manifest = {
         schemaVersion: 1,
@@ -715,8 +777,10 @@ export function stageBundle({
         changed: finalChanged,
         adoptFailed: effectiveAdoptFailed,
         sdkBuildFailed: effectiveSdkBuildFailed,
-        openapiBreaking: Boolean(adoptStatus.breaking),
+        openapiBreaking,
         sdkBreaking,
+        runtimeChanged,
+        unclassifiedRuntimeFiles,
         semver,
         changedApis: Array.isArray(adoptStatus.changedApis)
             ? adoptStatus.changedApis.filter((a) => typeof a === "string")
@@ -758,7 +822,10 @@ export function validateBundle(bundleDir) {
         changed,
         adoptFailed,
         sdkBuildFailed,
+        openapiBreaking,
         sdkBreaking,
+        runtimeChanged,
+        unclassifiedRuntimeFiles,
         semver,
         files,
         deletions,
@@ -780,12 +847,18 @@ export function validateBundle(bundleDir) {
         );
     }
 
-    const { draft, compatIncomplete } = computeDraftDecision({
-        changed,
-        sdkBreaking,
-        adoptFailed,
-        sdkBuildFailed,
-    });
+    const { draft, compatIncomplete, unclassifiedRuntime } =
+        computeDraftDecision({
+            changed,
+            sdkBreaking,
+            adoptFailed,
+            sdkBuildFailed,
+            openapiBreaking: Boolean(openapiBreaking),
+            runtimeChanged: Boolean(runtimeChanged),
+            unclassifiedRuntimeFiles: Array.isArray(unclassifiedRuntimeFiles)
+                ? unclassifiedRuntimeFiles
+                : [],
+        });
     const allowChangeset = !draft && (semver === "minor" || semver === "patch");
 
     /** @type {FileEntry[]} */
@@ -861,7 +934,12 @@ export function validateBundle(bundleDir) {
         }
     }
 
-    const recomputedDigest = computeTreeDigest(fileEntries, validatedDeletions);
+    const recomputedDigest = computeBundleDigest(
+        bundleDir,
+        fileEntries,
+        validatedDeletions,
+        { changed, adoptFailed },
+    );
     if (recomputedDigest !== manifest.treeDigest) {
         throw new Error(
             `Bundle treeDigest mismatch: manifest=${String(manifest.treeDigest)} actual=${recomputedDigest}`,
@@ -872,6 +950,7 @@ export function validateBundle(bundleDir) {
         manifest,
         draft,
         compatIncomplete,
+        unclassifiedRuntime,
         allowChangeset,
         fileEntries,
         deletions: validatedDeletions,

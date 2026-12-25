@@ -51,12 +51,34 @@ const FORBIDDEN_GLOBALS: ReadonlySet<string> = new Set([
   "setImmediate",
   "importScripts",
   "require",
+  "module",
+  "exports",
+  "__dirname",
+  "__filename",
+  "DefaultConfig",
+]);
+
+const ALLOWED_MUTATION_ROOTS: ReadonlySet<string> = new Set([
+  "queryParameters",
+  "headerParameters",
+  "streamHeaders",
+  "merged",
+  "mergedItem",
+]);
+
+const SINGLE_ARG_CALLBACK_METHODS: ReadonlySet<string> = new Set([
+  "map",
+  "filter",
+  "every",
+  "some",
+  "forEach",
 ]);
 
 const FORBIDDEN_MEMBER_NAMES: ReadonlySet<string> = new Set([
   "constructor",
   "__proto__",
   "basePath",
+  "DefaultConfig",
   "getPrototypeOf",
   "setPrototypeOf",
   "defineProperty",
@@ -290,6 +312,7 @@ function checkUrlLiteral(
 
 export function auditGeneratedSource(file: string, source: string): AuditViolation[] {
   const violations: AuditViolation[] = [];
+  const isModelFile = file.replaceAll("\\", "/").includes("/models/");
 
   // 1. Raw-text BiDi / control character scan.
   const lines = source.split("\n");
@@ -489,6 +512,14 @@ export function auditGeneratedSource(file: string, source: string): AuditViolati
       });
     }
 
+    if (ts.isSpreadElement(node) && !isInsideTypeNode(node)) {
+      violations.push({
+        file,
+        line,
+        message: `spread element "${node.getText(sf)}" is forbidden outside object literals in generated code`,
+      });
+    }
+
     const unwrapExpr = (expr: ts.Expression): ts.Expression => {
       let cur = expr;
       while (
@@ -508,20 +539,31 @@ export function auditGeneratedSource(file: string, source: string): AuditViolati
       node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
       node.operatorToken.kind <= ts.SyntaxKind.LastAssignment
     ) {
-      const left = unwrapExpr(node.left);
-      if (
-        (ts.isPropertyAccessExpression(left) &&
-          unwrapExpr(left.expression).kind === ts.SyntaxKind.ThisKeyword) ||
-        (ts.isElementAccessExpression(left) &&
-          unwrapExpr(left.expression).kind === ts.SyntaxKind.ThisKeyword)
-      ) {
-        violations.push({
-          file,
-          line,
-          message: `assigning to "${node.left.getText(sf)}" is forbidden in generated code`,
-        });
+      if (ts.isIdentifier(node.left)) {
+        if (ALLOWED_MUTATION_ROOTS.has(node.left.text)) {
+          violations.push({
+            file,
+            line,
+            message: `reassigning "${node.left.text}" is forbidden in generated code`,
+          });
+        }
+      } else {
+        const isDirectAllowedRootMutation =
+          node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+          (ts.isPropertyAccessExpression(node.left) ||
+            ts.isElementAccessExpression(node.left)) &&
+          ts.isIdentifier(node.left.expression) &&
+          ALLOWED_MUTATION_ROOTS.has(node.left.expression.text);
+        if (!isDirectAllowedRootMutation) {
+          violations.push({
+            file,
+            line,
+            message: `assigning to "${node.left.getText(sf)}" is forbidden in generated code`,
+          });
+        }
       }
 
+      const left = unwrapExpr(node.left);
       if (ts.isIdentifier(left) && left.text === "urlPath") {
         if (node.operatorToken.kind !== ts.SyntaxKind.EqualsToken) {
           violations.push({
@@ -554,29 +596,6 @@ export function auditGeneratedSource(file: string, source: string): AuditViolati
             });
           }
         }
-      } else if (
-        ts.isArrayLiteralExpression(left) ||
-        ts.isObjectLiteralExpression(left)
-      ) {
-        const containsUrlPathTarget = (target: ts.Node): boolean => {
-          if (ts.isIdentifier(target) && target.text === "urlPath") {
-            return !(
-              ts.isPropertyAssignment(target.parent) && target.parent.name === target
-            );
-          }
-          let found = false;
-          ts.forEachChild(target, (child) => {
-            if (!found && containsUrlPathTarget(child)) found = true;
-          });
-          return found;
-        };
-        if (containsUrlPathTarget(left)) {
-          violations.push({
-            file,
-            line,
-            message: "destructuring assignment to urlPath is forbidden in generated code",
-          });
-        }
       }
     }
 
@@ -598,6 +617,19 @@ export function auditGeneratedSource(file: string, source: string): AuditViolati
 
     // Structural CallExpression callee allowlist (blocks dynamic/computed invocation & local Function refs).
     if (ts.isCallExpression(node) && !isInsideTypeNode(node)) {
+      const isAllowedCallbackArg = (arg: ts.Expression): boolean => {
+        const unwrapped = unwrapExpr(arg);
+        if (ts.isArrowFunction(unwrapped)) return true;
+        if (ts.isIdentifier(unwrapped)) {
+          return (
+            !FORBIDDEN_GLOBALS.has(unwrapped.text) &&
+            !scope.localBindings.has(unwrapped.text) &&
+            declaredOrImportedCallees.has(unwrapped.text)
+          );
+        }
+        return false;
+      };
+
       const callee = node.expression;
       if (callee.kind === ts.SyntaxKind.ImportKeyword) {
         violations.push({
@@ -623,6 +655,18 @@ export function auditGeneratedSource(file: string, source: string): AuditViolati
             line,
             message: `calling non-allowlisted identifier "${name}" is forbidden in generated code`,
           });
+        } else if (name === "mapValues") {
+          if (
+            node.arguments.length !== 2 ||
+            !isAllowedCallbackArg(node.arguments[1]!)
+          ) {
+            violations.push({
+              file,
+              line,
+              message:
+                'mapValues() must take 2 arguments with a top-level/imported converter or inline arrow callback',
+            });
+          }
         }
       } else if (ts.isPropertyAccessExpression(callee)) {
         const memberName = callee.name.text;
@@ -715,6 +759,53 @@ export function auditGeneratedSource(file: string, source: string): AuditViolati
               message: `disallowed member call ".${memberName}()" on "${callee.getText(sf)}" in generated code`,
             });
           }
+        } else if (normalized === "runtime.mapValues") {
+          if (
+            node.arguments.length !== 2 ||
+            !isAllowedCallbackArg(node.arguments[1]!)
+          ) {
+            violations.push({
+              file,
+              line,
+              message:
+                "runtime.mapValues() must take 2 arguments with a top-level/imported converter or inline arrow callback",
+            });
+          }
+        } else if (normalized === "JSON.stringify" || normalized === "Array.from") {
+          if (node.arguments.length !== 1) {
+            violations.push({
+              file,
+              line,
+              message: `${normalized}() must take exactly 1 argument in generated code`,
+            });
+          }
+        } else if (isInstanceCall && SINGLE_ARG_CALLBACK_METHODS.has(memberName)) {
+          if (
+            node.arguments.length !== 1 ||
+            !isAllowedCallbackArg(node.arguments[0]!)
+          ) {
+            violations.push({
+              file,
+              line,
+              message: `.${memberName}() must take 1 argument that is a top-level/imported converter or inline arrow callback`,
+            });
+          }
+        } else if (isInstanceCall && memberName === "replace") {
+          const arg2 = node.arguments[1] ? unwrapExpr(node.arguments[1]) : undefined;
+          const isSafeReplaceArg =
+            arg2 !== undefined &&
+            (ts.isStringLiteral(arg2) ||
+              ts.isNoSubstitutionTemplateLiteral(arg2) ||
+              ts.isTemplateExpression(arg2) ||
+              ts.isCallExpression(arg2));
+          if (node.arguments.length !== 2 || !isSafeReplaceArg) {
+            violations.push({
+              file,
+              line,
+              message:
+                ".replace() must take 2 arguments with a non-callback string or call replacement",
+            });
+          }
         }
       } else {
         violations.push({
@@ -763,20 +854,41 @@ export function auditGeneratedSource(file: string, source: string): AuditViolati
       });
     }
 
-    // Prototype / Function-constructor gadget blocks (`.constructor`, `["constructor"]`, `__proto__`, reflection helpers).
-    if (ts.isPropertyAccessExpression(node) && FORBIDDEN_MEMBER_NAMES.has(node.name.text)) {
-      violations.push({
-        file,
-        line,
-        message: `forbidden member access ".${node.name.text}"`,
-      });
+    // Prototype / Function-constructor gadget blocks (`.constructor`, `["constructor"]`, `__proto__`, `prototype`, reflection helpers).
+    if (ts.isPropertyAccessExpression(node)) {
+      if (FORBIDDEN_MEMBER_NAMES.has(node.name.text)) {
+        violations.push({
+          file,
+          line,
+          message: `forbidden member access ".${node.name.text}"`,
+        });
+      } else if (node.name.text === "prototype") {
+        const isAllowedHasOwn =
+          ts.isIdentifier(node.expression) &&
+          node.expression.text === "Object" &&
+          !scope.localBindings.has("Object") &&
+          ts.isPropertyAccessExpression(node.parent) &&
+          node.parent.expression === node &&
+          node.parent.name.text === "hasOwnProperty" &&
+          ts.isPropertyAccessExpression(node.parent.parent) &&
+          node.parent.parent.expression === node.parent &&
+          node.parent.parent.name.text === "call";
+        if (!isAllowedHasOwn) {
+          violations.push({
+            file,
+            line,
+            message: 'forbidden member access ".prototype"',
+          });
+        }
+      }
     }
     if (
       ts.isPropertyAssignment(node) &&
       (ts.isIdentifier(node.name) ||
         ts.isStringLiteral(node.name) ||
         ts.isNoSubstitutionTemplateLiteral(node.name)) &&
-      FORBIDDEN_MEMBER_NAMES.has(node.name.text)
+      FORBIDDEN_MEMBER_NAMES.has(node.name.text) &&
+      !(isModelFile && node.name.text === "basePath")
     ) {
       violations.push({
         file,
@@ -787,7 +899,9 @@ export function auditGeneratedSource(file: string, source: string): AuditViolati
     if (ts.isBindingElement(node)) {
       if (
         ts.isIdentifier(node.name) &&
-        (FORBIDDEN_MEMBER_NAMES.has(node.name.text) || node.name.text === "urlPath")
+        (FORBIDDEN_MEMBER_NAMES.has(node.name.text) ||
+          ALLOWED_MUTATION_ROOTS.has(node.name.text) ||
+          node.name.text === "urlPath")
       ) {
         violations.push({
           file,
@@ -807,13 +921,59 @@ export function auditGeneratedSource(file: string, source: string): AuditViolati
         });
       }
     }
+    if (
+      ts.isVariableDeclaration(node) &&
+      !isInsideTypeNode(node) &&
+      ts.isIdentifier(node.name) &&
+      ALLOWED_MUTATION_ROOTS.has(node.name.text)
+    ) {
+      const isConst =
+        ts.isVariableDeclarationList(node.parent) &&
+        (node.parent.flags & ts.NodeFlags.Const) !== 0;
+      const unwrappedInit = node.initializer ? unwrapExpr(node.initializer) : undefined;
+      const isFreshObjectLiteral =
+        isConst &&
+        unwrappedInit !== undefined &&
+        ts.isObjectLiteralExpression(unwrappedInit) &&
+        (!(node.name.text === "merged" || node.name.text === "mergedItem") ||
+          isSpreadRecordInit(node.initializer));
+      if (!isFreshObjectLiteral) {
+        violations.push({
+          file,
+          line,
+          message: `"${node.name.text}" must be a const initialized to a fresh object literal`,
+        });
+      }
+    }
+    if (
+      ts.isFunctionDeclaration(node) &&
+      node.name &&
+      ALLOWED_MUTATION_ROOTS.has(node.name.text)
+    ) {
+      violations.push({
+        file,
+        line,
+        message: `function declaration shadowing "${node.name.text}" is forbidden in generated code`,
+      });
+    }
     if (ts.isElementAccessExpression(node) && !isInsideTypeNode(node)) {
       let arg = node.argumentExpression;
       while (ts.isAsExpression(arg) || ts.isParenthesizedExpression(arg)) {
         arg = arg.expression;
       }
       if (ts.isStringLiteral(arg) || ts.isNoSubstitutionTemplateLiteral(arg)) {
-        if (FORBIDDEN_MEMBER_NAMES.has(arg.text)) {
+        const isAllowedModelBasePath =
+          isModelFile &&
+          arg.text === "basePath" &&
+          ts.isIdentifier(node.expression) &&
+          (node.expression.text === "value" ||
+            node.expression.text === "json" ||
+            node.expression.text === "result") &&
+          !scope.localBindings.has("this");
+        if (
+          (FORBIDDEN_MEMBER_NAMES.has(arg.text) && !isAllowedModelBasePath) ||
+          arg.text === "prototype"
+        ) {
           violations.push({
             file,
             line,
@@ -881,12 +1041,22 @@ export function auditGeneratedSource(file: string, source: string): AuditViolati
 
       if (ts.isFunctionLike(node)) {
         for (const param of node.parameters) {
+          if (param.dotDotDotToken) {
+            violations.push({
+              file,
+              line: lineOf(sf, param.getStart(sf)),
+              message: "rest parameter is forbidden in generated code",
+            });
+          }
           if (ts.isIdentifier(param.name)) {
-            if (param.name.text === "urlPath") {
+            if (
+              param.name.text === "urlPath" ||
+              ALLOWED_MUTATION_ROOTS.has(param.name.text)
+            ) {
               violations.push({
                 file,
                 line: lineOf(sf, param.getStart(sf)),
-                message: 'parameter shadowing of "urlPath" is forbidden in generated code',
+                message: `parameter shadowing of "${param.name.text}" is forbidden in generated code`,
               });
             }
             added.add(param.name.text);

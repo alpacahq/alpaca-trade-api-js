@@ -38,9 +38,14 @@ export interface SdkApiDiffResult {
   breaking: boolean;
   semver: SemverBump;
   runtimeChanged: boolean;
+  unclassifiedRuntimeFiles: string[];
   breakingChanges: SurfaceChange[];
   additiveChanges: SurfaceChange[];
   changedFiles: string[];
+}
+
+export interface CompareGeneratedFileMapsOptions {
+  covariantOutputModels?: ReadonlySet<string>;
 }
 
 interface ParamSig {
@@ -57,6 +62,37 @@ interface MethodSig {
   requiredRuntimeParams?: string[];
   queryKeys?: string[];
   headerKeys?: string[];
+  queryParamSpecs?: Record<string, string>;
+  staticHeaders?: Record<string, string>;
+  authHeaders?: string[];
+  responseWrapper?: string;
+  sseContract?: string;
+}
+
+interface FromJsonFieldContract {
+  wireKeys: string[];
+  dateMode: "date" | "none";
+  converters: string[];
+  containerKind: string;
+}
+
+interface ToJsonFieldContract {
+  wireKey: string;
+  dateMode: "date" | "date-time" | "none";
+  converters: string[];
+  containerKind: string;
+}
+
+interface OneOfDiscriminatorContract {
+  propertyName: string;
+  mapping: Record<string, string>;
+}
+
+interface ModelWireContract {
+  fromJsonFields: Map<string, Map<string, FromJsonFieldContract>>;
+  toJsonFieldsByTsProp: Map<string, Map<string, ToJsonFieldContract>>;
+  discriminators: Map<string, OneOfDiscriminatorContract>;
+  instanceOfRequiredKeys: Map<string, string[]>;
 }
 
 interface PropertySig {
@@ -248,9 +284,9 @@ function isPureUnionWidening(
   if (requireMultiMemberOld && oldSet.size < 2) return false;
   if (oldSet.has("any")) return false;
   if (newSet.has("any")) {
-    // Widening to `any` or `T | any` is safe for contravariant inputs, but not for
-    // exported `oneOf` type aliases (`requireMultiMemberOld`) where callers narrow variants.
-    return !requireMultiMemberOld;
+    // Degrading a typed parameter, property, or alias to `any` erases caller
+    // type safety and must always be classified as breaking.
+    return false;
   }
   // Adding `null` or `undefined` to a type is a breaking change for callers reading it;
   // only allow widening with concrete non-nullish members.
@@ -340,6 +376,7 @@ function expandTypeClosure(
  */
 function computeRequestOnlyModelsByScope(
   files: ReadonlyMap<string, string>,
+  covariantOutputModels?: ReadonlySet<string>,
 ): Map<string, Set<string>> {
   const scopes = new Map<
     string,
@@ -355,7 +392,7 @@ function computeRequestOnlyModelsByScope(
     if (!entry) {
       entry = {
         inputSeeds: new Set(),
-        outputSeeds: new Set(),
+        outputSeeds: new Set(covariantOutputModels ?? []),
         modelDeps: new Map(),
       };
       scopes.set(scope, entry);
@@ -449,14 +486,34 @@ function extractConstEnumObject(expr: ts.Expression, sf: ts.SourceFile): Map<str
   return members;
 }
 
+function classifyQueryParamSerialization(expr: ts.Expression, sf: ts.SourceFile): string {
+  const text = printNodeNormalized(expr, sf);
+  if (/\.toISOString\(\)\s*\.substring\(\s*0\s*,\s*10\s*\)/.test(text) || /\.substring\(\s*0\s*,\s*10\s*\)/.test(text)) {
+    return "date";
+  }
+  if (/\.toISOString\(\)/.test(text)) {
+    return "date-time";
+  }
+  if (/\.join\s*\(/.test(text)) {
+    return "csv";
+  }
+  return "raw";
+}
+
 function extractWireContract(
   body: ts.Block | undefined,
+  sf: ts.SourceFile,
 ): {
   httpMethod?: string;
   urlPath?: string;
   requiredRuntimeParams?: string[];
   queryKeys?: string[];
   headerKeys?: string[];
+  queryParamSpecs?: Record<string, string>;
+  staticHeaders?: Record<string, string>;
+  authHeaders?: string[];
+  responseWrapper?: string;
+  sseContract?: string;
 } {
   if (!body) return {};
   let httpMethod: string | undefined;
@@ -464,8 +521,19 @@ function extractWireContract(
   const requiredSet = new Set<string>();
   const queryKeySet = new Set<string>();
   const headerKeySet = new Set<string>();
+  const queryParamSpecs: Record<string, string> = {};
+  const staticHeaders: Record<string, string> = {};
+  const authHeaderSet = new Set<string>();
+  let responseWrapper: string | undefined;
+  let sseContract: string | undefined;
 
-  const visit = (node: ts.Node): void => {
+  const visit = (node: ts.Node, inAuthBlock: boolean): void => {
+    const nextInAuth =
+      inAuthBlock ||
+      (ts.isPropertyAssignment(node) &&
+        (ts.isIdentifier(node.name) || ts.isStringLiteral(node.name)) &&
+        node.name.text === "resolveRequestAuth");
+
     if (
       urlPath === undefined &&
       ts.isVariableDeclaration(node) &&
@@ -482,24 +550,44 @@ function extractWireContract(
       ts.isBinaryExpression(node) &&
       node.operatorToken.kind === ts.SyntaxKind.EqualsToken
     ) {
+      let target: string | undefined;
+      let wireKey: string | undefined;
       if (
         ts.isElementAccessExpression(node.left) &&
         ts.isIdentifier(node.left.expression) &&
         (ts.isStringLiteral(node.left.argumentExpression) ||
           ts.isNoSubstitutionTemplateLiteral(node.left.argumentExpression))
       ) {
-        const target = node.left.expression.text;
-        const wireKey = node.left.argumentExpression.text;
-        if (target === "queryParameters") queryKeySet.add(wireKey);
-        else if (target === "headerParameters") headerKeySet.add(wireKey);
+        target = node.left.expression.text;
+        wireKey = node.left.argumentExpression.text;
       } else if (
         ts.isPropertyAccessExpression(node.left) &&
         ts.isIdentifier(node.left.expression)
       ) {
-        const target = node.left.expression.text;
-        const wireKey = node.left.name.text;
-        if (target === "queryParameters") queryKeySet.add(wireKey);
-        else if (target === "headerParameters") headerKeySet.add(wireKey);
+        target = node.left.expression.text;
+        wireKey = node.left.name.text;
+      }
+      if (target && wireKey) {
+        if (target === "queryParameters") {
+          queryKeySet.add(wireKey);
+          const mode = classifyQueryParamSerialization(node.right, sf);
+          const prevMode = queryParamSpecs[wireKey];
+          if (!prevMode || prevMode === "raw") {
+            queryParamSpecs[wireKey] = mode;
+          } else if (prevMode !== mode) {
+            queryParamSpecs[wireKey] = [prevMode, mode].sort().join("|");
+          }
+        } else if (target === "headerParameters" || target === "streamHeaders") {
+          headerKeySet.add(wireKey);
+          if (nextInAuth) {
+            authHeaderSet.add(wireKey);
+          } else if (
+            ts.isStringLiteral(node.right) ||
+            ts.isNoSubstitutionTemplateLiteral(node.right)
+          ) {
+            staticHeaders[wireKey] = node.right.text;
+          }
+        }
       }
     }
 
@@ -507,53 +595,619 @@ function extractWireContract(
       ts.isNewExpression(node) &&
       ts.isPropertyAccessExpression(node.expression) &&
       ts.isIdentifier(node.expression.expression) &&
-      node.expression.expression.text === "runtime" &&
-      node.expression.name.text === "RequiredError" &&
-      node.arguments &&
-      node.arguments.length >= 1
+      node.expression.expression.text === "runtime"
     ) {
-      const firstArg = node.arguments[0]!;
-      if (ts.isStringLiteral(firstArg) || ts.isNoSubstitutionTemplateLiteral(firstArg)) {
-        requiredSet.add(firstArg.text);
+      const ctorName = node.expression.name.text;
+      if (
+        ctorName === "RequiredError" &&
+        node.arguments &&
+        node.arguments.length >= 1
+      ) {
+        const firstArg = node.arguments[0]!;
+        if (ts.isStringLiteral(firstArg) || ts.isNoSubstitutionTemplateLiteral(firstArg)) {
+          requiredSet.add(firstArg.text);
+        }
+      } else if (ctorName.endsWith("ApiResponse")) {
+        responseWrapper = ctorName;
       }
     }
 
     if (
-      httpMethod === undefined &&
+      ts.isCallExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      node.expression.name.text === "open" &&
+      ts.isPropertyAccessExpression(node.expression.expression) &&
+      ts.isIdentifier(node.expression.expression.expression) &&
+      node.expression.expression.expression.text === "runtime" &&
+      node.expression.expression.name.text === "SSEApiResponse"
+    ) {
+      responseWrapper = "SSEApiResponse";
+    }
+
+    if (
       ts.isCallExpression(node) &&
       ts.isPropertyAccessExpression(node.expression) &&
       node.expression.expression.kind === ts.SyntaxKind.ThisKeyword &&
       (node.expression.name.text === "request" ||
         node.expression.name.text === "requestSse")
     ) {
+      const isSseCall = node.expression.name.text === "requestSse";
       const firstArg = node.arguments[0];
       if (firstArg && ts.isObjectLiteralExpression(firstArg)) {
+        const sseParts: string[] = [];
         for (const prop of firstArg.properties) {
           if (
             ts.isPropertyAssignment(prop) &&
-            (ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name)) &&
-            prop.name.text === "method" &&
-            (ts.isStringLiteral(prop.initializer) ||
-              ts.isNoSubstitutionTemplateLiteral(prop.initializer))
+            (ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name))
           ) {
-            httpMethod = prop.initializer.text.toUpperCase();
-            break;
+            const propName = prop.name.text;
+            if (
+              httpMethod === undefined &&
+              propName === "method" &&
+              (ts.isStringLiteral(prop.initializer) ||
+                ts.isNoSubstitutionTemplateLiteral(prop.initializer))
+            ) {
+              httpMethod = prop.initializer.text.toUpperCase();
+            }
+            if (
+              isSseCall &&
+              (propName === "defaultIdleTimeoutMs" ||
+                propName === "reconnect" ||
+                propName === "initialCursorParam" ||
+                propName === "terminalParam" ||
+                propName === "lastEventIdHeader" ||
+                propName === "servers")
+            ) {
+              sseParts.push(`${propName}=${printNodeNormalized(prop.initializer, sf)}`);
+            }
           }
+        }
+        if (isSseCall && sseParts.length > 0) {
+          sseContract = sseParts.sort().join(";");
         }
       }
     }
 
-    ts.forEachChild(node, visit);
+    ts.forEachChild(node, (child) => visit(child, nextInAuth));
   };
 
-  visit(body);
+  visit(body, false);
   return {
     httpMethod,
     urlPath,
     requiredRuntimeParams: requiredSet.size > 0 ? [...requiredSet].sort() : undefined,
     queryKeys: queryKeySet.size > 0 ? [...queryKeySet].sort() : undefined,
     headerKeys: headerKeySet.size > 0 ? [...headerKeySet].sort() : undefined,
+    queryParamSpecs: Object.keys(queryParamSpecs).length > 0 ? queryParamSpecs : undefined,
+    staticHeaders: Object.keys(staticHeaders).length > 0 ? staticHeaders : undefined,
+    authHeaders: authHeaderSet.size > 0 ? [...authHeaderSet].sort() : undefined,
+    responseWrapper,
+    sseContract,
   };
+}
+
+function extractModelWireContract(filePath: string, source: string): ModelWireContract {
+  const sf = ts.createSourceFile(filePath, source, ts.ScriptTarget.ES2022, true, ts.ScriptKind.TS);
+  const fromJsonFields = new Map<string, Map<string, FromJsonFieldContract>>();
+  const toJsonFieldsByTsProp = new Map<string, Map<string, ToJsonFieldContract>>();
+  const discriminators = new Map<string, OneOfDiscriminatorContract>();
+  const instanceOfRequiredKeys = new Map<string, string[]>();
+
+  const analyzeExpr = (expr: ts.Expression, baseIdent: string) => {
+    const keys = new Set<string>();
+    const converters = new Set<string>();
+    let hasNewDate = false;
+    let hasDateOnly = false;
+    let hasIsoString = false;
+    let containerKind = "scalar";
+
+    const walk = (n: ts.Node): void => {
+      if (
+        ts.isElementAccessExpression(n) &&
+        ts.isIdentifier(n.expression) &&
+        n.expression.text === baseIdent &&
+        (ts.isStringLiteral(n.argumentExpression) ||
+          ts.isNoSubstitutionTemplateLiteral(n.argumentExpression))
+      ) {
+        keys.add(n.argumentExpression.text);
+      }
+      if (ts.isNewExpression(n) && ts.isIdentifier(n.expression)) {
+        if (n.expression.text === "Date") hasNewDate = true;
+        if (n.expression.text === "Set") containerKind = "set";
+      }
+      if (ts.isCallExpression(n)) {
+        if (ts.isIdentifier(n.expression)) {
+          const name = n.expression.text;
+          if (name === "mapValues") containerKind = "mapValues";
+          else if (/(?:FromJSON|FromJSONTyped|ToJSON|ToJSONTyped)$/.test(name)) {
+            converters.add(name);
+          }
+        } else if (ts.isPropertyAccessExpression(n.expression)) {
+          const m = n.expression.name.text;
+          if (m === "mapValues") containerKind = "mapValues";
+          else if (m === "map" && containerKind === "scalar") containerKind = "array";
+          else if (m === "from" && ts.isIdentifier(n.expression.expression) && n.expression.expression.text === "Array") {
+            containerKind = "set";
+          } else if (m === "toISOString") {
+            hasIsoString = true;
+          } else if (m === "substring") {
+            const argsText = n.arguments.map((a) => printNodeNormalized(a, sf)).join(",");
+            if (argsText === "0,10") hasDateOnly = true;
+          }
+        }
+        for (const arg of n.arguments) {
+          if (ts.isIdentifier(arg) && /(?:FromJSON|FromJSONTyped|ToJSON|ToJSONTyped)$/.test(arg.text)) {
+            converters.add(arg.text);
+          }
+        }
+      }
+      ts.forEachChild(n, walk);
+    };
+    walk(expr);
+    return {
+      keys: [...keys].sort(),
+      converters: [...converters].sort(),
+      hasNewDate,
+      hasDateOnly,
+      hasIsoString,
+      containerKind,
+    };
+  };
+
+  // Pre-collect `'key' in value` guards and helper calls inside non-exported
+  // validation helpers (e.g. `findInvalidActivityEventV2Field`) so strict SSE
+  // `instanceOf*` predicates inherit their required field contracts.
+  const helperDirectInKeys = new Map<string, Set<string>>();
+  const helperCalls = new Map<string, Set<string>>();
+  for (const stmt of sf.statements) {
+    if (isExported(stmt) || !ts.isFunctionDeclaration(stmt) || !stmt.name || !stmt.body) {
+      continue;
+    }
+    const helperName = stmt.name.text;
+    const inKeys = new Set<string>();
+    const calls = new Set<string>();
+    const walkHelper = (n: ts.Node): void => {
+      if (
+        ts.isBinaryExpression(n) &&
+        n.operatorToken.kind === ts.SyntaxKind.InKeyword &&
+        (ts.isStringLiteral(n.left) || ts.isNoSubstitutionTemplateLiteral(n.left))
+      ) {
+        inKeys.add(n.left.text);
+      }
+      if (ts.isCallExpression(n) && ts.isIdentifier(n.expression)) {
+        calls.add(n.expression.text);
+      }
+      ts.forEachChild(n, walkHelper);
+    };
+    walkHelper(stmt.body);
+    helperDirectInKeys.set(helperName, inKeys);
+    helperCalls.set(helperName, calls);
+  }
+
+  const collectHelperInKeys = (helperName: string, seen = new Set<string>()): Set<string> => {
+    const out = new Set<string>();
+    if (seen.has(helperName)) return out;
+    seen.add(helperName);
+    for (const k of helperDirectInKeys.get(helperName) ?? []) out.add(k);
+    for (const callee of helperCalls.get(helperName) ?? []) {
+      if (helperDirectInKeys.has(callee)) {
+        for (const k of collectHelperInKeys(callee, seen)) out.add(k);
+      }
+    }
+    return out;
+  };
+
+  for (const stmt of sf.statements) {
+    if (!isExported(stmt) || !ts.isFunctionDeclaration(stmt) || !stmt.name || !stmt.body) {
+      continue;
+    }
+    const fnName = stmt.name.text;
+
+    if (fnName.startsWith("instanceOf")) {
+      const reqKeys = new Set<string>();
+      const walkInst = (n: ts.Node): void => {
+        if (
+          ts.isBinaryExpression(n) &&
+          n.operatorToken.kind === ts.SyntaxKind.InKeyword &&
+          (ts.isStringLiteral(n.left) || ts.isNoSubstitutionTemplateLiteral(n.left))
+        ) {
+          reqKeys.add(n.left.text);
+        }
+        if (
+          ts.isCallExpression(n) &&
+          ts.isIdentifier(n.expression) &&
+          helperDirectInKeys.has(n.expression.text)
+        ) {
+          for (const k of collectHelperInKeys(n.expression.text)) {
+            reqKeys.add(k);
+          }
+        }
+        ts.forEachChild(n, walkInst);
+      };
+      walkInst(stmt.body);
+      instanceOfRequiredKeys.set(fnName, [...reqKeys].sort());
+      continue;
+    }
+
+    if (fnName.endsWith("FromJSONTyped") || fnName.endsWith("FromJSON")) {
+      const fieldMap = new Map<string, FromJsonFieldContract>();
+      const extractFromObjectLiteral = (obj: ts.ObjectLiteralExpression): void => {
+        for (const prop of obj.properties) {
+          if (
+            ts.isPropertyAssignment(prop) &&
+            (ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name))
+          ) {
+            const tsProp = prop.name.text;
+            const info = analyzeExpr(prop.initializer, "json");
+            if (info.keys.length > 0 || info.converters.length > 0) {
+              fieldMap.set(tsProp, {
+                wireKeys: info.keys,
+                dateMode: info.hasNewDate ? "date" : "none",
+                converters: info.converters,
+                containerKind: info.containerKind,
+              });
+            }
+          }
+        }
+      };
+      const walkFrom = (n: ts.Node): void => {
+        if (ts.isSwitchStatement(n)) {
+          let propName: string | undefined;
+          if (
+            ts.isElementAccessExpression(n.expression) &&
+            ts.isIdentifier(n.expression.expression) &&
+            n.expression.expression.text === "json" &&
+            (ts.isStringLiteral(n.expression.argumentExpression) ||
+              ts.isNoSubstitutionTemplateLiteral(n.expression.argumentExpression))
+          ) {
+            propName = n.expression.argumentExpression.text;
+          }
+          if (propName) {
+            const mapping: Record<string, string> = {};
+            for (const clause of n.caseBlock.clauses) {
+              if (
+                ts.isCaseClause(clause) &&
+                (ts.isStringLiteral(clause.expression) ||
+                  ts.isNoSubstitutionTemplateLiteral(clause.expression))
+              ) {
+                const tag = clause.expression.text;
+                const targetCalls: string[] = [];
+                const findCalls = (cn: ts.Node): void => {
+                  if (
+                    ts.isCallExpression(cn) &&
+                    ts.isIdentifier(cn.expression) &&
+                    /(?:FromJSON|FromJSONTyped)$/.test(cn.expression.text)
+                  ) {
+                    targetCalls.push(cn.expression.text);
+                  }
+                  ts.forEachChild(cn, findCalls);
+                };
+                for (const cs of clause.statements) findCalls(cs);
+                mapping[tag] = targetCalls.sort().join(",") || "unknown";
+              }
+            }
+            if (Object.keys(mapping).length > 0) {
+              discriminators.set(fnName, { propertyName: propName, mapping });
+            }
+          }
+        }
+        const unwrapObjectLiteral = (
+          expr: ts.Expression | undefined,
+        ): ts.ObjectLiteralExpression | null => {
+          let cur = expr;
+          while (
+            cur &&
+            (ts.isAsExpression(cur) ||
+              ts.isParenthesizedExpression(cur) ||
+              ts.isSatisfiesExpression(cur) ||
+              ts.isTypeAssertionExpression(cur))
+          ) {
+            cur = cur.expression;
+          }
+          return cur && ts.isObjectLiteralExpression(cur) ? cur : null;
+        };
+        if (ts.isReturnStatement(n)) {
+          const retObj = unwrapObjectLiteral(n.expression);
+          if (retObj) extractFromObjectLiteral(retObj);
+        } else if (
+          ts.isVariableDeclaration(n) &&
+          ts.isIdentifier(n.name) &&
+          n.name.text === "result"
+        ) {
+          const initObj = unwrapObjectLiteral(n.initializer);
+          if (initObj) extractFromObjectLiteral(initObj);
+        }
+        ts.forEachChild(n, walkFrom);
+      };
+      walkFrom(stmt.body);
+      if (fieldMap.size > 0) {
+        fromJsonFields.set(fnName, fieldMap);
+      }
+      continue;
+    }
+
+    if (fnName.endsWith("ToJSONTyped") || fnName.endsWith("ToJSON")) {
+      const byTsProp = new Map<string, ToJsonFieldContract>();
+      const walkTo = (n: ts.Node): void => {
+        let retObj: ts.ObjectLiteralExpression | null = null;
+        if (ts.isReturnStatement(n) && n.expression) {
+          let cur: ts.Expression = n.expression;
+          while (
+            ts.isAsExpression(cur) ||
+            ts.isParenthesizedExpression(cur) ||
+            ts.isSatisfiesExpression(cur) ||
+            ts.isTypeAssertionExpression(cur)
+          ) {
+            cur = cur.expression;
+          }
+          if (ts.isObjectLiteralExpression(cur)) retObj = cur;
+        }
+        if (retObj) {
+          for (const prop of retObj.properties) {
+            if (
+              ts.isPropertyAssignment(prop) &&
+              (ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name))
+            ) {
+              const wireKey = prop.name.text;
+              const info = analyzeExpr(prop.initializer, "value");
+              if (info.keys.length === 1) {
+                const tsProp = info.keys[0]!;
+                const dateMode: "date" | "date-time" | "none" = info.hasDateOnly
+                  ? "date"
+                  : info.hasIsoString
+                    ? "date-time"
+                    : "none";
+                byTsProp.set(tsProp, {
+                  wireKey,
+                  dateMode,
+                  converters: info.converters,
+                  containerKind: info.containerKind,
+                });
+              }
+            }
+          }
+        }
+        ts.forEachChild(n, walkTo);
+      };
+      walkTo(stmt.body);
+      if (byTsProp.size > 0) {
+        toJsonFieldsByTsProp.set(fnName, byTsProp);
+      }
+    }
+  }
+
+  return {
+    fromJsonFields,
+    toJsonFieldsByTsProp,
+    discriminators,
+    instanceOfRequiredKeys,
+  };
+}
+
+function compareModelWireContracts(
+  scope: string,
+  oldContract: ModelWireContract,
+  newContract: ModelWireContract,
+  newDecls: FileDeclarations,
+  breaking: SurfaceChange[],
+): void {
+  const stillPresentInterfaceProps = new Set<string>();
+  const stillMutableInterfaceProps = new Set<string>();
+  const stillRequiredInterfaceProps = new Set<string>();
+  for (const iface of newDecls.interfaces.values()) {
+    for (const [pName, prop] of iface.props) {
+      stillPresentInterfaceProps.add(pName);
+      if (!prop.readonly) stillMutableInterfaceProps.add(pName);
+      if (!prop.optional) stillRequiredInterfaceProps.add(pName);
+    }
+  }
+
+  for (const [fnName, oldFields] of oldContract.fromJsonFields) {
+    const newFields = newContract.fromJsonFields.get(fnName);
+    if (!newFields) {
+      if (
+        newDecls.functions.has(fnName) &&
+        [...oldFields.keys()].some((p) => stillPresentInterfaceProps.has(p))
+      ) {
+        breaking.push({
+          kind: "breaking",
+          category: "function",
+          symbol: `${scope}:${fnName}`,
+          detail: `deserialization field mapping removed from ${fnName}`,
+        });
+      }
+      continue;
+    }
+    for (const [tsProp, oldF] of oldFields) {
+      const newF = newFields.get(tsProp);
+      if (!newF) {
+        if (stillPresentInterfaceProps.has(tsProp)) {
+          breaking.push({
+            kind: "breaking",
+            category: "function",
+            symbol: `${scope}:${fnName}.${tsProp}`,
+            detail: `deserialization mapping for "${tsProp}" (wire key(s) [${oldF.wireKeys.join(", ")}]) removed`,
+          });
+        }
+        continue;
+      }
+      if (oldF.wireKeys.join(",") !== newF.wireKeys.join(",")) {
+        breaking.push({
+          kind: "breaking",
+          category: "function",
+          symbol: `${scope}:${fnName}.${tsProp}`,
+          detail: `deserialization wire key(s) changed from [${oldF.wireKeys.join(", ")}] to [${newF.wireKeys.join(", ")}]`,
+        });
+      }
+      if (oldF.dateMode !== newF.dateMode) {
+        breaking.push({
+          kind: "breaking",
+          category: "function",
+          symbol: `${scope}:${fnName}.${tsProp}`,
+          detail: `deserialization date mode changed from ${oldF.dateMode} to ${newF.dateMode}`,
+        });
+      }
+      if (oldF.containerKind !== newF.containerKind) {
+        breaking.push({
+          kind: "breaking",
+          category: "function",
+          symbol: `${scope}:${fnName}.${tsProp}`,
+          detail: `deserialization container kind changed from ${oldF.containerKind} to ${newF.containerKind}`,
+        });
+      }
+      if (oldF.converters.join(",") !== newF.converters.join(",")) {
+        breaking.push({
+          kind: "breaking",
+          category: "function",
+          symbol: `${scope}:${fnName}.${tsProp}`,
+          detail: `deserialization converter(s) changed from [${oldF.converters.join(", ")}] to [${newF.converters.join(", ")}]`,
+        });
+      }
+    }
+  }
+
+  for (const [fnName, oldByProp] of oldContract.toJsonFieldsByTsProp) {
+    const newByProp = newContract.toJsonFieldsByTsProp.get(fnName);
+    if (!newByProp) {
+      if (
+        newDecls.functions.has(fnName) &&
+        [...oldByProp.keys()].some((p) => stillMutableInterfaceProps.has(p))
+      ) {
+        breaking.push({
+          kind: "breaking",
+          category: "function",
+          symbol: `${scope}:${fnName}`,
+          detail: `serialization field mapping removed from ${fnName}`,
+        });
+      }
+      continue;
+    }
+    for (const [tsProp, oldF] of oldByProp) {
+      const newF = newByProp.get(tsProp);
+      if (!newF) {
+        if (stillMutableInterfaceProps.has(tsProp)) {
+          breaking.push({
+            kind: "breaking",
+            category: "function",
+            symbol: `${scope}:${fnName}.${tsProp}`,
+            detail: `serialization mapping for "${tsProp}" (wire key "${oldF.wireKey}") removed`,
+          });
+        }
+        continue;
+      }
+      if (oldF.wireKey !== newF.wireKey) {
+        breaking.push({
+          kind: "breaking",
+          category: "function",
+          symbol: `${scope}:${fnName}.${tsProp}`,
+          detail: `serialization wire key changed from "${oldF.wireKey}" to "${newF.wireKey}"`,
+        });
+      }
+      if (oldF.dateMode !== newF.dateMode) {
+        breaking.push({
+          kind: "breaking",
+          category: "function",
+          symbol: `${scope}:${fnName}.${tsProp}`,
+          detail: `serialization date format changed from ${oldF.dateMode} to ${newF.dateMode}`,
+        });
+      }
+      if (oldF.containerKind !== newF.containerKind) {
+        breaking.push({
+          kind: "breaking",
+          category: "function",
+          symbol: `${scope}:${fnName}.${tsProp}`,
+          detail: `serialization container kind changed from ${oldF.containerKind} to ${newF.containerKind}`,
+        });
+      }
+      if (oldF.converters.join(",") !== newF.converters.join(",")) {
+        breaking.push({
+          kind: "breaking",
+          category: "function",
+          symbol: `${scope}:${fnName}.${tsProp}`,
+          detail: `serialization converter(s) changed from [${oldF.converters.join(", ")}] to [${newF.converters.join(", ")}]`,
+        });
+      }
+    }
+  }
+
+  for (const [fnName, oldDisc] of oldContract.discriminators) {
+    const newDisc = newContract.discriminators.get(fnName);
+    if (!newDisc) {
+      breaking.push({
+        kind: "breaking",
+        category: "function",
+        symbol: `${scope}:${fnName}`,
+        detail: `oneOf discriminator switch on "${oldDisc.propertyName}" removed`,
+      });
+      continue;
+    }
+    if (oldDisc.propertyName !== newDisc.propertyName) {
+      breaking.push({
+        kind: "breaking",
+        category: "function",
+        symbol: `${scope}:${fnName}`,
+        detail: `oneOf discriminator property changed from "${oldDisc.propertyName}" to "${newDisc.propertyName}"`,
+      });
+    }
+    for (const [tag, oldTarget] of Object.entries(oldDisc.mapping)) {
+      const newTarget = newDisc.mapping[tag];
+      if (newTarget === undefined) {
+        breaking.push({
+          kind: "breaking",
+          category: "function",
+          symbol: `${scope}:${fnName}`,
+          detail: `oneOf discriminator case "${tag}" removed`,
+        });
+      } else if (newTarget !== oldTarget) {
+        breaking.push({
+          kind: "breaking",
+          category: "function",
+          symbol: `${scope}:${fnName}`,
+          detail: `oneOf discriminator case "${tag}" changed target from ${oldTarget} to ${newTarget}`,
+        });
+      }
+    }
+  }
+
+  for (const [fnName, oldKeys] of oldContract.instanceOfRequiredKeys) {
+    const newKeys = newContract.instanceOfRequiredKeys.get(fnName);
+    if (!newKeys) {
+      if (
+        newDecls.functions.has(fnName) &&
+        oldKeys.some((k) => stillRequiredInterfaceProps.has(k))
+      ) {
+        breaking.push({
+          kind: "breaking",
+          category: "function",
+          symbol: `${scope}:${fnName}`,
+          detail: `instanceOf runtime guard removed required key checks`,
+        });
+      }
+      continue;
+    }
+    const oldSet = new Set(oldKeys);
+    const newSet = new Set(newKeys);
+    for (const key of newKeys) {
+      if (!oldSet.has(key)) {
+        breaking.push({
+          kind: "breaking",
+          category: "function",
+          symbol: `${scope}:${fnName}`,
+          detail: `instanceOf runtime guard added required key "${key}"`,
+        });
+      }
+    }
+    for (const oldKey of oldKeys) {
+      if (!newSet.has(oldKey) && stillRequiredInterfaceProps.has(oldKey)) {
+        breaking.push({
+          kind: "breaking",
+          category: "function",
+          symbol: `${scope}:${fnName}`,
+          detail: `instanceOf runtime guard dropped required key "${oldKey}"`,
+        });
+      }
+    }
+  }
 }
 
 function extractDeclarations(filePath: string, source: string): FileDeclarations {
@@ -602,7 +1256,7 @@ function extractDeclarations(filePath: string, source: string): FileDeclarations
         const name = ts.isIdentifier(member.name)
           ? member.name.text
           : printNodeNormalized(member.name, sf);
-        const wire = isApiFile ? extractWireContract(member.body) : {};
+        const wire = isApiFile ? extractWireContract(member.body, sf) : {};
         methods.set(name, {
           name,
           params: extractParams(member.parameters, sf),
@@ -766,6 +1420,78 @@ function compareMethods(
       });
     }
   }
+  const oldQuerySpecs = oldM.queryParamSpecs ?? {};
+  const newQuerySpecs = newM.queryParamSpecs ?? {};
+  for (const [qKey, oldMode] of Object.entries(oldQuerySpecs)) {
+    const newMode = newQuerySpecs[qKey];
+    if (newMode !== undefined && newMode !== oldMode) {
+      breaking.push({
+        kind: "breaking",
+        category: "method",
+        symbol,
+        detail: `query parameter "${qKey}" serialization changed from ${oldMode} to ${newMode}`,
+      });
+    }
+  }
+  const oldStaticHeaders = oldM.staticHeaders ?? {};
+  const newStaticHeaders = newM.staticHeaders ?? {};
+  for (const [hKey, oldVal] of Object.entries(oldStaticHeaders)) {
+    const newVal = newStaticHeaders[hKey];
+    if (newVal !== undefined && newVal !== oldVal) {
+      breaking.push({
+        kind: "breaking",
+        category: "method",
+        symbol,
+        detail: `static header "${hKey}" changed from "${oldVal}" to "${newVal}"`,
+      });
+    }
+  }
+  const oldAuth = oldM.authHeaders ?? [];
+  const newAuth = newM.authHeaders ?? [];
+  if (oldAuth.length === 0 && newAuth.length > 0) {
+    breaking.push({
+      kind: "breaking",
+      category: "method",
+      symbol,
+      detail: `authentication header(s) added to previously unauthenticated method: ${newAuth.join(", ")}`,
+    });
+  } else if (oldAuth.length > 0) {
+    const newAuthSet = new Set(newAuth);
+    for (const h of oldAuth) {
+      if (!newAuthSet.has(h)) {
+        breaking.push({
+          kind: "breaking",
+          category: "method",
+          symbol,
+          detail: `authentication header "${h}" removed`,
+        });
+      }
+    }
+  }
+  if (
+    oldM.responseWrapper !== undefined &&
+    newM.responseWrapper !== undefined &&
+    oldM.responseWrapper !== newM.responseWrapper
+  ) {
+    breaking.push({
+      kind: "breaking",
+      category: "method",
+      symbol,
+      detail: `response wrapper changed from ${oldM.responseWrapper} to ${newM.responseWrapper}`,
+    });
+  }
+  if (
+    oldM.sseContract !== undefined &&
+    newM.sseContract !== undefined &&
+    oldM.sseContract !== newM.sseContract
+  ) {
+    breaking.push({
+      kind: "breaking",
+      category: "method",
+      symbol,
+      detail: `SSE contract changed from (${oldM.sseContract}) to (${newM.sseContract})`,
+    });
+  }
 
   // Adding a parameter to a previously 0-param `*Api` method shifts `initOverrides`
   // from argument 0 to argument 1 (or removes it from position 0).
@@ -860,19 +1586,609 @@ function targetPrefix(relPath: string): string {
   return parts.length >= 2 ? `${parts[0]}/${parts[1]}` : relPath;
 }
 
+function normalizeBenignNullishGuards(js: string): string {
+  // Collapse simple generated nullish guards (`x == null ? undefined : x`,
+  // `x == null ? [] : x`, `x == null ? {} : x`) so pure nullish-guard patches
+  // are distinguished from unclassified runtime behavior changes.
+  return js
+    .replace(
+      /\b([A-Za-z_$][\w$]*\[['"][^'"]+['"]\])\s*==\s*null\s*\?\s*(?:undefined|\[\]|\{\})\s*:\s*\1/g,
+      "$1",
+    )
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function isBenignRuntimePatchOnly(oldJs: string, newJs: string): boolean {
+  // Only treat *adding* generated nullish guards (`x` -> `x == null ? ... : x`)
+  // as a benign runtime patch; removing an existing null-safe guard must surface
+  // in `unclassifiedRuntimeFiles` so Draft review catches regressions.
+  return oldJs.replace(/\s+/g, " ").trim() === normalizeBenignNullishGuards(newJs);
+}
+
+function transpileExprJs(filePath: string, exprText: string): string {
+  return transpileRuntimeJs(filePath, `const __v = (${exprText});`);
+}
+
+interface IndexedRuntimeStmt {
+  key: string;
+  exported: boolean;
+  stmt: ts.Statement;
+  js: string;
+}
+
+function indexTopLevelRuntimeStatements(
+  relPath: string,
+  sf: ts.SourceFile,
+): Map<string, IndexedRuntimeStmt> | null {
+  const out = new Map<string, IndexedRuntimeStmt>();
+  for (const stmt of sf.statements) {
+    // Pure binding imports have no runtime body of their own; bare side-effect
+    // imports (`import "./x"`) have no `importClause` and fail closed below.
+    if (ts.isImportDeclaration(stmt) && stmt.importClause) continue;
+    if (ts.isInterfaceDeclaration(stmt) || ts.isTypeAliasDeclaration(stmt)) continue;
+    if (ts.isExportDeclaration(stmt) && stmt.isTypeOnly) continue;
+
+    const js = transpileRuntimeJs(relPath, stmt.getText(sf));
+    if (js.length === 0) continue;
+
+    let key: string | null = null;
+    if (ts.isClassDeclaration(stmt) && stmt.name) {
+      key = `class:${stmt.name.text}`;
+    } else if (ts.isFunctionDeclaration(stmt) && stmt.name) {
+      key = `fn:${stmt.name.text}`;
+    } else if (ts.isEnumDeclaration(stmt) && stmt.name) {
+      key = `enum:${stmt.name.text}`;
+    } else if (ts.isVariableStatement(stmt)) {
+      const names: string[] = [];
+      for (const decl of stmt.declarationList.declarations) {
+        if (!ts.isIdentifier(decl.name)) return null;
+        names.push(decl.name.text);
+      }
+      if (names.length === 0) return null;
+      key = `var:${names.join(",")}`;
+    } else if (ts.isExportDeclaration(stmt)) {
+      key = `reexport:${js}`;
+    }
+
+    if (!key || out.has(key)) return null;
+    out.set(key, { key, exported: isExported(stmt), stmt, js });
+  }
+  return out;
+}
+
+function findCodecObjectLiteral(fn: ts.FunctionDeclaration): ts.ObjectLiteralExpression | null {
+  if (!fn.body) return null;
+  const unwrap = (expr: ts.Expression | undefined): ts.ObjectLiteralExpression | null => {
+    let cur = expr;
+    while (
+      cur &&
+      (ts.isAsExpression(cur) ||
+        ts.isParenthesizedExpression(cur) ||
+        ts.isSatisfiesExpression(cur) ||
+        ts.isTypeAssertionExpression(cur))
+    ) {
+      cur = cur.expression;
+    }
+    return cur && ts.isObjectLiteralExpression(cur) ? cur : null;
+  };
+  let found: ts.ObjectLiteralExpression | null = null;
+  for (const stmt of fn.body.statements) {
+    if (ts.isReturnStatement(stmt)) {
+      const obj = unwrap(stmt.expression);
+      if (obj) {
+        if (found) return null;
+        found = obj;
+      }
+    } else if (ts.isVariableStatement(stmt)) {
+      for (const decl of stmt.declarationList.declarations) {
+        if (ts.isIdentifier(decl.name) && decl.name.text === "result") {
+          const obj = unwrap(decl.initializer);
+          if (obj) {
+            if (found) return null;
+            found = obj;
+          }
+        }
+      }
+    }
+  }
+  return found;
+}
+
+function isExplainedModelCodecDiff(
+  relPath: string,
+  oldSf: ts.SourceFile,
+  newSf: ts.SourceFile,
+  oldFn: ts.FunctionDeclaration,
+  newFn: ts.FunctionDeclaration,
+  isFromJson: boolean,
+  addedProps: ReadonlySet<string>,
+  addedSpread: boolean,
+): boolean {
+  const oldObj = findCodecObjectLiteral(oldFn);
+  const newObj = findCodecObjectLiteral(newFn);
+  if (!oldObj || !newObj) return false;
+
+  const replaceSpanWithEmptyObject = (
+    sf: ts.SourceFile,
+    fn: ts.FunctionDeclaration,
+    obj: ts.ObjectLiteralExpression,
+  ): string => {
+    const fnStart = fn.getStart(sf);
+    const full = sf.text.slice(fnStart, fn.getEnd());
+    const relStart = obj.getStart(sf) - fnStart;
+    const relEnd = obj.getEnd() - fnStart;
+    return `${full.slice(0, relStart)}{}${full.slice(relEnd)}`;
+  };
+
+  const oldSkeletonJs = transpileRuntimeJs(
+    relPath,
+    replaceSpanWithEmptyObject(oldSf, oldFn, oldObj),
+  );
+  const newSkeletonJs = transpileRuntimeJs(
+    relPath,
+    replaceSpanWithEmptyObject(newSf, newFn, newObj),
+  );
+  if (oldSkeletonJs !== newSkeletonJs) return false;
+
+  const indexProps = (
+    sf: ts.SourceFile,
+    obj: ts.ObjectLiteralExpression,
+  ): { props: Map<string, string>; spreads: string[] } | null => {
+    const props = new Map<string, string>();
+    const spreads: string[] = [];
+    for (const el of obj.properties) {
+      if (ts.isPropertyAssignment(el) && (ts.isIdentifier(el.name) || ts.isStringLiteral(el.name))) {
+        const k = el.name.text;
+        if (props.has(k)) return null;
+        props.set(k, el.initializer.getText(sf));
+      } else if (ts.isSpreadAssignment(el)) {
+        spreads.push(transpileExprJs(relPath, el.expression.getText(sf)));
+      } else {
+        return null;
+      }
+    }
+    return { props, spreads };
+  };
+
+  const oldIndexed = indexProps(oldSf, oldObj);
+  const newIndexed = indexProps(newSf, newObj);
+  if (!oldIndexed || !newIndexed) return false;
+
+  const newSpreadSet = new Set(newIndexed.spreads);
+  for (const s of oldIndexed.spreads) {
+    if (!newSpreadSet.has(s)) return false;
+  }
+  const oldSpreadSet = new Set(oldIndexed.spreads);
+  const expectedNewSpreadJs = transpileExprJs(relPath, isFromJson ? "json" : "value");
+  for (const s of newIndexed.spreads) {
+    if (!oldSpreadSet.has(s)) {
+      if (!addedSpread || s !== expectedNewSpreadJs) return false;
+    }
+  }
+
+  for (const [k, oldInitText] of oldIndexed.props) {
+    const newInitText = newIndexed.props.get(k);
+    if (newInitText === undefined) return false;
+    const oldInitJs = transpileExprJs(relPath, oldInitText);
+    const newInitJs = transpileExprJs(relPath, newInitText);
+    if (!isBenignRuntimePatchOnly(oldInitJs, newInitJs)) return false;
+  }
+
+  for (const prop of newObj.properties) {
+    if (!ts.isPropertyAssignment(prop)) continue;
+    if (!ts.isIdentifier(prop.name) && !ts.isStringLiteral(prop.name)) return false;
+    const k = prop.name.text;
+    if (oldIndexed.props.has(k)) continue;
+    if (isFromJson) {
+      if (!addedProps.has(k)) return false;
+    } else {
+      const accessedValueKeys = new Set<string>();
+      const walkVal = (n: ts.Node): void => {
+        if (
+          ts.isElementAccessExpression(n) &&
+          ts.isIdentifier(n.expression) &&
+          n.expression.text === "value" &&
+          (ts.isStringLiteral(n.argumentExpression) ||
+            ts.isNoSubstitutionTemplateLiteral(n.argumentExpression))
+        ) {
+          accessedValueKeys.add(n.argumentExpression.text);
+        } else if (
+          ts.isPropertyAccessExpression(n) &&
+          ts.isIdentifier(n.expression) &&
+          n.expression.text === "value"
+        ) {
+          accessedValueKeys.add(n.name.text);
+        }
+        ts.forEachChild(n, walkVal);
+      };
+      walkVal(prop.initializer);
+      if (accessedValueKeys.size === 0) return false;
+      for (const p of accessedValueKeys) {
+        if (!addedProps.has(p)) return false;
+      }
+    }
+  }
+
+  return true;
+}
+
+function stripTopLevelIfs(
+  sf: ts.SourceFile,
+  body: ts.Block,
+  shouldStrip: (ifStmt: ts.IfStatement) => boolean,
+): string {
+  const kept = body.statements
+    .filter((stmt) => !(ts.isIfStatement(stmt) && !stmt.elseStatement && shouldStrip(stmt)))
+    .map((stmt) => stmt.getText(sf));
+  return `{\n${kept.join("\n")}\n}`;
+}
+
+function collectReferencedTypeNames(typeNode: ts.TypeNode | undefined): Set<string> {
+  const names = new Set<string>();
+  if (!typeNode) return names;
+  const walk = (n: ts.Node): void => {
+    if (ts.isTypeReferenceNode(n) && ts.isIdentifier(n.typeName)) {
+      names.add(n.typeName.text);
+    }
+    ts.forEachChild(n, walk);
+  };
+  walk(typeNode);
+  return names;
+}
+
+function hasUnexplainedRuntimeChangeInFile(params: {
+  relPath: string;
+  scope: string;
+  oldSrc: string;
+  newSrc: string;
+  oldJs: string;
+  newJs: string;
+  oldDecls: FileDeclarations;
+  newDecls: FileDeclarations;
+  fileAdditiveChanges: readonly SurfaceChange[];
+}): boolean {
+  const {
+    relPath,
+    scope,
+    oldSrc,
+    newSrc,
+    oldJs,
+    newJs,
+    oldDecls,
+    newDecls,
+    fileAdditiveChanges,
+  } = params;
+
+  if (fileAdditiveChanges.length === 0) {
+    return !isBenignRuntimePatchOnly(oldJs, newJs);
+  }
+  if (isBenignRuntimePatchOnly(oldJs, newJs)) {
+    return false;
+  }
+
+  const oldSf = ts.createSourceFile(relPath, oldSrc, ts.ScriptTarget.ES2022, true, ts.ScriptKind.TS);
+  const newSf = ts.createSourceFile(relPath, newSrc, ts.ScriptTarget.ES2022, true, ts.ScriptKind.TS);
+  const oldMap = indexTopLevelRuntimeStatements(relPath, oldSf);
+  const newMap = indexTopLevelRuntimeStatements(relPath, newSf);
+  if (!oldMap || !newMap) return true;
+
+  const additiveSymbols = new Set(fileAdditiveChanges.map((c) => c.symbol));
+  const addedPropsByIface = new Map<string, Set<string>>();
+  const relaxedPropsByIface = new Map<string, Set<string>>();
+  const addedSpreadModels = new Set<string>();
+
+  for (const [ifaceName, newIface] of newDecls.interfaces) {
+    const oldIface = oldDecls.interfaces.get(ifaceName);
+    if (!oldIface) continue;
+    const added = new Set<string>();
+    const relaxed = new Set<string>();
+    for (const [pName, newP] of newIface.props) {
+      const oldP = oldIface.props.get(pName);
+      if (!oldP && newP.optional) {
+        added.add(pName);
+      } else if (oldP && !oldP.optional && newP.optional) {
+        relaxed.add(pName);
+      }
+    }
+    if (added.size > 0) addedPropsByIface.set(ifaceName, added);
+    if (relaxed.size > 0) relaxedPropsByIface.set(ifaceName, relaxed);
+
+    const gainedRecordExtends =
+      !oldIface.extendsTypes.includes("Record<string, unknown>") &&
+      newIface.extendsTypes.includes("Record<string, unknown>");
+    let gainedAnyIndex = false;
+    for (const [k, idx] of newIface.indexSignatures) {
+      if (!oldIface.indexSignatures.has(k) && isAnyIndexValueType(idx.valueType)) {
+        gainedAnyIndex = true;
+      }
+    }
+    if (gainedRecordExtends || gainedAnyIndex) {
+      addedSpreadModels.add(ifaceName);
+    }
+  }
+
+  const widenedTypeAliases = new Set<string>();
+  for (const typeName of newDecls.typeAliases.keys()) {
+    if (oldDecls.typeAliases.has(typeName) && additiveSymbols.has(`${scope}:${typeName}`)) {
+      widenedTypeAliases.add(typeName);
+    }
+  }
+
+  for (const key of oldMap.keys()) {
+    if (!newMap.has(key)) return true;
+  }
+
+  for (const [key, newEntry] of newMap) {
+    const oldEntry = oldMap.get(key);
+    if (!oldEntry) {
+      if (key.startsWith("reexport:")) {
+        if (!fileAdditiveChanges.some((c) => c.category === "export")) return true;
+        continue;
+      }
+      if (!newEntry.exported) return true;
+      continue;
+    }
+
+    if (isBenignRuntimePatchOnly(oldEntry.js, newEntry.js)) continue;
+
+    if (key.startsWith("enum:")) {
+      const enumName = key.slice("enum:".length);
+      if (oldDecls.enums.has(enumName) && newDecls.enums.has(enumName)) continue;
+      return true;
+    }
+
+    if (key.startsWith("var:")) {
+      const varName = key.slice("var:".length);
+      if (oldDecls.enums.has(varName) && newDecls.enums.has(varName)) continue;
+      return true;
+    }
+
+    if (key.startsWith("class:")) {
+      const className = key.slice("class:".length);
+      const oldClass = oldEntry.stmt as ts.ClassDeclaration;
+      const newClass = newEntry.stmt as ts.ClassDeclaration;
+      const oldHeritage = (oldClass.heritageClauses ?? [])
+        .map((h) => printNodeNormalized(h, oldSf))
+        .join(",");
+      const newHeritage = (newClass.heritageClauses ?? [])
+        .map((h) => printNodeNormalized(h, newSf))
+        .join(",");
+      if (oldHeritage !== newHeritage) return true;
+
+      const indexClassMethods = (
+        sf: ts.SourceFile,
+        cls: ts.ClassDeclaration,
+      ): Map<string, ts.MethodDeclaration> | null => {
+        const methods = new Map<string, ts.MethodDeclaration>();
+        for (const member of cls.members) {
+          if (!ts.isMethodDeclaration(member)) {
+            if (transpileRuntimeJs(relPath, `class __C { ${member.getText(sf)} }`) !== "class __C {\n}") {
+              return null;
+            }
+            continue;
+          }
+          const mods = ts.getModifiers(member);
+          if (
+            mods?.some(
+              (m) =>
+                m.kind === ts.SyntaxKind.PrivateKeyword ||
+                m.kind === ts.SyntaxKind.ProtectedKeyword,
+            )
+          ) {
+            return null;
+          }
+          if (!ts.isIdentifier(member.name)) return null;
+          if (methods.has(member.name.text)) return null;
+          methods.set(member.name.text, member);
+        }
+        return methods;
+      };
+
+      const oldMethods = indexClassMethods(oldSf, oldClass);
+      const newMethods = indexClassMethods(newSf, newClass);
+      if (!oldMethods || !newMethods) return true;
+
+      for (const mName of oldMethods.keys()) {
+        if (!newMethods.has(mName)) return true;
+      }
+
+      for (const [mName, newMethod] of newMethods) {
+        const oldMethod = oldMethods.get(mName);
+        if (!oldMethod) continue;
+
+        const oldMethodJs = transpileRuntimeJs(
+          relPath,
+          `class __C { ${oldMethod.getText(oldSf)} }`,
+        );
+        const newMethodJs = transpileRuntimeJs(
+          relPath,
+          `class __C { ${newMethod.getText(newSf)} }`,
+        );
+        if (isBenignRuntimePatchOnly(oldMethodJs, newMethodJs)) continue;
+        if (!oldMethod.body || !newMethod.body) return true;
+
+        const allowedReqProps = new Set<string>();
+        for (const param of newMethod.parameters) {
+          for (const refName of collectReferencedTypeNames(param.type)) {
+            for (const p of addedPropsByIface.get(refName) ?? []) allowedReqProps.add(p);
+            for (const p of relaxedPropsByIface.get(refName) ?? []) allowedReqProps.add(p);
+          }
+        }
+
+        const allowedDirectParams = new Set<string>();
+        if (additiveSymbols.has(`${scope}:${className}.${mName}`)) {
+          for (let i = 0; i < newMethod.parameters.length; i += 1) {
+            const nP = newMethod.parameters[i]!;
+            const oP = oldMethod.parameters[i];
+            if (!ts.isIdentifier(nP.name)) continue;
+            if (!oP || (!oP.questionToken && Boolean(nP.questionToken))) {
+              allowedDirectParams.add(nP.name.text);
+            }
+          }
+        } else {
+          const oldParamsJs = oldMethod.parameters
+            .map((p) => (p.initializer ? transpileExprJs(relPath, p.initializer.getText(oldSf)) : ""))
+            .join("|");
+          const newParamsJs = newMethod.parameters
+            .map((p) => (p.initializer ? transpileExprJs(relPath, p.initializer.getText(newSf)) : ""))
+            .join("|");
+          if (oldParamsJs !== newParamsJs) return true;
+        }
+
+        if (allowedReqProps.size === 0 && allowedDirectParams.size === 0) {
+          return true;
+        }
+
+        const isAllowedParamGuard = (ifStmt: ts.IfStatement): boolean => {
+          const cond = ifStmt.expression;
+          let matchedAllowed = false;
+          let matchedOtherParam = false;
+          const walkCond = (n: ts.Node): void => {
+            if (
+              ts.isElementAccessExpression(n) &&
+              ts.isIdentifier(n.expression) &&
+              n.expression.text === "requestParameters" &&
+              (ts.isStringLiteral(n.argumentExpression) ||
+                ts.isNoSubstitutionTemplateLiteral(n.argumentExpression))
+            ) {
+              if (allowedReqProps.has(n.argumentExpression.text)) matchedAllowed = true;
+              else matchedOtherParam = true;
+            } else if (
+              ts.isPropertyAccessExpression(n) &&
+              ts.isIdentifier(n.expression) &&
+              n.expression.text === "requestParameters"
+            ) {
+              if (allowedReqProps.has(n.name.text)) matchedAllowed = true;
+              else matchedOtherParam = true;
+            } else if (ts.isIdentifier(n) && allowedDirectParams.has(n.text)) {
+              matchedAllowed = true;
+            }
+            ts.forEachChild(n, walkCond);
+          };
+          walkCond(cond);
+          return matchedAllowed && !matchedOtherParam;
+        };
+
+        const strippedOldBodyJs = transpileRuntimeJs(
+          relPath,
+          `async function __m() ${stripTopLevelIfs(oldSf, oldMethod.body, isAllowedParamGuard)}`,
+        );
+        const strippedNewBodyJs = transpileRuntimeJs(
+          relPath,
+          `async function __m() ${stripTopLevelIfs(newSf, newMethod.body, isAllowedParamGuard)}`,
+        );
+        if (!isBenignRuntimePatchOnly(strippedOldBodyJs, strippedNewBodyJs)) {
+          return true;
+        }
+      }
+      continue;
+    }
+
+    if (key.startsWith("fn:")) {
+      const fnName = key.slice("fn:".length);
+      const oldFn = oldEntry.stmt as ts.FunctionDeclaration;
+      const newFn = newEntry.stmt as ts.FunctionDeclaration;
+
+      let matchedWidenedOneOf = false;
+      for (const typeName of widenedTypeAliases) {
+        if (
+          fnName === `instanceOf${typeName}` ||
+          fnName === `instanceOf${typeName}ForVariant` ||
+          fnName === `${typeName}FromJSONForVariant` ||
+          fnName === `${typeName}FromJSONTyped` ||
+          fnName === `${typeName}ToJSONTyped`
+        ) {
+          matchedWidenedOneOf = true;
+          break;
+        }
+      }
+      if (matchedWidenedOneOf) continue;
+
+      const codecMatch = /^(.+?)(FromJSONTyped|FromJSON|ToJSONTyped|ToJSON)$/.exec(fnName);
+      if (codecMatch) {
+        const modelName = codecMatch[1]!;
+        const suffix = codecMatch[2]!;
+        if (oldDecls.interfaces.has(modelName) && newDecls.interfaces.has(modelName)) {
+          const isFromJson = suffix.startsWith("FromJSON");
+          if (
+            isExplainedModelCodecDiff(
+              relPath,
+              oldSf,
+              newSf,
+              oldFn,
+              newFn,
+              isFromJson,
+              addedPropsByIface.get(modelName) ?? new Set(),
+              addedSpreadModels.has(modelName),
+            )
+          ) {
+            continue;
+          }
+        }
+        return true;
+      }
+
+      const instMatch =
+        /^instanceOf(.+)$/.exec(fnName) ?? /^findInvalid(.+)Field$/.exec(fnName);
+      if (instMatch && oldFn.body && newFn.body) {
+        const modelName = instMatch[1]!;
+        const relaxedProps = relaxedPropsByIface.get(modelName);
+        if (relaxedProps && relaxedProps.size > 0) {
+          const isRelaxedPropGuard = (ifStmt: ts.IfStatement): boolean => {
+            let matched = false;
+            const walkCond = (n: ts.Node): void => {
+              if (
+                ts.isBinaryExpression(n) &&
+                n.operatorToken.kind === ts.SyntaxKind.InKeyword &&
+                (ts.isStringLiteral(n.left) || ts.isNoSubstitutionTemplateLiteral(n.left)) &&
+                relaxedProps.has(n.left.text)
+              ) {
+                matched = true;
+              }
+              ts.forEachChild(n, walkCond);
+            };
+            walkCond(ifStmt.expression);
+            return matched;
+          };
+          const strippedOldJs = transpileRuntimeJs(
+            relPath,
+            `function __f(value: any) ${stripTopLevelIfs(oldSf, oldFn.body, isRelaxedPropGuard)}`,
+          );
+          const strippedNewJs = transpileRuntimeJs(
+            relPath,
+            `function __f(value: any) ${stripTopLevelIfs(newSf, newFn.body, () => false)}`,
+          );
+          if (isBenignRuntimePatchOnly(strippedOldJs, strippedNewJs)) {
+            continue;
+          }
+        }
+      }
+
+      return true;
+    }
+
+    return true;
+  }
+
+  return false;
+}
+
 export function compareGeneratedFileMaps(
   oldFiles: ReadonlyMap<string, string>,
   newFiles: ReadonlyMap<string, string>,
+  options: CompareGeneratedFileMapsOptions = {},
 ): SdkApiDiffResult {
   const breakingChanges: SurfaceChange[] = [];
   const additiveChanges: SurfaceChange[] = [];
   const changedFiles: string[] = [];
+  const unclassifiedRuntimeFiles: string[] = [];
   let runtimeChanged = false;
   let requestOnlyByScope: Map<string, Set<string>> | null = null;
   const getRequestOnlySet = (scope: string): ReadonlySet<string> => {
     if (!requestOnlyByScope) {
-      const oldMap = computeRequestOnlyModelsByScope(oldFiles);
-      const newMap = computeRequestOnlyModelsByScope(newFiles);
+      const oldMap = computeRequestOnlyModelsByScope(oldFiles, options.covariantOutputModels);
+      const newMap = computeRequestOnlyModelsByScope(newFiles, options.covariantOutputModels);
       requestOnlyByScope = new Map();
       for (const [s, oldSet] of oldMap) {
         const newSet = newMap.get(s);
@@ -905,9 +2221,10 @@ export function compareGeneratedFileMaps(
         relPath.endsWith("/models/index.ts") ||
         /^src\/(?:trading|market-data)\/index\.ts$/.test(relPath));
 
-    if (
-      transpileRuntimeJs(relPath, oldSrc ?? "") !== transpileRuntimeJs(relPath, newSrc ?? "")
-    ) {
+    const oldJs = transpileRuntimeJs(relPath, oldSrc ?? "");
+    const newJs = transpileRuntimeJs(relPath, newSrc ?? "");
+    const fileRuntimeChanged = oldJs !== newJs;
+    if (fileRuntimeChanged) {
       runtimeChanged = true;
     }
 
@@ -982,6 +2299,9 @@ export function compareGeneratedFileMaps(
       continue;
     }
     if (!oldDecls || !newDecls) continue;
+
+    const breakingBefore = breakingChanges.length;
+    const additiveBefore = additiveChanges.length;
 
     // 1. Exported classes & methods.
     for (const [className, oldMethods] of oldDecls.classes) {
@@ -1423,6 +2743,37 @@ export function compareGeneratedFileMaps(
         });
       }
     }
+
+    // 8. Model wire-contract diff (`FromJSONTyped`, `ToJSONTyped`, `oneOf` discriminators, `instanceOf*`).
+    if (relPath.includes("/models/") && oldSrc && newSrc) {
+      const oldModelWire = extractModelWireContract(relPath, oldSrc);
+      const newModelWire = extractModelWireContract(relPath, newSrc);
+      compareModelWireContracts(scope, oldModelWire, newModelWire, newDecls, breakingChanges);
+    }
+
+    // 9. Per-file fail-closed runtime change accounting: flag any file whose
+    // transpiled JS changed without a corresponding declaration/wire classification
+    // on the specific modified runtime construct, even when another construct in
+    // the same file had a valid additive change.
+    if (
+      fileRuntimeChanged &&
+      breakingChanges.length === breakingBefore &&
+      oldSrc !== undefined &&
+      newSrc !== undefined &&
+      hasUnexplainedRuntimeChangeInFile({
+        relPath,
+        scope,
+        oldSrc,
+        newSrc,
+        oldJs,
+        newJs,
+        oldDecls,
+        newDecls,
+        fileAdditiveChanges: additiveChanges.slice(additiveBefore),
+      })
+    ) {
+      unclassifiedRuntimeFiles.push(relPath);
+    }
   }
 
   const breaking = breakingChanges.length > 0;
@@ -1441,6 +2792,7 @@ export function compareGeneratedFileMaps(
     breaking,
     semver,
     runtimeChanged,
+    unclassifiedRuntimeFiles,
     breakingChanges,
     additiveChanges,
     changedFiles,
@@ -1520,13 +2872,55 @@ function readWorktreeTsFiles(repoRoot: string): Map<string, string> {
   return out;
 }
 
+/**
+ * Scan hand-written public SDK facade modules (`src/orders.ts`, `src/client.ts`,
+ * `src/marketDataShapes.ts`, `src/streaming/*.ts`) for exported return types so
+ * request models returned by ergonomic builders (such as `CreateOrderRequest`)
+ * are treated as covariant outputs rather than request-only inputs.
+ */
+export function collectHandWrittenCovariantModels(repoRoot: string): Set<string> {
+  const models = new Set<string>();
+  const candidateFiles = [
+    path.join(repoRoot, "src", "orders.ts"),
+    path.join(repoRoot, "src", "client.ts"),
+    path.join(repoRoot, "src", "marketDataShapes.ts"),
+  ];
+  const streamingDir = path.join(repoRoot, "src", "streaming");
+  if (fs.existsSync(streamingDir)) {
+    for (const entry of fs.readdirSync(streamingDir).sort()) {
+      if (entry.endsWith(".ts")) {
+        candidateFiles.push(path.join(streamingDir, entry));
+      }
+    }
+  }
+  for (const fullPath of candidateFiles) {
+    if (!fs.existsSync(fullPath)) continue;
+    const src = fs.readFileSync(fullPath, "utf8");
+    const decls = extractDeclarations(fullPath, src);
+    for (const fn of decls.functions.values()) {
+      for (const id of extractTypeIdentifiers(fn.returnType)) {
+        models.add(id);
+      }
+    }
+    for (const methods of decls.classes.values()) {
+      for (const m of methods.values()) {
+        for (const id of extractTypeIdentifiers(m.returnType)) {
+          models.add(id);
+        }
+      }
+    }
+  }
+  return models;
+}
+
 export function compareGeneratedTreesAgainstGit(
   repoRoot: string,
   baseRef = "HEAD",
 ): SdkApiDiffResult {
   const newFiles = readWorktreeTsFiles(repoRoot);
   const oldFiles = readGitTreeTsFiles(repoRoot, baseRef, newFiles);
-  return compareGeneratedFileMaps(oldFiles, newFiles);
+  const covariantOutputModels = collectHandWrittenCovariantModels(repoRoot);
+  return compareGeneratedFileMaps(oldFiles, newFiles, { covariantOutputModels });
 }
 
 export function formatSdkCompatReport(result: SdkApiDiffResult): string {
@@ -1535,9 +2929,18 @@ export function formatSdkCompatReport(result: SdkApiDiffResult): string {
     `- **Breaking public SDK changes:** ${result.breaking ? "yes" : "no"}`,
     `- **Recommended semver bump:** \`${result.semver}\``,
     `- **Shipped runtime JS changed:** ${result.runtimeChanged ? "yes" : "no"}`,
+    `- **Unclassified runtime JS files:** ${result.unclassifiedRuntimeFiles.length}`,
     `- **Generated TypeScript files changed:** ${result.changedFiles.length}`,
     "",
   );
+
+  if (result.unclassifiedRuntimeFiles.length > 0) {
+    lines.push("## Unclassified runtime JS changes (manual review required)", "");
+    for (const f of result.unclassifiedRuntimeFiles) {
+      lines.push(`- \`${sanitizeMarkdownInline(f)}\``);
+    }
+    lines.push("");
+  }
 
   if (result.breakingChanges.length > 0) {
     lines.push("**Breaking TypeScript SDK compatibility changes detected.**", "");

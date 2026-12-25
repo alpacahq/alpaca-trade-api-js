@@ -5,6 +5,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
+  collectHandWrittenCovariantModels,
   compareGeneratedFileMaps,
   compareGeneratedTreesAgainstGit,
   formatAutoChangeset,
@@ -708,5 +709,389 @@ export class OrdersApi extends runtime.BaseAPI {
     expect(cliOut.changesetOutPath).toBe(
       path.join(REPO_ROOT, ".work", "adopt", "candidate-changeset.md"),
     );
+  });
+
+  it("detects date/date-time flips, model JSON wire renames, discriminator changes, T -> any degradation, covariant facade models, and unclassified runtime changes", () => {
+    // 1. Query param date <-> date-time flip and response wrapper change on /apis/*.ts.
+    const oldDateApi = `import * as runtime from '../runtime';
+export class CalendarApi extends runtime.BaseAPI {
+  async getCalRaw(req: { start?: Date }): Promise<runtime.ApiResponse<any>> {
+    const queryParameters: any = {};
+    if (req.start !== undefined) { queryParameters['start'] = (req.start as any).toISOString().substring(0, 10); }
+    let urlPath = \`/v2/calendar\`;
+    const response = await this.request({ path: urlPath, method: 'GET', query: queryParameters });
+    return new runtime.JSONApiResponse(response);
+  }
+}`;
+    const newDateApi = `import * as runtime from '../runtime';
+export class CalendarApi extends runtime.BaseAPI {
+  async getCalRaw(req: { start?: Date }): Promise<runtime.ApiResponse<any>> {
+    const queryParameters: any = {};
+    if (req.start !== undefined) { queryParameters['start'] = (req.start as any).toISOString(); }
+    let urlPath = \`/v2/calendar\`;
+    const response = await this.request({ path: urlPath, method: 'GET', query: queryParameters });
+    return new runtime.TextApiResponse(response);
+  }
+}`;
+    const dateApiDiff = compareGeneratedFileMaps(
+      new Map([["src/trading/apis/CalendarApi.ts", oldDateApi]]),
+      new Map([["src/trading/apis/CalendarApi.ts", newDateApi]]),
+    );
+    expect(dateApiDiff.breaking).toBe(true);
+    expect(dateApiDiff.semver).toBe("major");
+    expect(dateApiDiff.breakingChanges.some((c) => c.detail.includes("serialization changed from date to date-time"))).toBe(true);
+    expect(dateApiDiff.breakingChanges.some((c) => c.detail.includes("response wrapper changed from JSONApiResponse to TextApiResponse"))).toBe(true);
+
+    // 2. Model wire key rename (`order_id` -> `order-id`) and ToJSON date format flip.
+    const oldOrderModel = `export interface MiniOrder { orderId: string; tradeDate: Date; }
+export function MiniOrderFromJSONTyped(json: any, ignoreDiscriminator: boolean): MiniOrder {
+  return { 'orderId': json['order_id'], 'tradeDate': new Date(json['trade_date']) };
+}
+export function MiniOrderToJSONTyped(value?: MiniOrder | null): any {
+  if (value == null) return value;
+  return { 'order_id': value['orderId'], 'trade_date': value['tradeDate'].toISOString().substring(0, 10) };
+}`;
+    const newOrderModel = `export interface MiniOrder { orderId: string; tradeDate: Date; }
+export function MiniOrderFromJSONTyped(json: any, ignoreDiscriminator: boolean): MiniOrder {
+  return { 'orderId': json['order-id'], 'tradeDate': new Date(json['trade_date']) };
+}
+export function MiniOrderToJSONTyped(value?: MiniOrder | null): any {
+  if (value == null) return value;
+  return { 'order-id': value['orderId'], 'trade_date': value['tradeDate'].toISOString() };
+}`;
+    const modelWireDiff = compareGeneratedFileMaps(
+      new Map([["src/trading/models/MiniOrder.ts", oldOrderModel]]),
+      new Map([["src/trading/models/MiniOrder.ts", newOrderModel]]),
+    );
+    expect(modelWireDiff.breaking).toBe(true);
+    expect(modelWireDiff.breakingChanges.some((c) => c.detail.includes("deserialization wire key(s) changed"))).toBe(true);
+    expect(modelWireDiff.breakingChanges.some((c) => c.detail.includes("serialization wire key changed"))).toBe(true);
+    expect(modelWireDiff.breakingChanges.some((c) => c.detail.includes("serialization date format changed from date to date-time"))).toBe(true);
+
+    // 3. Discriminator tag change in oneOf FromJSONTyped.
+    const oldOneOf = `export type Event = A | B;
+export function EventFromJSONTyped(json: any): Event {
+  switch (json['event']) {
+    case 'fill': return AFromJSONTyped(json, true);
+    default: return BFromJSONTyped(json, true);
+  }
+}`;
+    const newOneOf = `export type Event = A | B;
+export function EventFromJSONTyped(json: any): Event {
+  switch (json['event_type']) {
+    case 'filled': return AFromJSONTyped(json, true);
+    default: return BFromJSONTyped(json, true);
+  }
+}`;
+    const discDiff = compareGeneratedFileMaps(
+      new Map([["src/trading/models/Event.ts", oldOneOf]]),
+      new Map([["src/trading/models/Event.ts", newOneOf]]),
+    );
+    expect(discDiff.breaking).toBe(true);
+    expect(discDiff.breakingChanges.some((c) => c.detail.includes("discriminator property changed"))).toBe(true);
+    expect(discDiff.breakingChanges.some((c) => c.detail.includes('discriminator case "fill" removed'))).toBe(true);
+
+    // 4. T -> any degradation on contravariant inputs is breaking.
+    const reqAnyApi = `export interface SubmitReq { qty: string; }
+export class SubmitApi { async submit(req: SubmitReq): Promise<void> {} }`;
+    const reqAnyApiAfter = `export interface SubmitReq { qty: any; }
+export class SubmitApi { async submit(req: SubmitReq): Promise<void> {} }`;
+    const anyDiff = compareGeneratedFileMaps(
+      new Map([["src/trading/apis/SubmitApi.ts", reqAnyApi]]),
+      new Map([["src/trading/apis/SubmitApi.ts", reqAnyApiAfter]]),
+    );
+    expect(anyDiff.breaking).toBe(true);
+    expect(anyDiff.semver).toBe("major");
+
+    // 5. Hand-written facade return models (e.g. CreateOrderRequest from src/orders.ts) are seeded as covariant.
+    const handWrittenCovariant = collectHandWrittenCovariantModels(REPO_ROOT);
+    expect(handWrittenCovariant.has("CreateOrderRequest")).toBe(true);
+
+    const ordersApi = `export interface PostOrderRequest { createOrderRequest: CreateOrderRequest; }
+export class OrdersApi { async postOrder(req: PostOrderRequest): Promise<void> {} }`;
+    const covariantRelax = compareGeneratedFileMaps(
+      new Map([
+        ["src/trading/apis/OrdersApi.ts", ordersApi],
+        ["src/trading/models/CreateOrderRequest.ts", "export interface CreateOrderRequest { type: string; }\n"],
+      ]),
+      new Map([
+        ["src/trading/apis/OrdersApi.ts", ordersApi],
+        ["src/trading/models/CreateOrderRequest.ts", "export interface CreateOrderRequest { type?: string; }\n"],
+      ]),
+      { covariantOutputModels: handWrittenCovariant },
+    );
+    expect(covariantRelax.breaking).toBe(true);
+    expect(covariantRelax.semver).toBe("major");
+
+    // 6. Multi-file piggyback: additive Account.ts + unexplained runtime edit in Helper.ts flags unclassifiedRuntimeFiles.
+    const piggyback = compareGeneratedFileMaps(
+      new Map([
+        ["src/trading/models/Account.ts", "export interface Account { id: string; }\n"],
+        ["src/trading/models/Helper.ts", "export function normalize(x: string): string { return x.trim(); }\n"],
+      ]),
+      new Map([
+        ["src/trading/models/Account.ts", "export interface Account { id: string; nickname?: string; }\n"],
+        ["src/trading/models/Helper.ts", "export function normalize(x: string): string { return x.toUpperCase(); }\n"],
+      ]),
+    );
+    expect(piggyback.breaking).toBe(false);
+    expect(piggyback.unclassifiedRuntimeFiles).toEqual(["src/trading/models/Helper.ts"]);
+
+    // 7. Strict SSE models using `const result = { ... }; return result;` and non-exported `findInvalid*Field` helpers.
+    const strictSseBefore = `
+function findInvalidSampleEventDetailsField(value: any): string | null {
+  if (!('detailId' in value)) return 'detail_id';
+  return null;
+}
+function findInvalidSampleEventField(value: any): string | null {
+  if (!('eventId' in value)) return 'event_id';
+  return findInvalidSampleEventDetailsField(value);
+}
+export interface SampleEvent { eventId: string; detailId?: string; }
+export function instanceOfSampleEvent(value: object): value is SampleEvent {
+  return findInvalidSampleEventField(value) === null;
+}
+export function SampleEventFromJSONTyped(json: any, ignoreDiscriminator: boolean): SampleEvent {
+  const result = {
+    'eventId': json['event_id'],
+    'detailId': json['detail_id'],
+  };
+  return result;
+}
+`;
+    const strictSseAfter = `
+function findInvalidSampleEventDetailsField(value: any): string | null {
+  if (!('detailId' in value)) return 'detail_id';
+  if (!('extraReq' in value)) return 'extra_req';
+  return null;
+}
+function findInvalidSampleEventField(value: any): string | null {
+  if (!('eventId' in value)) return 'event_id';
+  return findInvalidSampleEventDetailsField(value);
+}
+export interface SampleEvent { eventId: string; detailId?: string; }
+export function instanceOfSampleEvent(value: object): value is SampleEvent {
+  return findInvalidSampleEventField(value) === null;
+}
+export function SampleEventFromJSONTyped(json: any, ignoreDiscriminator: boolean): SampleEvent {
+  const result = {
+    'eventId': json['event-id'],
+    'detailId': json['detail_id'],
+  };
+  return result;
+}
+`;
+    const strictSseDiff = compareGeneratedFileMaps(
+      new Map([["src/trading/models/SampleEvent.ts", strictSseBefore]]),
+      new Map([["src/trading/models/SampleEvent.ts", strictSseAfter]]),
+    );
+    expect(strictSseDiff.breaking).toBe(true);
+    expect(
+      strictSseDiff.breakingChanges.some((c) =>
+        c.detail.includes("deserialization wire key(s) changed from [event_id] to [event-id]"),
+      ),
+    ).toBe(true);
+    expect(
+      strictSseDiff.breakingChanges.some((c) =>
+        c.detail.includes('instanceOf runtime guard added required key "extraReq"'),
+      ),
+    ).toBe(true);
+
+    // 8. Dropping an existing null-safe array guard (`== null ? [] :`) is flagged in unclassifiedRuntimeFiles.
+    const guardRemoval = compareGeneratedFileMaps(
+      new Map([
+        [
+          "src/trading/models/Bars.ts",
+          "export interface Bars { items: string[]; }\nexport function BarsFromJSON(json: any): Bars { return { items: json['items'] == null ? [] : json['items'] }; }\n",
+        ],
+      ]),
+      new Map([
+        [
+          "src/trading/models/Bars.ts",
+          "export interface Bars { items: string[]; }\nexport function BarsFromJSON(json: any): Bars { return { items: json['items'] }; }\n",
+        ],
+      ]),
+    );
+    expect(guardRemoval.unclassifiedRuntimeFiles).toEqual(["src/trading/models/Bars.ts"]);
+
+    // 9. Same-file additive piggyback: adding an optional property MUST NOT mask
+    //    dropped null-safe guards, altered wrapper functions, or modified existing API methods.
+    const sameFileGuardPiggyback = compareGeneratedFileMaps(
+      new Map([
+        [
+          "src/trading/models/Bars.ts",
+          "export interface Bars { items: string[]; }\nexport function BarsFromJSONTyped(json: any, ignoreDiscriminator: boolean): Bars { return { items: json['items'] == null ? [] : json['items'] }; }\n",
+        ],
+      ]),
+      new Map([
+        [
+          "src/trading/models/Bars.ts",
+          "export interface Bars { items: string[]; nextPageToken?: string; }\nexport function BarsFromJSONTyped(json: any, ignoreDiscriminator: boolean): Bars { return { items: json['items'], nextPageToken: json['next_page_token'] }; }\n",
+        ],
+      ]),
+    );
+    expect(sameFileGuardPiggyback.unclassifiedRuntimeFiles).toEqual([
+      "src/trading/models/Bars.ts",
+    ]);
+
+    const sameFileWrapperPiggyback = compareGeneratedFileMaps(
+      new Map([
+        [
+          "src/trading/models/Account.ts",
+          "export interface Account { id: string; }\nexport function AccountFromJSON(json: any): Account { return AccountFromJSONTyped(json, false); }\nexport function AccountFromJSONTyped(json: any, ignoreDiscriminator: boolean): Account { return { id: json['id'] }; }\n",
+        ],
+      ]),
+      new Map([
+        [
+          "src/trading/models/Account.ts",
+          "export interface Account { id: string; nickname?: string; }\nexport function AccountFromJSON(json: any): Account { return AccountFromJSONTyped(json, true); }\nexport function AccountFromJSONTyped(json: any, ignoreDiscriminator: boolean): Account { return { id: json['id'], nickname: json['nickname'] }; }\n",
+        ],
+      ]),
+    );
+    expect(sameFileWrapperPiggyback.unclassifiedRuntimeFiles).toEqual([
+      "src/trading/models/Account.ts",
+    ]);
+
+    const sameFileApiMethodPiggyback = compareGeneratedFileMaps(
+      new Map([
+        [
+          "src/market-data/apis/StockApi.ts",
+          `import * as runtime from '../runtime';
+export interface GetBarsRequest { symbols: string; }
+export class StockApi extends runtime.BaseAPI {
+  async getBarsRaw(requestParameters: GetBarsRequest): Promise<runtime.ApiResponse<void>> {
+    const queryParameters: any = {};
+    if (requestParameters['symbols'] != null) { queryParameters['symbols'] = requestParameters['symbols']; }
+    const response = await this.request({ path: '/v2/stocks/bars', method: 'GET', query: queryParameters });
+    return new runtime.VoidApiResponse(response);
+  }
+}\n`,
+        ],
+      ]),
+      new Map([
+        [
+          "src/market-data/apis/StockApi.ts",
+          `import * as runtime from '../runtime';
+export interface GetBarsRequest { symbols: string; }
+export class StockApi extends runtime.BaseAPI {
+  async getBarsRaw(requestParameters: GetBarsRequest): Promise<runtime.ApiResponse<void>> {
+    const queryParameters: any = { injected: 'unexpected' };
+    if (requestParameters['symbols'] != null) { queryParameters['symbols'] = requestParameters['symbols']; }
+    const response = await this.request({ path: '/v2/stocks/bars', method: 'GET', query: queryParameters });
+    return new runtime.VoidApiResponse(response);
+  }
+  async getLatestBarsRaw(): Promise<runtime.ApiResponse<void>> {
+    const response = await this.request({ path: '/v2/stocks/bars/latest', method: 'GET' });
+    return new runtime.VoidApiResponse(response);
+  }
+}\n`,
+        ],
+      ]),
+    );
+    expect(sameFileApiMethodPiggyback.unclassifiedRuntimeFiles).toEqual([
+      "src/market-data/apis/StockApi.ts",
+    ]);
+
+    // 10. Clean same-file additive model & API parameter updates do NOT trigger unclassifiedRuntimeFiles.
+    const cleanSameFileAdditive = compareGeneratedFileMaps(
+      new Map([
+        [
+          "src/trading/models/Account.ts",
+          "export interface Account { id: string; }\nexport function AccountFromJSONTyped(json: any, ignoreDiscriminator: boolean): Account { return { id: json['id'] }; }\nexport function AccountToJSONTyped(value?: Account | null): any { if (value == null) return value; return { id: value['id'] }; }\n",
+        ],
+        [
+          "src/market-data/apis/StockApi.ts",
+          `import * as runtime from '../runtime';
+export interface GetBarsRequest { symbols: string; }
+export class StockApi extends runtime.BaseAPI {
+  async getBarsRaw(requestParameters: GetBarsRequest): Promise<runtime.ApiResponse<void>> {
+    const queryParameters: any = {};
+    if (requestParameters['symbols'] != null) { queryParameters['symbols'] = requestParameters['symbols']; }
+    const response = await this.request({ path: '/v2/stocks/bars', method: 'GET', query: queryParameters });
+    return new runtime.VoidApiResponse(response);
+  }
+}\n`,
+        ],
+      ]),
+      new Map([
+        [
+          "src/trading/models/Account.ts",
+          "export interface Account { id: string; nickname?: string; }\nexport function AccountFromJSONTyped(json: any, ignoreDiscriminator: boolean): Account { return { id: json['id'], nickname: json['nickname'] == null ? undefined : json['nickname'] }; }\nexport function AccountToJSONTyped(value?: Account | null): any { if (value == null) return value; return { id: value['id'], nick_name: value['nickname'] }; }\n",
+        ],
+        [
+          "src/market-data/apis/StockApi.ts",
+          `import * as runtime from '../runtime';
+export interface GetBarsRequest { symbols: string; limit?: number; }
+export class StockApi extends runtime.BaseAPI {
+  async getBarsRaw(requestParameters: GetBarsRequest): Promise<runtime.ApiResponse<void>> {
+    const queryParameters: any = {};
+    if (requestParameters['symbols'] != null) { queryParameters['symbols'] = requestParameters['symbols']; }
+    if (requestParameters['limit'] != null) { queryParameters['limit'] = requestParameters['limit']; }
+    const response = await this.request({ path: '/v2/stocks/bars', method: 'GET', query: queryParameters });
+    return new runtime.VoidApiResponse(response);
+  }
+}\n`,
+        ],
+      ]),
+    );
+    expect(cleanSameFileAdditive.breaking).toBe(false);
+    expect(cleanSameFileAdditive.semver).toBe("minor");
+    expect(cleanSameFileAdditive.unclassifiedRuntimeFiles).toEqual([]);
+
+    // 11. Dropped FromJSONTyped / ToJSONTyped / instanceOf field mappings when the TS interface keeps the property are breaking.
+    const droppedCodecMapping = compareGeneratedFileMaps(
+      new Map([
+        [
+          "src/trading/models/Order.ts",
+          `export interface Order { id: string; symbol: string; }
+export function instanceOfOrder(value: object): value is Order {
+  if (!('id' in value)) return false;
+  if (!('symbol' in value)) return false;
+  return true;
+}
+export function OrderFromJSONTyped(json: any, ignoreDiscriminator: boolean): Order {
+  return { id: json['id'], symbol: json['symbol'] };
+}
+export function OrderToJSONTyped(value?: Order | null): any {
+  if (value == null) return value;
+  return { id: value['id'], symbol: value['symbol'] };
+}\n`,
+        ],
+      ]),
+      new Map([
+        [
+          "src/trading/models/Order.ts",
+          `export interface Order { id: string; symbol: string; subtag?: string; }
+export function instanceOfOrder(value: object): value is Order {
+  if (!('id' in value)) return false;
+  return true;
+}
+export function OrderFromJSONTyped(json: any, ignoreDiscriminator: boolean): Order {
+  return { id: json['id'], subtag: json['subtag'] } as any;
+}
+export function OrderToJSONTyped(value?: Order | null): any {
+  if (value == null) return value;
+  return { id: value['id'], subtag: value['subtag'] };
+}\n`,
+        ],
+      ]),
+    );
+    expect(droppedCodecMapping.breaking).toBe(true);
+    expect(droppedCodecMapping.semver).toBe("major");
+    expect(
+      droppedCodecMapping.breakingChanges.some((c) =>
+        c.detail.includes('deserialization mapping for "symbol"'),
+      ),
+    ).toBe(true);
+    expect(
+      droppedCodecMapping.breakingChanges.some((c) =>
+        c.detail.includes('serialization mapping for "symbol"'),
+      ),
+    ).toBe(true);
+    expect(
+      droppedCodecMapping.breakingChanges.some((c) =>
+        c.detail.includes('instanceOf runtime guard dropped required key "symbol"'),
+      ),
+    ).toBe(true);
   });
 });

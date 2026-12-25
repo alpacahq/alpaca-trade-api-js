@@ -33,6 +33,27 @@ const FORBIDDEN_LEXICAL_GLOBALS = new Set([
     "setImmediate",
     "importScripts",
     "require",
+    "module",
+    "exports",
+    "__dirname",
+    "__filename",
+    "DefaultConfig",
+]);
+
+const ALLOWED_MUTATION_ROOTS = new Set([
+    "queryParameters",
+    "headerParameters",
+    "streamHeaders",
+    "merged",
+    "mergedItem",
+]);
+
+const SINGLE_ARG_CALLBACK_METHODS = new Set([
+    "map",
+    "filter",
+    "every",
+    "some",
+    "forEach",
 ]);
 
 const UNCONDITIONALLY_FORBIDDEN_IDENTS = new Set(["eval", "arguments", "with"]);
@@ -41,6 +62,7 @@ const FORBIDDEN_MEMBER_NAMES = new Set([
     "constructor",
     "__proto__",
     "basePath",
+    "DefaultConfig",
     "getPrototypeOf",
     "setPrototypeOf",
     "defineProperty",
@@ -793,10 +815,54 @@ function auditTopLevelStatements(relPath, tokens) {
 
         if (tok.value === "import") {
             let j = i + 1;
-            while (j < tokens.length && tokens[j]?.value !== ";") {
+            if (tokens[j]?.type === "string") {
+                if (tokens[j + 1]?.value !== ";") {
+                    throw new Error(
+                        `Security audit failed for ${relPath}: top-level import must be explicitly terminated with ";".`,
+                    );
+                }
+                i = j + 2;
+                continue;
+            }
+            if (
+                tokens[j]?.type === "ident" &&
+                tokens[j]?.value === "type" &&
+                tokens[j + 1]?.value !== "from"
+            ) {
                 j += 1;
             }
-            i = j + 1;
+            while (
+                j < tokens.length &&
+                !(tokens[j]?.type === "ident" && tokens[j]?.value === "from")
+            ) {
+                const cur = tokens[j];
+                if (!cur) break;
+                if (cur.value === "{") {
+                    j = skipBalancedBraceList(relPath, tokens, j);
+                    continue;
+                }
+                if (
+                    cur.type === "ident" ||
+                    cur.value === "*" ||
+                    cur.value === ","
+                ) {
+                    j += 1;
+                    continue;
+                }
+                throw new Error(
+                    `Security audit failed for ${relPath}: unsupported or malformed top-level import syntax near "${cur.value}".`,
+                );
+            }
+            if (
+                tokens[j]?.value !== "from" ||
+                tokens[j + 1]?.type !== "string" ||
+                tokens[j + 2]?.value !== ";"
+            ) {
+                throw new Error(
+                    `Security audit failed for ${relPath}: top-level import must end with 'from "<specifier>";'.`,
+                );
+            }
+            i = j + 3;
             continue;
         }
 
@@ -808,16 +874,52 @@ function auditTopLevelStatements(relPath, tokens) {
                     `Security audit failed for ${relPath}: truncated export statement.`,
                 );
             }
+            if (after.value === "*") {
+                let j = i + 2;
+                if (tokens[j]?.type === "ident" && tokens[j]?.value === "as") {
+                    if (tokens[j + 1]?.type !== "ident") {
+                        throw new Error(
+                            `Security audit failed for ${relPath}: malformed top-level "export * as" clause.`,
+                        );
+                    }
+                    j += 2;
+                }
+                if (
+                    tokens[j]?.value !== "from" ||
+                    tokens[j + 1]?.type !== "string" ||
+                    tokens[j + 2]?.value !== ";"
+                ) {
+                    throw new Error(
+                        `Security audit failed for ${relPath}: top-level "export *" must end with 'from "<specifier>";'.`,
+                    );
+                }
+                i = j + 3;
+                continue;
+            }
             if (
-                after.value === "*" ||
                 after.value === "{" ||
                 (after.type === "ident" &&
                     after.value === "type" &&
                     tokens[i + 2]?.value === "{")
             ) {
-                let j = i + 1;
-                while (j < tokens.length && tokens[j]?.value !== ";") {
-                    j += 1;
+                const braceIdx = after.value === "{" ? i + 1 : i + 2;
+                const j = skipBalancedBraceList(relPath, tokens, braceIdx);
+                if (tokens[j]?.type === "ident" && tokens[j]?.value === "from") {
+                    if (
+                        tokens[j + 1]?.type !== "string" ||
+                        tokens[j + 2]?.value !== ";"
+                    ) {
+                        throw new Error(
+                            `Security audit failed for ${relPath}: top-level re-export must end with 'from "<specifier>";'.`,
+                        );
+                    }
+                    i = j + 3;
+                    continue;
+                }
+                if (tokens[j]?.value !== ";") {
+                    throw new Error(
+                        `Security audit failed for ${relPath}: top-level named export must be terminated with ";".`,
+                    );
                 }
                 i = j + 1;
                 continue;
@@ -2029,6 +2131,169 @@ function auditUrlPathReassignment(relPath, tokens, urlPathIdx) {
 }
 
 /**
+ * Split the top-level comma-separated argument ranges of a call starting at `openParenIdx`.
+ *
+ * @param {string} relPath
+ * @param {Token[]} tokens
+ * @param {number} openParenIdx
+ * @returns {Array<{ start: number; end: number }>}
+ */
+function splitCallArguments(relPath, tokens, openParenIdx) {
+    const closeParenIdx = findMatchingToken(tokens, openParenIdx, "(", ")");
+    if (closeParenIdx === -1) {
+        throw new Error(
+            `Security audit failed for ${relPath}: unclosed call argument list.`,
+        );
+    }
+    /** @type {Array<{ start: number; end: number }>} */
+    const args = [];
+    let start = openParenIdx + 1;
+    let dp = 0;
+    let db = 0;
+    let dbr = 0;
+    for (let k = openParenIdx + 1; k < closeParenIdx; k += 1) {
+        const v = tokens[k]?.value;
+        if (dp === 0 && db === 0 && dbr === 0 && v === "...") {
+            throw new Error(
+                `Security audit failed for ${relPath}: spread argument is forbidden in call expression.`,
+            );
+        }
+        if (dp === 0 && db === 0 && dbr === 0 && v === ",") {
+            if (k > start) args.push({ start, end: k });
+            start = k + 1;
+            continue;
+        }
+        if (v === "(") dp += 1;
+        else if (v === ")") dp = Math.max(0, dp - 1);
+        else if (v === "{") db += 1;
+        else if (v === "}") db = Math.max(0, db - 1);
+        else if (v === "[") dbr += 1;
+        else if (v === "]") dbr = Math.max(0, dbr - 1);
+    }
+    if (closeParenIdx > start) {
+        args.push({ start, end: closeParenIdx });
+    }
+    return args;
+}
+
+/**
+ * Strip matching outer parentheses around a token range `[start, end)`.
+ *
+ * @param {Token[]} tokens
+ * @param {number} start
+ * @param {number} end
+ * @returns {{ start: number; end: number }}
+ */
+function unwrapParenRange(tokens, start, end) {
+    let s = start;
+    let e = end;
+    while (
+        s < e &&
+        tokens[s]?.value === "(" &&
+        findMatchingToken(tokens, s, "(", ")") === e - 1
+    ) {
+        s += 1;
+        e -= 1;
+    }
+    return { start: s, end: e };
+}
+
+/**
+ * Verify a higher-order callback argument range is either an inline arrow
+ * function or a non-shadowed top-level/imported callee identifier.
+ *
+ * @param {string} relPath
+ * @param {Token[]} tokens
+ * @param {{ start: number; end: number }} range
+ * @param {ReadonlySet<string>} declaredOrImportedCallees
+ * @param {string} callLabel
+ * @returns {void}
+ */
+function assertAllowedCallbackArgRange(
+    relPath,
+    tokens,
+    range,
+    declaredOrImportedCallees,
+    callLabel,
+) {
+    const { start, end } = unwrapParenRange(tokens, range.start, range.end);
+    if (start >= end) {
+        throw new Error(
+            `Security audit failed for ${relPath}: empty callback argument in ${callLabel}.`,
+        );
+    }
+    // Reject comma-operator or spread expressions hidden inside parenthesized callbacks (e.g. `((x => x, fn))`).
+    let dp = 0;
+    let db = 0;
+    let dbr = 0;
+    for (let k = start; k < end; k += 1) {
+        const v = tokens[k]?.value;
+        if (dp === 0 && db === 0 && dbr === 0 && (v === "," || v === "...")) {
+            throw new Error(
+                `Security audit failed for ${relPath}: "${v}" operator is forbidden in callback argument of ${callLabel}.`,
+            );
+        }
+        if (v === "(") dp += 1;
+        else if (v === ")") dp = Math.max(0, dp - 1);
+        else if (v === "{") db += 1;
+        else if (v === "}") db = Math.max(0, db - 1);
+        else if (v === "[") dbr += 1;
+        else if (v === "]") dbr = Math.max(0, dbr - 1);
+    }
+    if (end === start + 1) {
+        const only = tokens[start];
+        if (
+            only?.type === "ident" &&
+            !FORBIDDEN_LEXICAL_GLOBALS.has(only.value) &&
+            !UNCONDITIONALLY_FORBIDDEN_IDENTS.has(only.value) &&
+            declaredOrImportedCallees.has(only.value)
+        ) {
+            return;
+        }
+        throw new Error(
+            `Security audit failed for ${relPath}: disallowed callback argument "${String(only?.value ?? "")}" in ${callLabel}.`,
+        );
+    }
+    // Check for an inline arrow function: `[async] (<params>) [: <ret>] => ...` or `[async] <ident> => ...`.
+    let pos = start;
+    if (tokens[pos]?.type === "ident" && tokens[pos]?.value === "async") {
+        pos += 1;
+    }
+    let arrowPos = -1;
+    if (tokens[pos]?.type === "ident" && tokens[pos + 1]?.value === "=>") {
+        arrowPos = pos + 1;
+    } else if (tokens[pos]?.value === "(") {
+        const closeParams = findMatchingToken(tokens, pos, "(", ")");
+        if (closeParams !== -1 && closeParams < end) {
+            let candidateArrow = closeParams + 1;
+            if (tokens[candidateArrow]?.value === ":") {
+                candidateArrow = scanTypeSpanEnd(
+                    tokens,
+                    candidateArrow + 1,
+                    new Set(["=>"]),
+                );
+            }
+            if (candidateArrow < end && tokens[candidateArrow]?.value === "=>") {
+                arrowPos = candidateArrow;
+            }
+        }
+    }
+    if (arrowPos !== -1 && arrowPos + 1 < end) {
+        if (tokens[arrowPos + 1]?.value === "{") {
+            const closeBody = findMatchingToken(tokens, arrowPos + 1, "{", "}");
+            if (closeBody === end - 1) {
+                return;
+            }
+        } else {
+            return;
+        }
+    }
+    throw new Error(
+        `Security audit failed for ${relPath}: callback argument in ${callLabel} must be an inline arrow function or top-level/imported converter identifier.`,
+    );
+}
+
+/**
  * Validate `.openapi-generator/FILES` manifests.
  *
  * @param {string} relPath
@@ -2059,6 +2324,7 @@ export function validateGeneratorManifest(relPath, text) {
  * @returns {void}
  */
 export function lexicalAuditTypeScript(relPath, source) {
+    const isModelFile = relPath.replaceAll("\\", "/").includes("/models/");
     if (UNSAFE_CONTROL_OR_BIDI.test(source)) {
         throw new Error(
             `Security audit failed for ${relPath}: contains disallowed control or Unicode BiDi character.`,
@@ -2092,6 +2358,7 @@ export function lexicalAuditTypeScript(relPath, source) {
         }
         if (
             boundName === "urlPath" ||
+            ALLOWED_MUTATION_ROOTS.has(boundName) ||
             SHADOW_PROTECTED_IDENTS.has(boundName) ||
             RESERVED_DYNAMIC_INDEX_IDENTS.has(boundName) ||
             declaredOrImportedCallees.has(boundName) ||
@@ -2131,6 +2398,99 @@ export function lexicalAuditTypeScript(relPath, source) {
                 `Security audit failed for ${relPath}: disallowed member call ".${memberTok.value}()" is forbidden.`,
             );
         }
+        const openParenIdx =
+            tokens[memberIdx + 1]?.value === "("
+                ? memberIdx + 1
+                : tokens[memberIdx + 1]?.value === "<"
+                  ? (() => {
+                        let d = 1;
+                        for (let k = memberIdx + 2; k < tokens.length; k += 1) {
+                            if (tokens[k]?.value === "<") d += 1;
+                            else if (tokens[k]?.value === ">") {
+                                d -= 1;
+                                if (d === 0) {
+                                    return tokens[k + 1]?.value === "("
+                                        ? k + 1
+                                        : -1;
+                                }
+                            }
+                        }
+                        return -1;
+                    })()
+                  : -1;
+        if (openParenIdx !== -1) {
+            const recvTok = tokens[memberIdx - 2];
+            const isRuntimeMapValues =
+                memberTok.value === "mapValues" &&
+                recvTok?.type === "ident" &&
+                recvTok.value === "runtime";
+            const isJsonStringify =
+                memberTok.value === "stringify" &&
+                recvTok?.type === "ident" &&
+                recvTok.value === "JSON";
+            const isArrayFrom =
+                memberTok.value === "from" &&
+                recvTok?.type === "ident" &&
+                recvTok.value === "Array";
+            if (isRuntimeMapValues) {
+                const args = splitCallArguments(relPath, tokens, openParenIdx);
+                if (args.length !== 2) {
+                    throw new Error(
+                        `Security audit failed for ${relPath}: runtime.mapValues() must take exactly 2 arguments.`,
+                    );
+                }
+                assertAllowedCallbackArgRange(
+                    relPath,
+                    tokens,
+                    args[1],
+                    declaredOrImportedCallees,
+                    "runtime.mapValues()",
+                );
+            } else if (isJsonStringify || isArrayFrom) {
+                const args = splitCallArguments(relPath, tokens, openParenIdx);
+                if (args.length !== 1) {
+                    throw new Error(
+                        `Security audit failed for ${relPath}: ${recvTok.value}.${memberTok.value}() must take exactly 1 argument.`,
+                    );
+                }
+            } else if (SINGLE_ARG_CALLBACK_METHODS.has(memberTok.value)) {
+                const args = splitCallArguments(relPath, tokens, openParenIdx);
+                if (args.length !== 1) {
+                    throw new Error(
+                        `Security audit failed for ${relPath}: .${memberTok.value}() must take exactly 1 argument.`,
+                    );
+                }
+                assertAllowedCallbackArgRange(
+                    relPath,
+                    tokens,
+                    args[0],
+                    declaredOrImportedCallees,
+                    `.${memberTok.value}()`,
+                );
+            } else if (memberTok.value === "replace") {
+                const args = splitCallArguments(relPath, tokens, openParenIdx);
+                if (args.length !== 2) {
+                    throw new Error(
+                        `Security audit failed for ${relPath}: .replace() must take exactly 2 arguments.`,
+                    );
+                }
+                const arg2 = unwrapParenRange(tokens, args[1].start, args[1].end);
+                const firstArg2 = tokens[arg2.start];
+                const isSafeLiteral =
+                    arg2.end === arg2.start + 1 &&
+                    isStringLikeToken(firstArg2);
+                const isSafeCall =
+                    firstArg2?.type === "ident" &&
+                    tokens[arg2.start + 1]?.value === "(" &&
+                    findMatchingToken(tokens, arg2.start + 1, "(", ")") ===
+                        arg2.end - 1;
+                if (!isSafeLiteral && !isSafeCall) {
+                    throw new Error(
+                        `Security audit failed for ${relPath}: .replace() replacement must be a string literal or call expression.`,
+                    );
+                }
+            }
+        }
     };
 
     /**
@@ -2162,18 +2522,48 @@ export function lexicalAuditTypeScript(relPath, source) {
                 `Security audit failed for ${relPath}: calling non-allowlisted identifier "${identTok.value}" is forbidden.`,
             );
         }
+        if (identTok.value === "mapValues" && tokens[identIdx + 1]?.value === "(") {
+            const args = splitCallArguments(relPath, tokens, identIdx + 1);
+            if (args.length !== 2) {
+                throw new Error(
+                    `Security audit failed for ${relPath}: mapValues() must take exactly 2 arguments.`,
+                );
+            }
+            assertAllowedCallbackArgRange(
+                relPath,
+                tokens,
+                args[1],
+                declaredOrImportedCallees,
+                "mapValues()",
+            );
+        }
     };
 
     let braceDepth = 0;
+    /** @type {Array<"{" | "(" | "[">} */
+    const containerStack = [];
 
     for (let i = 0; i < tokens.length; i += 1) {
         const tok = tokens[i];
         const prev = tokens[i - 1];
         if (!tok) break;
 
-        if (tok.type === "punct" && tok.value === "{") braceDepth += 1;
-        else if (tok.type === "punct" && tok.value === "}") {
-            braceDepth = Math.max(0, braceDepth - 1);
+        if (tok.type === "punct") {
+            if (tok.value === "{" || tok.value === "(" || tok.value === "[") {
+                containerStack.push(tok.value);
+                if (tok.value === "{") braceDepth += 1;
+            } else if (
+                tok.value === "}" ||
+                tok.value === ")" ||
+                tok.value === "]"
+            ) {
+                containerStack.pop();
+                if (tok.value === "}") braceDepth = Math.max(0, braceDepth - 1);
+            } else if (tok.value === "..." && containerStack.at(-1) !== "{") {
+                throw new Error(
+                    `Security audit failed for ${relPath}: spread/rest "..." outside object literal is forbidden.`,
+                );
+            }
         }
 
         // 0. Reject tagged template expressions (`fn\`...\``, `obj.m\`...\``, `(f)\`...\``, `a[0]\`...\``, `fn<T>\`...\``).
@@ -2244,7 +2634,28 @@ export function lexicalAuditTypeScript(relPath, source) {
 
         // 1. Validate string & template literal contents (URL hosts, __proto__/constructor/basePath, literal concatenation).
         if (isStringLikeToken(tok)) {
-            if (FORBIDDEN_MEMBER_NAMES.has(tok.value)) {
+            const isAllowedBasePathLiteral =
+                tok.value === "basePath" &&
+                (typeOnlyTokenIndices.has(i) ||
+                    (isModelFile &&
+                        (((prev?.value === "{" || prev?.value === ",") &&
+                            tokens[i + 1]?.value === ":") ||
+                            (tokens[i + 1]?.value === "in" &&
+                                tokens[i + 2]?.type === "ident" &&
+                                tokens[i + 2]?.value === "value") ||
+                            (prev?.value === "[" &&
+                                tokens[i + 1]?.value === "]" &&
+                                tokens[i - 2]?.type === "ident" &&
+                                (tokens[i - 2]?.value === "value" ||
+                                    tokens[i - 2]?.value === "json" ||
+                                    tokens[i - 2]?.value === "result")))));
+            if (
+                (FORBIDDEN_MEMBER_NAMES.has(tok.value) &&
+                    !isAllowedBasePathLiteral) ||
+                (tok.value === "prototype" &&
+                    prev?.value === "[" &&
+                    tokens[i + 1]?.value === "]")
+            ) {
                 throw new Error(
                     `Security audit failed for ${relPath}: forbidden literal "${tok.value}".`,
                 );
@@ -2372,15 +2783,127 @@ export function lexicalAuditTypeScript(relPath, source) {
             }
         }
 
+        // 1d. Whitelist assignment LHS shapes and restrict 1-level member/element mutation roots to ALLOWED_MUTATION_ROOTS.
+        if (
+            tok.type === "punct" &&
+            ASSIGNMENT_OPERATORS.has(tok.value) &&
+            !typeOnlyTokenIndices.has(i) &&
+            !typeOnlyTokenIndices.has(i - 1) &&
+            (braceDepth > 0 || tok.value !== "=")
+        ) {
+            let isAllowedAssignmentLhs = false;
+            if (
+                prev?.type === "ident" &&
+                tokens[i - 2]?.value !== "." &&
+                tokens[i - 2]?.value !== "?." &&
+                tokens[i - 2]?.value !== "as" &&
+                tokens[i - 2]?.value !== "satisfies"
+            ) {
+                const isConstMutationDecl =
+                    tok.value === "=" && tokens[i - 2]?.value === "const";
+                if (!ALLOWED_MUTATION_ROOTS.has(prev.value) || isConstMutationDecl) {
+                    isAllowedAssignmentLhs = true;
+                }
+            } else if (
+                tok.value === "=" &&
+                prev?.type === "string" &&
+                (tokens[i - 2]?.value === "{" || tokens[i - 2]?.value === ",")
+            ) {
+                // Quoted enum member name, e.g. `'foo' = 'foo'`.
+                isAllowedAssignmentLhs = true;
+            } else if (
+                tok.value === "=" &&
+                prev?.type === "ident" &&
+                tokens[i - 2]?.value === "."
+            ) {
+                const rootTok = tokens[i - 3];
+                const beforeRoot = tokens[i - 4]?.value;
+                if (
+                    rootTok?.type === "ident" &&
+                    ALLOWED_MUTATION_ROOTS.has(rootTok.value) &&
+                    beforeRoot !== "." &&
+                    beforeRoot !== "?." &&
+                    beforeRoot !== "]" &&
+                    beforeRoot !== ")" &&
+                    beforeRoot !== "!"
+                ) {
+                    isAllowedAssignmentLhs = true;
+                }
+            } else if (
+                tok.value === "=" &&
+                (prev?.value === "]" || prev?.value === "}")
+            ) {
+                const openSym = prev.value === "]" ? "[" : "{";
+                let depth = 1;
+                let k = i - 2;
+                while (k >= 0 && depth > 0) {
+                    if (tokens[k]?.value === prev.value) depth += 1;
+                    else if (tokens[k]?.value === openSym) depth -= 1;
+                    if (depth === 0) break;
+                    k -= 1;
+                }
+                const beforeOpen = k > 0 ? tokens[k - 1] : undefined;
+                if (
+                    beforeOpen?.type === "ident" &&
+                    (beforeOpen.value === "const" ||
+                        beforeOpen.value === "let" ||
+                        beforeOpen.value === "var")
+                ) {
+                    isAllowedAssignmentLhs = true;
+                } else if (prev.value === "]") {
+                    const beforeRoot = k > 1 ? tokens[k - 2]?.value : undefined;
+                    if (
+                        beforeOpen?.type === "ident" &&
+                        ALLOWED_MUTATION_ROOTS.has(beforeOpen.value) &&
+                        beforeRoot !== "." &&
+                        beforeRoot !== "?." &&
+                        beforeRoot !== "]" &&
+                        beforeRoot !== ")" &&
+                        beforeRoot !== "!"
+                    ) {
+                        isAllowedAssignmentLhs = true;
+                    }
+                }
+            }
+            if (!isAllowedAssignmentLhs) {
+                throw new Error(
+                    `Security audit failed for ${relPath}: assigning to non-allowlisted target before "${tok.value}" is forbidden.`,
+                );
+            }
+        }
+
         if (tok.type !== "ident") continue;
 
         const isMemberAccess = prev?.value === "." || prev?.value === "?.";
 
         // 2. Reject prototype / Function-constructor / reflection / basePath member names anywhere (including after `.`).
-        if (FORBIDDEN_MEMBER_NAMES.has(tok.value)) {
+        const isAllowedBasePathIdent =
+            tok.value === "basePath" &&
+            !isMemberAccess &&
+            (typeOnlyTokenIndices.has(i) ||
+                (isModelFile &&
+                    (prev?.value === "{" || prev?.value === ",") &&
+                    tokens[i + 1]?.value === ":"));
+        if (FORBIDDEN_MEMBER_NAMES.has(tok.value) && !isAllowedBasePathIdent) {
             throw new Error(
                 `Security audit failed for ${relPath}: forbidden construct "${tok.value}".`,
             );
+        }
+        if (isMemberAccess && tok.value === "prototype") {
+            const isAllowedObjectProto =
+                tokens[i - 2]?.type === "ident" &&
+                tokens[i - 2]?.value === "Object" &&
+                tokens[i + 1]?.value === "." &&
+                tokens[i + 2]?.type === "ident" &&
+                tokens[i + 2]?.value === "hasOwnProperty" &&
+                tokens[i + 3]?.value === "." &&
+                tokens[i + 4]?.type === "ident" &&
+                tokens[i + 4]?.value === "call";
+            if (!isAllowedObjectProto) {
+                throw new Error(
+                    `Security audit failed for ${relPath}: forbidden construct ".prototype".`,
+                );
+            }
         }
 
         // 2a. Forbid assigning to `this.<prop>` or bracket-indexing `this[...]`.
@@ -2462,18 +2985,49 @@ export function lexicalAuditTypeScript(relPath, source) {
                         );
                     }
                 }
-                if (
-                    (boundName === "merged" || boundName === "mergedItem") &&
-                    !(
-                        tok.value === "const" &&
-                        afterName === "=" &&
-                        tokens[i + 3]?.value === "{" &&
-                        tokens[i + 4]?.value === "..."
-                    )
-                ) {
-                    throw new Error(
-                        `Security audit failed for ${relPath}: unsafe "${boundName}" binding is forbidden.`,
-                    );
+                if (ALLOWED_MUTATION_ROOTS.has(boundName)) {
+                    let eqIdx = -1;
+                    if (afterName === "=") {
+                        eqIdx = i + 2;
+                    } else if (afterName === ":") {
+                        eqIdx = scanTypeSpanEnd(
+                            tokens,
+                            i + 3,
+                            new Set(["=", ";"]),
+                        );
+                    }
+                    const closeObjIdx =
+                        eqIdx !== -1 &&
+                        tokens[eqIdx]?.value === "=" &&
+                        tokens[eqIdx + 1]?.value === "{"
+                            ? findMatchingToken(tokens, eqIdx + 1, "{", "}")
+                            : -1;
+                    const requiresSpread =
+                        boundName === "merged" || boundName === "mergedItem";
+                    const hasRequiredSpread =
+                        !requiresSpread || tokens[eqIdx + 2]?.value === "...";
+                    const hasCleanEnd =
+                        closeObjIdx !== -1 &&
+                        (tokens[closeObjIdx + 1]?.value === ";" ||
+                            (tokens[closeObjIdx + 1]?.type === "ident" &&
+                                tokens[closeObjIdx + 1]?.value === "as" &&
+                                tokens[
+                                    scanTypeSpanEnd(
+                                        tokens,
+                                        closeObjIdx + 2,
+                                        new Set([";"]),
+                                    )
+                                ]?.value === ";"));
+                    if (
+                        tok.value !== "const" ||
+                        closeObjIdx === -1 ||
+                        !hasRequiredSpread ||
+                        !hasCleanEnd
+                    ) {
+                        throw new Error(
+                            `Security audit failed for ${relPath}: "${boundName}" must be a const initialized to a fresh object literal.`,
+                        );
+                    }
                 }
                 const isValidAccessTokenDecl =
                     tok.value === "const" &&
@@ -2539,6 +3093,7 @@ export function lexicalAuditTypeScript(relPath, source) {
                     }
                     if (
                         boundName === "urlPath" ||
+                        ALLOWED_MUTATION_ROOTS.has(boundName) ||
                         SHADOW_PROTECTED_IDENTS.has(boundName) ||
                         RESERVED_DYNAMIC_INDEX_IDENTS.has(boundName) ||
                         boundName === "index" ||

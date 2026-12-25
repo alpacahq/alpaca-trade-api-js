@@ -7,6 +7,7 @@ import { publishPr } from "./openapi-drift/publish.mjs";
 export {
     auditCommittedTrees,
     computeAutoChangesetPaths,
+    computeBundleDigest,
     computeDraftDecision,
     computeTreeDigest,
     isAllowedDeletionPath,

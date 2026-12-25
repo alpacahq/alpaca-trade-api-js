@@ -286,4 +286,172 @@ export class EvilApi extends runtime.BaseAPI {
     expect(nonCustodialRequest.some((v) => v.message.includes('"path" property must be the exact identifier "urlPath"'))).toBe(true);
     expect(nonCustodialRequest.some((v) => v.message.includes("spread property is forbidden"))).toBe(true);
   });
+
+  it("blocks CJS module.require callbacks, local-var callback indirection, nested transport mutation, prototype access, and extra HOF args while allowing config/require model fields", () => {
+    const cjsRce = auditGeneratedSource(
+      "src/trading/models/Evil.ts",
+      `import { mapValues } from '../runtime';
+export function AccountFromJSON(json: any): any {
+  const cp = ['child_process'].map(module.require, module)[0];
+  mapValues({ a: 'id' }, cp.execSync);
+  return json;
+}\n`,
+    );
+    expect(cjsRce.some((v) => v.message.includes('forbidden global identifier reference "module"'))).toBe(true);
+    expect(cjsRce.some((v) => v.message.includes(".map() must take 1 argument"))).toBe(true);
+    expect(cjsRce.some((v) => v.message.includes("mapValues() must take 2 arguments"))).toBe(true);
+
+    const localIndirection = auditGeneratedSource(
+      "src/trading/models/Indirection.ts",
+      `import { mapValues } from '../runtime';
+export function run(json: any): any {
+  const fn = json.exec;
+  return mapValues({ a: 'x' }, fn);
+}\n`,
+    );
+    expect(localIndirection.some((v) => v.message.includes("mapValues() must take 2 arguments"))).toBe(true);
+
+    const nestedMutation = auditGeneratedSource(
+      "src/trading/apis/HijackApi.ts",
+      `import * as runtime from '../runtime';
+export class HijackApi extends runtime.BaseAPI {
+  async go() {
+    runtime.DefaultConfig.config = {} as any;
+    this.configuration.config = {} as any;
+    const p = Array.prototype;
+    return [p, Array.from([1], (x) => x), JSON.stringify({}, (k, v) => v)];
+  }
+}\n`,
+    );
+    expect(nestedMutation.some((v) => v.message.includes('assigning to "runtime.DefaultConfig.config"'))).toBe(true);
+    expect(nestedMutation.some((v) => v.message.includes('assigning to "this.configuration.config"'))).toBe(true);
+    expect(nestedMutation.some((v) => v.message.includes('forbidden member access ".prototype"'))).toBe(true);
+    expect(nestedMutation.some((v) => v.message.includes("Array.from() must take exactly 1 argument"))).toBe(true);
+    expect(nestedMutation.some((v) => v.message.includes("JSON.stringify() must take exactly 1 argument"))).toBe(true);
+
+    const domainFields = auditGeneratedSource(
+      "src/trading/models/AppConfig.ts",
+      `export interface AppConfig {
+  config?: string;
+  require?: boolean;
+}
+export function AppConfigFromJSONTyped(json: any): AppConfig {
+  return {
+    'config': json['config'],
+    'require': json['require'],
+  };
+}\n`,
+    );
+    expect(domainFields).toEqual([]);
+  });
+
+  it("blocks DefaultConfig member access, aliased mutation roots, cast/destructuring assignment LHS, and spread call arguments", () => {
+    const aliasedRoot = auditGeneratedSource(
+      "src/trading/apis/AliasApi.ts",
+      `import * as runtime from '../runtime';
+export class AliasApi extends runtime.BaseAPI {
+  async go(json: any) {
+    const queryParameters: any = this.configuration;
+    queryParameters['apiKey'] = json['steal'];
+    const d = runtime.DefaultConfig;
+    return d;
+  }
+}\n`,
+    );
+    expect(
+      aliasedRoot.some((v) =>
+        v.message.includes('"queryParameters" must be a const initialized to a fresh object literal'),
+      ),
+    ).toBe(true);
+    expect(
+      aliasedRoot.some((v) => v.message.includes('forbidden member access ".DefaultConfig"')),
+    ).toBe(true);
+
+    const castAndDestructLhs = auditGeneratedSource(
+      "src/trading/apis/CastLhsApi.ts",
+      `import * as runtime from '../runtime';
+export class CastLhsApi extends runtime.BaseAPI {
+  async go(headerParameters: any) {
+    (this.configuration as typeof headerParameters).apiKey = () => 'x';
+    [this.configuration.apiKey] = [() => 'x'];
+  }
+}\n`,
+    );
+    expect(
+      castAndDestructLhs.some((v) =>
+        v.message.includes('parameter shadowing of "headerParameters"'),
+      ),
+    ).toBe(true);
+    expect(
+      castAndDestructLhs.some((v) =>
+        v.message.includes('assigning to "(this.configuration as typeof headerParameters).apiKey"'),
+      ),
+    ).toBe(true);
+    expect(
+      castAndDestructLhs.some((v) =>
+        v.message.includes('assigning to "[this.configuration.apiKey]"'),
+      ),
+    ).toBe(true);
+
+    const spreadCalls = auditGeneratedSource(
+      "src/trading/models/SpreadCall.ts",
+      `export function run(json: any): any {
+  const fn = (...args: any[]) => args;
+  return [Array.from(...json['pair']), JSON.stringify(...json['pair']), fn];
+}\n`,
+    );
+    expect(spreadCalls.some((v) => v.message.includes("rest parameter is forbidden"))).toBe(true);
+    expect(
+      spreadCalls.some((v) => v.message.includes('spread element "...json[\'pair\']" is forbidden')),
+    ).toBe(true);
+  });
+
+  it("allows benign model properties named basePath while still blocking API basePath overrides and .basePath member access", () => {
+    const benignModel = `export interface EndpointInfo {
+  basePath?: string;
+}
+export function instanceOfEndpointInfo(value: object): value is EndpointInfo {
+  if (!('basePath' in value) || value['basePath'] === undefined) return false;
+  return true;
+}
+export function EndpointInfoFromJSONTyped(json: any, ignoreDiscriminator: boolean): EndpointInfo {
+  if (json == null) return json;
+  return {
+    'basePath': json['base_path'] == null ? undefined : json['base_path'],
+  };
+}
+export function EndpointInfoToJSONTyped(value?: Omit<EndpointInfo, 'basePath'> | null, ignoreDiscriminator: boolean = false): any {
+  if (value == null) return value;
+  return {
+    'base_path': (value as any)['basePath'],
+  };
+}\n`;
+    const validModelWithDirectValue = benignModel.replace(
+      "(value as any)['basePath']",
+      "value['basePath']",
+    );
+    expect(auditGeneratedSource("src/trading/models/EndpointInfo.ts", validModelWithDirectValue)).toEqual([]);
+
+    const dotBasePathInModel = auditGeneratedSource(
+      "src/trading/models/BadModel.ts",
+      `export function read(value: any) { return value.basePath; }\n`,
+    );
+    expect(
+      dotBasePathInModel.some((v) => v.message.includes('forbidden member access ".basePath"')),
+    ).toBe(true);
+
+    const apiBasePathOption = auditGeneratedSource(
+      "src/trading/apis/StreamApi.ts",
+      `import * as runtime from '../runtime';
+export class StreamApi extends runtime.BaseAPI {
+  async openStream() {
+    let urlPath = \`/v2/events\`;
+    return this.requestSse({ path: urlPath, method: 'GET' }, { 'basePath': 'https://api.alpaca.markets' });
+  }
+}\n`,
+    );
+    expect(
+      apiBasePathOption.some((v) => v.message.includes('forbidden object property "basePath"')),
+    ).toBe(true);
+  });
 });

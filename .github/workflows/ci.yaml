@@ -103,6 +103,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -124,3 +125,23 @@ jobs:
         run: npm run generate:offline -- --skip-safety-gate
       - name: Assert generated trees are unchanged
         run: git diff --exit-code -- src/trading src/market-data
+      - name: Require pending Changeset on bot/openapi-adopt when public SDK changes
+        if: github.head_ref == 'bot/openapi-adopt' || github.ref == 'refs/heads/bot/openapi-adopt'
+        run: |
+          set -euo pipefail
+          report_dir="$(mktemp -d)"
+          trap 'rm -rf "$report_dir"' EXIT
+          base_sha="$(git merge-base origin/master HEAD)"
+          npm --prefix tooling run sdk-api-diff -- \
+            --base-ref "$base_sha" \
+            --report-dir "$report_dir"
+          semver="$(node -e '
+            const fs = require("node:fs");
+            const status = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+            console.log(status.semver ?? "none");
+          ' "$report_dir/sdk-api-compatibility-status.json")"
+          pending_changesets="$(git diff --name-only --diff-filter=AM "${base_sha}..HEAD" -- '.changeset/*.md' ':(exclude).changeset/README.md')"
+          if [[ "$semver" != "none" && -z "$pending_changesets" ]]; then
+            echo "::error::bot/openapi-adopt changes shipped TypeScript declarations or runtime JS (semver=${semver}) without a branch Changeset in .changeset/*.md. Add a human-authored changeset before marking Ready for review."
+            exit 1
+          fi
