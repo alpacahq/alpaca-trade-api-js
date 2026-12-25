@@ -30,9 +30,16 @@ npm run generate                     # fetch, diff, confirm, adopt, and regenera
 # Useful flags (after `--`):
 npm run generate -- --target trading      # one target only
 npm run generate -- --offline --dry-run   # plan without writing anything
-npm run generate -- --yes                 # auto-adopt only when no schemas/operations were removed
-npm run generate -- --yes --allow-breaking-spec-removals
-                                          # explicit override after removal review
+npm run generate -- --yes                 # auto-adopt only when no breaking spec changes exist
+npm run generate -- --yes --allow-breaking
+                                          # explicit override after breaking-change review
+npm run generate -- --yes --allow-breaking --keep-failed-adopt --skip-safety-gate --report-dir .work/adopt
+                                          # CI adopt mode: retain candidate pins on failure + write reports
+
+# Security audit & SDK compatibility tools (in tooling/):
+npm --prefix tooling run audit            # TypeScript AST security audit on generated trees
+npm --prefix tooling run sdk-api-diff -- --base-ref HEAD --report-dir .work/adopt
+                                          # classify breaking/minor/patch/none vs HEAD
 ```
 
 Requirements: Node.js `>=24.22.1 <25` or `>=26.12.1 <27` (see the repository
@@ -55,15 +62,7 @@ found: `brew install openjdk`.
    the early warning that the hand-written facade/capability map will need
    rewiring — e.g. the clock retag surfaced as
    `GET /v3/clock: "Clock" -> "Calendar"` before any code broke).
-3. **Confirm + adopt** — prompt before overwriting the pinned spec. `--yes`
-   auto-adopts additive changes, but a non-interactive real adoption containing
-   any removed schema or operation refuses before any spec write unless
-   `--allow-breaking-spec-removals` is also supplied. `--dry-run --yes` remains
-   fully write-free and does not require the override. Interactive mode lists
-   removals and keeps the existing confirmation prompt. Declining keeps the
-   current baseline. Every selected candidate is overlaid and its SSE contracts
-   are validated before any selected pinned spec is written, so one invalid
-   target cannot leave a partially adopted baseline.
+3. **Confirm + adopt**: prompt before overwriting the pinned spec. `--yes` auto-adopts non-breaking changes, while a non-interactive real adoption containing any breaking spec change (removed schemas/operations, moved/renamed operations, or breaking schema/operation contract changes) refuses before any spec write unless `--allow-breaking` (or its legacy alias `--allow-breaking-spec-removals`) is also supplied. `--dry-run --yes` remains fully write-free and does not require the override. Interactive mode lists breaking changes and keeps the existing confirmation prompt. Declining keeps the current baseline. Every selected candidate is overlaid and its SSE contracts are validated before any selected pinned spec is written, so one invalid target cannot leave a partially adopted baseline.
 4. **Derive** — apply the per-target JSON Patch overlay to the pinned spec
    (`src/overlay.ts`) to produce the generator input in `.work/derived/`. A stale
    overlay path is a hard failure (`OverlayDriftError`). `src/sseContract.ts`
@@ -279,19 +278,17 @@ tooling/
 
 1. Run `npm run generate -- --dry-run --yes` and review the write-free spec diff,
    overlay projection, and projected orphan risks.
-2. Run `npm run generate` and confirm interactively to adopt the new pinned spec.
-   For automation, `--yes` is allowed only when no schemas/operations were
-   removed; after explicit owner approval of removals, add
-   `--allow-breaking-spec-removals`.
+2. Run `npm run generate` and confirm interactively to adopt the new pinned spec. For automation, `--yes` is allowed only when no breaking spec changes are detected; after explicit owner approval of breaking changes, add `--allow-breaking` (or its legacy alias `--allow-breaking-spec-removals`).
 3. If generation fails with `OverlayDriftError`, the upstream spec moved a path an
    overlay targets — update the overlay in `overlays/` and re-run.
 4. Review the orphan report; update hand-written references if a symbol was
    removed.
 5. Commit the regenerated trees together with the updated pinned spec/overlay.
 
-## Pinning notes
+## Pinning & security notes
 
-- Generator version is locked in `openapitools.json`; the jar is fetched by digest
-  of that version. Bumping it can change formatting — re-verify the empty-diff.
-- Specs are stored canonical (sorted keys, 2-space indent) so diffs reflect real
-  surface changes, not upstream formatting churn.
+- Generator version and SHA-256 digest are locked in `openapitools.json`. `scripts/ensure-jar.sh` and `src/jar.ts` verify the cached JAR digest fail-closed before invoking `java -Djava.awt.headless=true -jar` directly (no `npx` or `@openapitools/openapi-generator-cli` wrapper). Bumping the JAR version requires updating both `version` and `sha256` and re-verifying the empty-diff.
+- Upstream fetches (`src/fetchSpecs.ts`) reject redirects, enforce a 30s timeout and 25 MiB cap, and run `src/specSecurity.ts` (JSON depth/prototype checks, Unicode BiDi/control-char rejection, external `$ref` blocking, 6-host Alpaca server allowlist, safe path/token checks, and rejection of upstream `x-ts-*`/`x-typescript-fetch-*` vendor extensions) before any overlay or codegen runs.
+- Every generation run finishes with `src/generatedCodeAudit.ts` (`npm --prefix tooling run audit`), which parses all generated `.ts` files via the TypeScript Compiler API and enforces relative-only imports, structural call/constructor/callback/arity allowlists, member-assignment root allowlists, end-to-end `urlPath` / `this.request` origin custody, zero dynamic imports or forbidden globals (including CJS globals), zero top-level side effects, and allowlisted HTTPS URLs. The `check`, `docs`, `docs.yaml`, and `release.yaml` jobs also run zero-dependency `node scripts/openapi-drift-guards.mjs audit-trees` before `npm ci --ignore-scripts`, while `regen-invariant` runs `npm --prefix tooling run audit`. Whenever you change `tooling/templates/typescript-fetch/*.mustache`, keep `tooling/src/generatedCodeAudit.ts` and `scripts/openapi-drift/ts-lexical-audit.mjs` in sync.
+- Specs are stored canonical (sorted keys, 2-space indent) so diffs reflect real surface changes, not upstream formatting churn.
+- Weekly automated adoption runs in `.github/workflows/openapi-drift.yaml` (and manually via `workflow_dispatch`, including a non-mutating `dry_run: true` preview mode that writes reports to the job summary) via a two-job privilege split (`adopt-and-verify` read-only + `publish-pr` validated by zero-dependency `scripts/openapi-drift-guards.mjs` and `scripts/openapi-drift/*.mjs`), reconciling a single rolling `bot/openapi-adopt` PR with human-commit protection, closed-PR orphaned-branch recycling, per-target failure isolation under `--keep-failed-adopt`, self-healing pre-write failure Draft PRs (opening an `--allow-empty` Draft PR labeled `openapi-adopt-failed` when no open PR with real changes or human commits exists, and auto-closing stale untouched bot PRs once upstream drift clears), fail-closed runtime/wire-contract compatibility checks, and collision-safe content-addressed Changesets classification (`.changeset/openapi-adopt-<digest12>.md` via `src/sdkApiDiff.ts`). Because `master` enforces `strict_required_status_checks_policy: true`, `allow_update_branch: false`, and `require_last_push_approval: true`, refresh a stale Ready `bot/openapi-adopt` PR by re-running **Actions -> OpenAPI Drift -> Run workflow** followed by **Actions -> CI -> Run workflow**; when repairing a Draft `bot/openapi-adopt` PR manually, rebase onto `origin/master` locally, commit a human-authored changeset when public declarations or runtime JS changed, remove any `(broken: needs repair)` or `(draft: needs review)` suffix from the PR title and clear resolved failure labels (`sdk-build-failure`, `openapi-adopt-failed`, and `breaking` if no longer applicable), and have a second CODEOWNER approve the final push before squash-merging.

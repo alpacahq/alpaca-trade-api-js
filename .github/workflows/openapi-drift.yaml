@@ -1,0 +1,301 @@
+name: OpenAPI drift
+
+on:
+  schedule:
+    # Weekly Monday 09:15 UTC
+    - cron: "15 9 * * 1"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Preview drift, compatibility diff, and SDK verification without mutating bot/openapi-adopt PR"
+        required: false
+        type: boolean
+        default: false
+      force_reset_branch:
+        description: "Allow recycling a pre-PR bot/openapi-adopt branch with unmatched commits via --force-with-lease"
+        required: false
+        type: boolean
+        default: false
+
+# Reset default permissions so each job grants only the minimum scope it needs.
+permissions: {}
+
+# Serialize against the shared bot/openapi-adopt branch and PR so overlapping
+# schedule + workflow_dispatch runs can never interleave pushes or PR state.
+concurrency:
+  group: openapi-adopt
+  cancel-in-progress: false
+
+jobs:
+  adopt-and-verify:
+    name: Adopt upstream OpenAPI specs and verify SDK (read-only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    env:
+      TZ: UTC
+      LC_ALL: C.UTF-8
+      LANG: C.UTF-8
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: master
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ">=24.22.1 <25"
+          check-latest: true
+          package-manager-cache: false
+
+      - name: Set up Java
+        uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install dependencies (ignore lifecycle scripts)
+        run: |
+          npm ci --ignore-scripts
+          npm --prefix tooling ci --ignore-scripts
+          npm --prefix docs ci --ignore-scripts
+
+      - name: Verify clean offline regeneration baseline on HEAD
+        run: |
+          set -euo pipefail
+          npm run generate:offline -- --skip-safety-gate
+          git diff --exit-code -- src/trading src/market-data
+
+      - name: Adopt upstream OpenAPI changes
+        id: adopt
+        run: |
+          set -euo pipefail
+          mkdir -p .work/adopt
+          adopt_exit=0
+          npm run generate -- --yes --allow-breaking --keep-failed-adopt --skip-safety-gate --report-dir .work/adopt || adopt_exit=$?
+
+          status_file=".work/adopt/openapi-adopt-status.json"
+          if [[ ! -f "$status_file" ]]; then
+            echo "::error::adopt exited $adopt_exit without writing $status_file"
+            exit 1
+          fi
+
+          changed="$(node -e "const d = JSON.parse(require('node:fs').readFileSync(process.argv[1], 'utf8')); console.log(d.changed ? 'true' : 'false');" "$status_file")"
+          changed_apis="$(node -e "const d = JSON.parse(require('node:fs').readFileSync(process.argv[1], 'utf8')); console.log((d.changedApis || []).join(','));" "$status_file")"
+          if [[ "$adopt_exit" -eq 0 ]]; then
+            adopt_failed="false"
+          else
+            adopt_failed="true"
+          fi
+
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
+          echo "changed_apis=$changed_apis" >> "$GITHUB_OUTPUT"
+          echo "adopt_failed=$adopt_failed" >> "$GITHUB_OUTPUT"
+
+          if [[ "$adopt_failed" == "true" && "$changed" == "false" ]]; then
+            echo "::warning::adopt exited $adopt_exit before writing candidate pins; staging failure bundle for triage"
+          elif [[ "$adopt_failed" == "true" ]]; then
+            echo "::warning::adopt exited $adopt_exit; staging partial result for draft PR triage"
+          fi
+
+      - name: Classify generated TypeScript SDK compatibility
+        id: sdk_compat
+        if: always() && steps.adopt.outputs.changed == 'true'
+        env:
+          CHANGED_APIS: ${{ steps.adopt.outputs.changed_apis }}
+        run: |
+          set -euo pipefail
+          npm --prefix tooling run sdk-api-diff -- \
+            --base-ref HEAD \
+            --report-dir .work/adopt \
+            --changed-apis "$CHANGED_APIS" \
+            --changeset-out .work/adopt/candidate-changeset.md
+
+      - name: Validate adopted TypeScript SDK (Node.js only)
+        id: sdk_build
+        if: always() && steps.adopt.outputs.changed == 'true'
+        env:
+          ADOPT_FAILED: ${{ steps.adopt.outputs.adopt_failed }}
+        run: |
+          set -euo pipefail
+          log_file=".work/adopt/sdk-build.log"
+          report_file=".work/adopt/sdk-build-report.md"
+
+          set +e
+          bash -euo pipefail <<'EOF' 2>&1 | tee "$log_file"
+          before_dir=""
+          tmp_cs=""
+          cleanup() {
+            [[ -n "$before_dir" ]] && rm -rf "$before_dir"
+            [[ -n "$tmp_cs" ]] && rm -f "$tmp_cs"
+          }
+          trap cleanup EXIT
+
+          audited_targets="$(node -e '
+            const fs = require("node:fs");
+            const p = ".work/adopt/openapi-adopt-status.json";
+            const s = fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, "utf8")) : {};
+            const targets = Array.isArray(s.auditedTargets) ? s.auditedTargets : [];
+            console.log(targets.filter((t) => t === "trading" || t === "market-data").join(" "));
+          ')"
+          if [[ -n "$audited_targets" ]]; then
+            before_dir="$(mktemp -d)"
+            for target in $audited_targets; do
+              cp -R "src/${target}" "$before_dir/${target}"
+              npm run generate:offline -- --target "$target" --skip-safety-gate
+              diff -ru "$before_dir/${target}" "src/${target}"
+            done
+          fi
+          npm run agent:skill:check
+          npm --prefix tooling run audit
+          if [[ -f ".work/adopt/candidate-changeset.md" ]]; then
+            git show-ref --verify --quiet refs/heads/master || git branch master origin/master
+            tmp_cs=".changeset/openapi-adopt-verify-tmp.md"
+            cp .work/adopt/candidate-changeset.md "$tmp_cs"
+            npm exec -- changeset status
+            rm -f "$tmp_cs"
+            tmp_cs=""
+          fi
+          npm run typecheck
+          npm run lint
+          npm test
+          npm run verify:codemod
+          npm run build
+          npm run verify:package
+          npm --prefix docs run build
+          npm --prefix tooling run typecheck
+          npm --prefix tooling test
+          EOF
+          check_exit=$?
+          set -e
+
+          if [[ "$check_exit" -eq 0 ]]; then
+            echo "failed=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "## SDK build validation"
+              echo
+              echo "Node.js verification (post-adopt idempotency, \`agent:skill:check\`, AST security audit, \`typecheck\`, \`lint\`, \`test\`, \`verify:codemod\`, \`build\`, \`verify:package\`, docs build, and tooling tests) passed against the adopted specs and generated sources."
+            } > "$report_file"
+            exit 0
+          fi
+
+          echo "failed=true" >> "$GITHUB_OUTPUT"
+          {
+            echo "## SDK build validation"
+            echo
+            echo "> [!CAUTION]"
+            echo "> SDK verification failed against the adopted specs and generated sources."
+            echo "> This PR cannot be merged until the reported failures are resolved."
+            echo
+            echo "### Failure excerpt"
+            echo
+            echo "~~~~text"
+            tail -n 80 "$log_file" | sed -E 's/~{4,}/~~~/g'
+            echo "~~~~"
+          } > "$report_file"
+
+      - name: Stage allowlisted adopt bundle
+        id: stage_bundle
+        if: always() && steps.adopt.outcome == 'success' && !(github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run == 'true')
+        env:
+          REPORT_DIR: .work/adopt
+          BUNDLE_DIR: .work/adopt-bundle
+          ADOPT_FAILED: ${{ steps.adopt.outputs.adopt_failed == 'true' || steps.adopt.outcome != 'success' }}
+          SDK_BUILD_FAILED: ${{ steps.sdk_build.outputs.failed == 'true' || steps.sdk_build.outcome == 'failure' || steps.sdk_compat.outcome == 'failure' }}
+        run: node scripts/openapi-drift-guards.mjs stage-bundle
+
+      - name: Write job summary
+        if: always()
+        env:
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run == 'true' }}
+          CHANGED: ${{ steps.adopt.outputs.changed }}
+          ADOPT_FAILED: ${{ steps.adopt.outputs.adopt_failed == 'true' || steps.adopt.outcome != 'success' }}
+          SDK_BUILD_FAILED: ${{ steps.sdk_build.outputs.failed == 'true' || steps.sdk_build.outcome == 'failure' || steps.sdk_compat.outcome == 'failure' }}
+        run: |
+          {
+            echo "## OpenAPI drift check"
+            echo
+            echo "- **Dry run:** \`${DRY_RUN}\`"
+            echo "- **Changed:** \`${CHANGED}\`"
+            echo "- **Adopt failed:** \`${ADOPT_FAILED}\`"
+            echo "- **SDK build failed:** \`${SDK_BUILD_FAILED}\`"
+            echo
+            for report in \
+              .work/adopt/sdk-build-report.md \
+              .work/adopt/sdk-api-compatibility-report.md \
+              .work/adopt/openapi-adopt-report.md; do
+              if [[ -f "$report" ]]; then
+                head -c 20000 "$report"
+                echo
+              fi
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [[ "$DRY_RUN" == "true" && ( "$ADOPT_FAILED" == "true" || "$SDK_BUILD_FAILED" == "true" ) ]]; then
+            echo "::error::Dry-run OpenAPI drift check detected adopt or SDK verification failures."
+            exit 1
+          fi
+
+      - name: Upload adopt bundle artifact
+        if: always() && steps.stage_bundle.outcome == 'success' && !(github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run == 'true')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: openapi-adopt-bundle
+          path: .work/adopt-bundle
+          include-hidden-files: true
+          retention-days: 5
+          if-no-files-found: error
+
+  publish-pr:
+    name: Validate bundle and reconcile bot/openapi-adopt PR
+    needs: adopt-and-verify
+    if: always() && needs.adopt-and-verify.result != 'cancelled' && !(github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    steps:
+      - name: Checkout clean master
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: master
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ">=24.22.1 <25"
+          check-latest: true
+          package-manager-cache: false
+
+      - name: Download adopt bundle artifact (if staged)
+        id: download
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: openapi-adopt-bundle
+          path: ${{ runner.temp }}/openapi-adopt-bundle
+
+      - name: Validate artifact and reconcile pull request
+        if: steps.download.outcome == 'success'
+        env:
+          BUNDLE_DIR: ${{ runner.temp }}/openapi-adopt-bundle
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          FORCE_RESET_BRANCH: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.force_reset_branch == 'true' }}
+        run: node scripts/openapi-drift-guards.mjs publish-pr
+
+      - name: Fail if adopt-and-verify aborted before staging
+        if: steps.download.outcome != 'success' && needs.adopt-and-verify.result != 'success'
+        run: |
+          echo "::error::adopt-and-verify failed before producing an adopt bundle."
+          exit 1

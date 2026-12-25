@@ -9,7 +9,6 @@ import { spawnSync, type SpawnSyncOptions } from "node:child_process";
 const ALLOWED_COMMANDS: ReadonlySet<string> = new Set([
   "bash",
   "npm",
-  "npx",
   "git",
   "java",
   "/usr/libexec/java_home",
@@ -44,4 +43,12 @@ export function capture(cmd: string, args: string[], opts: SpawnSyncOptions = {}
   const res = spawnSync(cmd, args, { ...opts, encoding: "utf8", shell: false });
   if (res.status !== 0) return null;
   return String(res.stdout ?? "").trim();
+}
+
+/** Run a command capturing exact stdout (preserving trailing newlines); returns null on non-zero exit. */
+export function captureRaw(cmd: string, args: string[], opts: SpawnSyncOptions = {}): string | null {
+  assertSafeInvocation(cmd, args);
+  const res = spawnSync(cmd, args, { ...opts, encoding: "utf8", shell: false });
+  if (res.status !== 0) return null;
+  return String(res.stdout ?? "");
 }

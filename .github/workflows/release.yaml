@@ -35,6 +35,9 @@ jobs:
           check-latest: true
           package-manager-cache: false
 
+      - name: Audit generated trees and pinned specs (zero-dep)
+        run: node scripts/openapi-drift-guards.mjs audit-trees
+
       - name: Install dependencies (ignore lifecycle scripts)
         run: npm ci --ignore-scripts
 
@@ -64,6 +67,9 @@ jobs:
           node-version: ">=24.22.1 <25"
           check-latest: true
           package-manager-cache: false
+
+      - name: Audit generated trees and pinned specs (zero-dep)
+        run: node scripts/openapi-drift-guards.mjs audit-trees
 
       - name: Install dependencies (ignore lifecycle scripts)
         run: npm ci --ignore-scripts
@@ -114,6 +120,9 @@ jobs:
           SHA: ${{ github.sha }}
         run: node scripts/release-guards.mjs verify-release-preflight
 
+      - name: Audit generated trees and pinned specs (zero-dep)
+        run: node scripts/openapi-drift-guards.mjs audit-trees
+
       - name: Install dependencies (ignore lifecycle scripts)
         run: npm ci --ignore-scripts
 
@@ -162,6 +171,9 @@ jobs:
           GITHUB_ENVIRONMENT_NAME: npm-publish
           REPO: ${{ github.repository }}
         run: node scripts/release-guards.mjs verify-environment
+
+      - name: Audit generated trees and pinned specs (zero-dep)
+        run: node scripts/openapi-drift-guards.mjs audit-trees
 
       - name: Install dependencies (ignore lifecycle scripts)
         run: npm ci --ignore-scripts
