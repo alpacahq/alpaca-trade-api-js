@@ -97,7 +97,7 @@ jobs:
           echo "adopt_failed=$adopt_failed" >> "$GITHUB_OUTPUT"
 
           if [[ "$adopt_failed" == "true" && "$changed" == "false" ]]; then
-            echo "::warning::adopt exited $adopt_exit before writing candidate pins; staging failure bundle so publish-pr can demote any existing open PR"
+            echo "::warning::adopt exited $adopt_exit before writing candidate pins; failing run without mutating any open PR"
           elif [[ "$adopt_failed" == "true" ]]; then
             echo "::warning::adopt exited $adopt_exit; staging partial result for draft PR triage"
           fi
@@ -113,7 +113,7 @@ jobs:
             --base-ref HEAD \
             --report-dir .work/adopt \
             --changed-apis "$CHANGED_APIS" \
-            --write-changeset .changeset/openapi-adopt.md
+            --changeset-out .work/adopt/candidate-changeset.md
 
       - name: Validate adopted TypeScript SDK (Node.js only)
         id: sdk_build
@@ -137,9 +137,13 @@ jobs:
           fi
           npm run agent:skill:check
           npm --prefix tooling run audit
-          if [[ -f ".changeset/openapi-adopt.md" ]]; then
+          if [[ -f ".work/adopt/candidate-changeset.md" ]]; then
             git show-ref --verify --quiet refs/heads/master || git branch master origin/master
+            tmp_cs=".changeset/openapi-adopt-verify-tmp.md"
+            cp .work/adopt/candidate-changeset.md "$tmp_cs"
+            trap 'rm -f "$tmp_cs"' EXIT
             npm exec -- changeset status
+            rm -f "$tmp_cs"
           fi
           npm run typecheck
           npm run lint
@@ -180,7 +184,7 @@ jobs:
           } > "$report_file"
 
       - name: Stage allowlisted adopt bundle
-        if: always() && (steps.adopt.outputs.changed == 'true' || steps.adopt.outputs.adopt_failed == 'true')
+        if: always() && steps.adopt.outputs.changed == 'true'
         env:
           REPORT_DIR: .work/adopt
           BUNDLE_DIR: .work/adopt-bundle
@@ -219,9 +223,13 @@ jobs:
             echo "::error::Dry-run OpenAPI drift check detected adopt or SDK verification failures."
             exit 1
           fi
+          if [[ "$ADOPT_FAILED" == "true" && "$CHANGED" != "true" ]]; then
+            echo "::error::OpenAPI adopt failed before writing candidate changes; failing workflow without mutating any open PR."
+            exit 1
+          fi
 
       - name: Upload adopt bundle artifact
-        if: always() && (steps.adopt.outputs.changed == 'true' || steps.adopt.outputs.adopt_failed == 'true') && !(github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run == 'true')
+        if: always() && steps.adopt.outputs.changed == 'true' && !(github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run == 'true')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: openapi-adopt-bundle

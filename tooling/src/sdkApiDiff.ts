@@ -3,6 +3,7 @@ import path from "node:path";
 import ts from "typescript";
 
 import { sanitizeMarkdownInline } from "./adoptReport.js";
+import { diffExports, parseExports } from "./exportsSnapshot.js";
 import { capture, captureRaw } from "./proc.js";
 
 /**
@@ -54,6 +55,8 @@ interface MethodSig {
   httpMethod?: string;
   urlPath?: string;
   requiredRuntimeParams?: string[];
+  queryKeys?: string[];
+  headerKeys?: string[];
 }
 
 interface PropertySig {
@@ -82,6 +85,8 @@ interface FileDeclarations {
     }
   >;
   enums: Map<string, Map<string, string>>;
+  consts: Map<string, string>;
+  namedReExports: Set<string>;
   typeAliases: Map<string, string>;
   functions: Map<string, { params: ParamSig[]; returnType: string }>;
 }
@@ -446,11 +451,19 @@ function extractConstEnumObject(expr: ts.Expression, sf: ts.SourceFile): Map<str
 
 function extractWireContract(
   body: ts.Block | undefined,
-): { httpMethod?: string; urlPath?: string; requiredRuntimeParams?: string[] } {
+): {
+  httpMethod?: string;
+  urlPath?: string;
+  requiredRuntimeParams?: string[];
+  queryKeys?: string[];
+  headerKeys?: string[];
+} {
   if (!body) return {};
   let httpMethod: string | undefined;
   let urlPath: string | undefined;
   const requiredSet = new Set<string>();
+  const queryKeySet = new Set<string>();
+  const headerKeySet = new Set<string>();
 
   const visit = (node: ts.Node): void => {
     if (
@@ -463,6 +476,31 @@ function extractWireContract(
         ts.isNoSubstitutionTemplateLiteral(node.initializer))
     ) {
       urlPath = node.initializer.text;
+    }
+
+    if (
+      ts.isBinaryExpression(node) &&
+      node.operatorToken.kind === ts.SyntaxKind.EqualsToken
+    ) {
+      if (
+        ts.isElementAccessExpression(node.left) &&
+        ts.isIdentifier(node.left.expression) &&
+        (ts.isStringLiteral(node.left.argumentExpression) ||
+          ts.isNoSubstitutionTemplateLiteral(node.left.argumentExpression))
+      ) {
+        const target = node.left.expression.text;
+        const wireKey = node.left.argumentExpression.text;
+        if (target === "queryParameters") queryKeySet.add(wireKey);
+        else if (target === "headerParameters") headerKeySet.add(wireKey);
+      } else if (
+        ts.isPropertyAccessExpression(node.left) &&
+        ts.isIdentifier(node.left.expression)
+      ) {
+        const target = node.left.expression.text;
+        const wireKey = node.left.name.text;
+        if (target === "queryParameters") queryKeySet.add(wireKey);
+        else if (target === "headerParameters") headerKeySet.add(wireKey);
+      }
     }
 
     if (
@@ -513,6 +551,8 @@ function extractWireContract(
     httpMethod,
     urlPath,
     requiredRuntimeParams: requiredSet.size > 0 ? [...requiredSet].sort() : undefined,
+    queryKeys: queryKeySet.size > 0 ? [...queryKeySet].sort() : undefined,
+    headerKeys: headerKeySet.size > 0 ? [...headerKeySet].sort() : undefined,
   };
 }
 
@@ -523,6 +563,8 @@ function extractDeclarations(filePath: string, source: string): FileDeclarations
     classes: new Map(),
     interfaces: new Map(),
     enums: new Map(),
+    consts: new Map(),
+    namedReExports: new Set(),
     typeAliases: new Map(),
     functions: new Map(),
   };
@@ -530,6 +572,15 @@ function extractDeclarations(filePath: string, source: string): FileDeclarations
   const isApiFile = filePath.includes("/apis/");
 
   for (const stmt of sf.statements) {
+    if (ts.isExportDeclaration(stmt) && stmt.exportClause && ts.isNamedExports(stmt.exportClause)) {
+      for (const el of stmt.exportClause.elements) {
+        const prefix = stmt.isTypeOnly || el.isTypeOnly ? "type-export" : "export";
+        const key = `${prefix}:${el.name.text}`;
+        decls.namedReExports.add(key);
+        decls.exports.add(key);
+      }
+      continue;
+    }
     if (!isExported(stmt)) continue;
 
     if (ts.isClassDeclaration(stmt) && stmt.name) {
@@ -621,11 +672,16 @@ function extractDeclarations(filePath: string, source: string): FileDeclarations
         if (!ts.isIdentifier(d.name)) continue;
         const name = d.name.text;
         decls.exports.add(`const:${name}`);
-        if (d.initializer) {
-          const enumObj = extractConstEnumObject(d.initializer, sf);
-          if (enumObj) {
-            decls.enums.set(name, enumObj);
-          }
+        const enumObj = d.initializer ? extractConstEnumObject(d.initializer, sf) : null;
+        if (enumObj) {
+          decls.enums.set(name, enumObj);
+        } else {
+          const sig = d.type
+            ? printNodeNormalized(d.type, sf)
+            : d.initializer
+              ? printNodeNormalized(d.initializer, sf)
+              : "unknown";
+          decls.consts.set(name, sig);
         }
       }
     } else if (ts.isTypeAliasDeclaration(stmt)) {
@@ -685,6 +741,28 @@ function compareMethods(
         category: "method",
         symbol,
         detail: `runtime required parameter check added for "${paramName}"`,
+      });
+    }
+  }
+  const newQueryKeys = new Set(newM.queryKeys ?? []);
+  for (const qKey of oldM.queryKeys ?? []) {
+    if (!newQueryKeys.has(qKey)) {
+      breaking.push({
+        kind: "breaking",
+        category: "method",
+        symbol,
+        detail: `query parameter wire key "${qKey}" removed`,
+      });
+    }
+  }
+  const newHeaderKeys = new Set(newM.headerKeys ?? []);
+  for (const hKey of oldM.headerKeys ?? []) {
+    if (!newHeaderKeys.has(hKey)) {
+      breaking.push({
+        kind: "breaking",
+        category: "method",
+        symbol,
+        detail: `header parameter wire key "${hKey}" removed`,
       });
     }
   }
@@ -832,9 +910,52 @@ export function compareGeneratedFileMaps(
     ) {
       runtimeChanged = true;
     }
-    if (isBarrel) continue;
 
     const scope = targetPrefix(relPath);
+    if (isBarrel) {
+      const barrelDir = path.posix.dirname(relPath);
+      const oldBarrels = oldSrc ? parseExports(oldSrc) : [];
+      const newBarrels = newSrc ? parseExports(newSrc) : [];
+      const barrelDiff = diffExports(oldBarrels, newBarrels);
+
+      const resolveBarrelTargetFile = (entry: string): string | null => {
+        const rawSpec = entry.startsWith("module:")
+          ? entry.slice("module:".length)
+          : entry.replace(/^(?:type-)?symbol:/, "").split("#")[0] ?? "";
+        if (!rawSpec.startsWith("./")) return null;
+        const normalized = rawSpec.endsWith(".ts") ? rawSpec : `${rawSpec}.ts`;
+        return path.posix.join(barrelDir, normalized);
+      };
+
+      for (const removed of barrelDiff.removed) {
+        const targetFile = resolveBarrelTargetFile(removed);
+        // Skip entries whose target file was simultaneously deleted (already reported as breaking).
+        if (targetFile && oldFiles.has(targetFile) && !newFiles.has(targetFile)) {
+          continue;
+        }
+        breakingChanges.push({
+          kind: "breaking",
+          category: "export",
+          symbol: `${scope}:${removed}`,
+          detail: `re-export removed from ${relPath}`,
+        });
+      }
+      for (const added of barrelDiff.added) {
+        const targetFile = resolveBarrelTargetFile(added);
+        // Skip entries whose target file was simultaneously added (already reported as additive).
+        if (targetFile && !oldFiles.has(targetFile) && newFiles.has(targetFile)) {
+          continue;
+        }
+        additiveChanges.push({
+          kind: "additive",
+          category: "export",
+          symbol: `${scope}:${added}`,
+          detail: `re-export added to ${relPath}`,
+        });
+      }
+      continue;
+    }
+
     const oldDecls = oldSrc ? extractDeclarations(relPath, oldSrc) : undefined;
     const newDecls = newSrc ? extractDeclarations(relPath, newSrc) : undefined;
 
@@ -1247,6 +1368,58 @@ export function compareGeneratedFileMaps(
           category: "function",
           symbol: `${scope}:${fnName}`,
           detail: "exported function added",
+        });
+      }
+    }
+
+    // 6. Non-enum exported const declarations.
+    for (const [constName, oldSig] of oldDecls.consts) {
+      const newSig = newDecls.consts.get(constName);
+      if (newSig === undefined) {
+        breakingChanges.push({
+          kind: "breaking",
+          category: "export",
+          symbol: `${scope}:const:${constName}`,
+          detail: "exported const removed",
+        });
+      } else if (newSig !== oldSig) {
+        breakingChanges.push({
+          kind: "breaking",
+          category: "export",
+          symbol: `${scope}:const:${constName}`,
+          detail: `exported const changed from ${oldSig} to ${newSig}`,
+        });
+      }
+    }
+    for (const constName of newDecls.consts.keys()) {
+      if (!oldDecls.consts.has(constName)) {
+        additiveChanges.push({
+          kind: "additive",
+          category: "export",
+          symbol: `${scope}:const:${constName}`,
+          detail: "exported const added",
+        });
+      }
+    }
+
+    // 7. Named re-exports (`export { ... }`) on non-barrel files.
+    for (const reExport of oldDecls.namedReExports) {
+      if (!newDecls.namedReExports.has(reExport)) {
+        breakingChanges.push({
+          kind: "breaking",
+          category: "export",
+          symbol: `${scope}:${reExport}`,
+          detail: `named export removed from ${relPath}`,
+        });
+      }
+    }
+    for (const reExport of newDecls.namedReExports) {
+      if (!oldDecls.namedReExports.has(reExport)) {
+        additiveChanges.push({
+          kind: "additive",
+          category: "export",
+          symbol: `${scope}:${reExport}`,
+          detail: `named export added to ${relPath}`,
         });
       }
     }

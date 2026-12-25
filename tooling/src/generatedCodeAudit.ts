@@ -56,6 +56,7 @@ const FORBIDDEN_GLOBALS: ReadonlySet<string> = new Set([
 const FORBIDDEN_MEMBER_NAMES: ReadonlySet<string> = new Set([
   "constructor",
   "__proto__",
+  "basePath",
   "getPrototypeOf",
   "setPrototypeOf",
   "defineProperty",
@@ -472,6 +473,14 @@ export function auditGeneratedSource(file: string, source: string): AuditViolati
       });
     }
 
+    if (ts.isTaggedTemplateExpression(node) && !isInsideTypeNode(node)) {
+      violations.push({
+        file,
+        line,
+        message: `tagged template expression "${node.tag.getText(sf)}" is forbidden in generated code`,
+      });
+    }
+
     if (ts.isComputedPropertyName(node) && !isInsideTypeNode(node)) {
       violations.push({
         file,
@@ -497,17 +506,94 @@ export function auditGeneratedSource(file: string, source: string): AuditViolati
       ts.isBinaryExpression(node) &&
       !isInsideTypeNode(node) &&
       node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
-      node.operatorToken.kind <= ts.SyntaxKind.LastAssignment &&
-      ((ts.isPropertyAccessExpression(node.left) &&
-        unwrapExpr(node.left.expression).kind === ts.SyntaxKind.ThisKeyword) ||
-        (ts.isElementAccessExpression(node.left) &&
-          unwrapExpr(node.left.expression).kind === ts.SyntaxKind.ThisKeyword))
+      node.operatorToken.kind <= ts.SyntaxKind.LastAssignment
     ) {
-      violations.push({
-        file,
-        line,
-        message: `assigning to "${node.left.getText(sf)}" is forbidden in generated code`,
-      });
+      const left = unwrapExpr(node.left);
+      if (
+        (ts.isPropertyAccessExpression(left) &&
+          unwrapExpr(left.expression).kind === ts.SyntaxKind.ThisKeyword) ||
+        (ts.isElementAccessExpression(left) &&
+          unwrapExpr(left.expression).kind === ts.SyntaxKind.ThisKeyword)
+      ) {
+        violations.push({
+          file,
+          line,
+          message: `assigning to "${node.left.getText(sf)}" is forbidden in generated code`,
+        });
+      }
+
+      if (ts.isIdentifier(left) && left.text === "urlPath") {
+        if (node.operatorToken.kind !== ts.SyntaxKind.EqualsToken) {
+          violations.push({
+            file,
+            line,
+            message: `compound assignment to urlPath ("${node.getText(sf)}") is forbidden in generated code`,
+          });
+        } else {
+          const rhs = unwrapExpr(node.right);
+          const isValidReplace =
+            ts.isCallExpression(rhs) &&
+            ts.isPropertyAccessExpression(rhs.expression) &&
+            ts.isIdentifier(rhs.expression.expression) &&
+            rhs.expression.expression.text === "urlPath" &&
+            rhs.expression.name.text === "replace" &&
+            rhs.arguments.length === 2 &&
+            (() => {
+              const arg2 = unwrapExpr(rhs.arguments[1]!);
+              return (
+                ts.isCallExpression(arg2) &&
+                ts.isIdentifier(arg2.expression) &&
+                arg2.expression.text === "encodeURIComponent"
+              );
+            })();
+          if (!isValidReplace) {
+            violations.push({
+              file,
+              line,
+              message: `unsafe urlPath reassignment "${node.getText(sf)}" (only urlPath.replace(..., encodeURIComponent(...)) is allowed)`,
+            });
+          }
+        }
+      } else if (
+        ts.isArrayLiteralExpression(left) ||
+        ts.isObjectLiteralExpression(left)
+      ) {
+        const containsUrlPathTarget = (target: ts.Node): boolean => {
+          if (ts.isIdentifier(target) && target.text === "urlPath") {
+            return !(
+              ts.isPropertyAssignment(target.parent) && target.parent.name === target
+            );
+          }
+          let found = false;
+          ts.forEachChild(target, (child) => {
+            if (!found && containsUrlPathTarget(child)) found = true;
+          });
+          return found;
+        };
+        if (containsUrlPathTarget(left)) {
+          violations.push({
+            file,
+            line,
+            message: "destructuring assignment to urlPath is forbidden in generated code",
+          });
+        }
+      }
+    }
+
+    if (
+      (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) &&
+      !isInsideTypeNode(node) &&
+      (node.operator === ts.SyntaxKind.PlusPlusToken ||
+        node.operator === ts.SyntaxKind.MinusMinusToken)
+    ) {
+      const operand = unwrapExpr(node.operand);
+      if (ts.isIdentifier(operand) && operand.text === "urlPath") {
+        violations.push({
+          file,
+          line,
+          message: "update mutation of urlPath is forbidden in generated code",
+        });
+      }
     }
 
     // Structural CallExpression callee allowlist (blocks dynamic/computed invocation & local Function refs).
@@ -555,6 +641,62 @@ export function auditGeneratedSource(file: string, source: string): AuditViolati
           !FORBIDDEN_MEMBER_NAMES.has(memberName) &&
           (ALLOWED_THIS_BASE_METHODS.has(memberName) ||
             scope.currentClassMethods.has(memberName));
+        if (
+          callee.expression.kind === ts.SyntaxKind.ThisKeyword &&
+          ALLOWED_THIS_BASE_METHODS.has(memberName)
+        ) {
+          const optsArg = node.arguments[0] ? unwrapExpr(node.arguments[0]) : undefined;
+          if (!optsArg || !ts.isObjectLiteralExpression(optsArg)) {
+            violations.push({
+              file,
+              line,
+              message: `this.${memberName}() first argument must be an inline object literal`,
+            });
+          } else {
+            let pathPropCount = 0;
+            for (const prop of optsArg.properties) {
+              if (ts.isSpreadAssignment(prop)) {
+                violations.push({
+                  file,
+                  line: lineOf(sf, prop.getStart(sf)),
+                  message: `spread property is forbidden in this.${memberName}() options`,
+                });
+                continue;
+              }
+              if (
+                ts.isPropertyAssignment(prop) &&
+                (ts.isIdentifier(prop.name) ||
+                  ts.isStringLiteral(prop.name) ||
+                  ts.isNoSubstitutionTemplateLiteral(prop.name)) &&
+                prop.name.text === "path"
+              ) {
+                pathPropCount += 1;
+                const val = unwrapExpr(prop.initializer);
+                if (!ts.isIdentifier(val) || val.text !== "urlPath") {
+                  violations.push({
+                    file,
+                    line: lineOf(sf, prop.getStart(sf)),
+                    message: `this.${memberName}() "path" property must be the exact identifier "urlPath"`,
+                  });
+                }
+              } else if (ts.isShorthandPropertyAssignment(prop) && prop.name.text === "path") {
+                pathPropCount += 1;
+                violations.push({
+                  file,
+                  line: lineOf(sf, prop.getStart(sf)),
+                  message: `this.${memberName}() "path" property must be the exact identifier "urlPath"`,
+                });
+              }
+            }
+            if (pathPropCount !== 1) {
+              violations.push({
+                file,
+                line,
+                message: `this.${memberName}() options must define exactly one "path: urlPath" property`,
+              });
+            }
+          }
+        }
         const isStaticCall =
           !rootShadowed && ALLOWED_STATIC_MEMBER_CALLEES.has(normalized);
         const isInstanceCall = ALLOWED_INSTANCE_MEMBER_CALLEES.has(memberName);
@@ -643,7 +785,10 @@ export function auditGeneratedSource(file: string, source: string): AuditViolati
       });
     }
     if (ts.isBindingElement(node)) {
-      if (ts.isIdentifier(node.name) && FORBIDDEN_MEMBER_NAMES.has(node.name.text)) {
+      if (
+        ts.isIdentifier(node.name) &&
+        (FORBIDDEN_MEMBER_NAMES.has(node.name.text) || node.name.text === "urlPath")
+      ) {
         violations.push({
           file,
           line,
@@ -737,6 +882,13 @@ export function auditGeneratedSource(file: string, source: string): AuditViolati
       if (ts.isFunctionLike(node)) {
         for (const param of node.parameters) {
           if (ts.isIdentifier(param.name)) {
+            if (param.name.text === "urlPath") {
+              violations.push({
+                file,
+                line: lineOf(sf, param.getStart(sf)),
+                message: 'parameter shadowing of "urlPath" is forbidden in generated code',
+              });
+            }
             added.add(param.name.text);
             addedTokens.delete(param.name.text);
             addedMergeObjs.delete(param.name.text);

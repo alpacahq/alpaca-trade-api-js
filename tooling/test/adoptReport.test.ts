@@ -176,7 +176,7 @@ describe("adoptReport", () => {
     );
 
     const { reportPath, statusPath, status } = writeAdoptReports(dir, [
-      { target: "trading", summary: diff, changed: true },
+      { target: "trading", summary: diff, changed: true, audited: true },
     ]);
 
     expect(status).toEqual({
@@ -185,6 +185,7 @@ describe("adoptReport", () => {
       breakingApis: [],
       changed: true,
       changedApis: ["trading"],
+      auditedTargets: ["trading"],
       pinOnlyApis: [],
       errors: [],
     });

@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -14,14 +15,25 @@ function isWithinBaseDir(candidate: string, baseDir: string): boolean {
   return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
 }
 
-function resolveContainedReportDir(rawDir: string, repoRoot: string): string {
-  const resolved = path.resolve(repoRoot, rawDir);
+function resolveContainedPath(rawPath: string, repoRoot: string, flagName: string): string {
+  const resolved = path.resolve(repoRoot, rawPath);
   if (isWithinBaseDir(resolved, repoRoot) || isWithinBaseDir(resolved, os.tmpdir())) {
     return resolved;
   }
   throw new Error(
-    `Refusing --report-dir outside repository root or system temp directory: ${resolved}`,
+    `Refusing ${flagName} outside repository root or system temp directory: ${resolved}`,
   );
+}
+
+function isTrackedInGitRef(repoRoot: string, absPath: string, baseRef: string): boolean {
+  if (!isWithinBaseDir(absPath, repoRoot)) return false;
+  const rel = path.relative(repoRoot, absPath).split(path.sep).join("/");
+  const res = spawnSync("git", ["cat-file", "-e", `${baseRef}:${rel}`], {
+    cwd: repoRoot,
+    encoding: "utf8",
+    shell: false,
+  });
+  return res.status === 0;
 }
 
 export function parseCliArgs(
@@ -30,11 +42,13 @@ export function parseCliArgs(
 ): {
   baseRef: string;
   reportDir: string;
+  changesetOutPath?: string;
   writeChangesetPath?: string;
   changedApis: string[];
 } {
   let baseRef = "HEAD";
   let reportDir = path.resolve(repoRoot, ".work", "adopt");
+  let changesetOutPath: string | undefined;
   let writeChangesetPath: string | undefined;
   let changedApis: string[] = [];
 
@@ -45,12 +59,23 @@ export function parseCliArgs(
     } else if (arg.startsWith("--base-ref=")) {
       baseRef = arg.slice("--base-ref=".length) || "HEAD";
     } else if (arg === "--report-dir") {
-      reportDir = resolveContainedReportDir(argv[++i] ?? ".work/adopt", repoRoot);
+      reportDir = resolveContainedPath(argv[++i] ?? ".work/adopt", repoRoot, "--report-dir");
     } else if (arg.startsWith("--report-dir=")) {
-      reportDir = resolveContainedReportDir(
+      reportDir = resolveContainedPath(
         arg.slice("--report-dir=".length) || ".work/adopt",
         repoRoot,
+        "--report-dir",
       );
+    } else if (arg === "--changeset-out") {
+      const raw = argv[++i];
+      changesetOutPath = raw
+        ? resolveContainedPath(raw, repoRoot, "--changeset-out")
+        : undefined;
+    } else if (arg.startsWith("--changeset-out=")) {
+      const raw = arg.slice("--changeset-out=".length);
+      changesetOutPath = raw
+        ? resolveContainedPath(raw, repoRoot, "--changeset-out")
+        : undefined;
     } else if (arg === "--write-changeset") {
       writeChangesetPath = argv[++i];
     } else if (arg.startsWith("--write-changeset=")) {
@@ -63,7 +88,7 @@ export function parseCliArgs(
       changedApis = raw.split(",").map((s) => s.trim()).filter(Boolean);
     }
   }
-  return { baseRef, reportDir, writeChangesetPath, changedApis };
+  return { baseRef, reportDir, changesetOutPath, writeChangesetPath, changedApis };
 }
 
 function main(): void {
@@ -94,9 +119,30 @@ function main(): void {
     "utf8",
   );
 
+  const content = formatAutoChangeset(result, args.changedApis);
+
+  if (args.changesetOutPath) {
+    if (isTrackedInGitRef(repoRoot, args.changesetOutPath, args.baseRef)) {
+      throw new Error(
+        `Refusing to write or delete git-tracked path via --changeset-out: ${args.changesetOutPath}`,
+      );
+    }
+    if (content) {
+      fs.mkdirSync(path.dirname(args.changesetOutPath), { recursive: true });
+      fs.writeFileSync(args.changesetOutPath, content, "utf8");
+      console.log(`Wrote candidate auto-changeset (${result.semver}) to ${args.changesetOutPath}`);
+    } else if (fs.existsSync(args.changesetOutPath)) {
+      fs.rmSync(args.changesetOutPath, { force: true });
+    }
+  }
+
   if (args.writeChangesetPath) {
-    const target = path.resolve(repoRoot, args.writeChangesetPath);
-    const content = formatAutoChangeset(result, args.changedApis);
+    const target = resolveContainedPath(args.writeChangesetPath, repoRoot, "--write-changeset");
+    if (isTrackedInGitRef(repoRoot, target, args.baseRef)) {
+      throw new Error(
+        `Refusing to overwrite or delete git-tracked changeset at ${target}; use --changeset-out instead.`,
+      );
+    }
     if (content) {
       fs.mkdirSync(path.dirname(target), { recursive: true });
       fs.writeFileSync(target, content, "utf8");

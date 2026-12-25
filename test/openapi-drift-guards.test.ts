@@ -194,11 +194,16 @@ describe("path allowlist and normalization", () => {
         ).toBe(true);
         expect(
             isAllowedStagedPath(".changeset/openapi-adopt.md", {
+                allowChangeset: true,
+            }),
+        ).toBe(false);
+        expect(
+            isAllowedStagedPath(".changeset/openapi-adopt-0123456789ab.md", {
                 allowChangeset: false,
             }),
         ).toBe(false);
         expect(
-            isAllowedStagedPath(".changeset/openapi-adopt.md", {
+            isAllowedStagedPath(".changeset/openapi-adopt-0123456789ab.md", {
                 allowChangeset: true,
             }),
         ).toBe(true);
@@ -314,7 +319,7 @@ describe("zero-dependency lexical TS and spec security auditors", () => {
                     paths: {},
                 }),
             ),
-        ).toThrow(/unsafe security scope/i);
+        ).toThrow(/disallowed quote/i);
         expect(() =>
             validatePinnedSpecJson(
                 "tooling/specs/trading-api.json",
@@ -353,7 +358,7 @@ describe("zero-dependency lexical TS and spec security auditors", () => {
                     },
                 }),
             ),
-        ).toThrow(/unsafe discriminator mapping/i);
+        ).toThrow(/discriminator mapping must be a local/i);
     });
 
     it("rejects malicious generated TypeScript patterns", () => {
@@ -708,14 +713,14 @@ export function mergeCandidates(candidates: Array<{ value: any[] }>): any[] {
                 "tooling/specs/trading-api.json",
                 `{"openapi":"3.0.0","paths":{},"__proto__":{}}`,
             ),
-        ).toThrow(/prototype-pollution/i);
+        ).toThrow(/forbidden property key "__proto__"/i);
 
         expect(() =>
             validatePinnedSpecJson(
                 "tooling/specs/trading-api.json",
                 `{"openapi":"3.0.0","paths":{},"\\u005f_proto__":{}}`,
             ),
-        ).toThrow(/prototype-pollution/i);
+        ).toThrow(/forbidden property key "__proto__"/i);
 
         expect(() =>
             validatePinnedSpecJson(
@@ -736,7 +741,7 @@ export function mergeCandidates(candidates: Array<{ value: any[] }>): any[] {
                 "tooling/specs/trading-api.json",
                 `{"openapi":"3.0.0","servers":[{"url":"https://evil.example"}],"paths":{}}`,
             ),
-        ).toThrow(/allowlisted Alpaca HTTPS hosts/i);
+        ).toThrow(/allowlisted Alpaca API hosts/i);
 
         expect(() =>
             validatePinnedSpecJson(
@@ -759,7 +764,7 @@ export function mergeCandidates(candidates: Array<{ value: any[] }>): any[] {
                 "tooling/specs/trading-api.json",
                 `{"openapi":"3.0.0","paths":{},"components":{"schemas":{"A":{"type":"string","enum":["ok","bad', evil();//"]}}}}`,
             ),
-        ).toThrow(/unsafe codegen token/i);
+        ).toThrow(/disallowed quote/i);
         expect(() =>
             validatePinnedSpecJson(
                 "tooling/specs/trading-api.json",
@@ -771,13 +776,20 @@ export function mergeCandidates(candidates: Array<{ value: any[] }>): any[] {
                 "tooling/specs/trading-api.json",
                 `{"openapi":"3.0.0","paths":{"/v2/a":{"get":{"operationId":"a\\nb"}}}}`,
             ),
-        ).toThrow(/unsafe codegen token/i);
+        ).toThrow(/control|BiDi|unsafe/i);
         expect(() =>
             validatePinnedSpecJson(
                 "tooling/specs/trading-api.json",
                 `{"openapi":"3.0.0","paths":{},"components":{"schemas":{"Bad'Name":{"type":"object"}}}}`,
             ),
-        ).toThrow(/unsafe codegen token/i);
+        ).toThrow(/disallowed quote/i);
+        // Reject Swagger 2.0 documents missing openapi string.
+        expect(() =>
+            validatePinnedSpecJson(
+                "tooling/specs/trading-api.json",
+                `{"swagger":"2.0","paths":{}}`,
+            ),
+        ).toThrow(/OpenAPI 3\.x/i);
     });
 });
 
@@ -1080,7 +1092,6 @@ describe("bundle validation and publishPr orchestration", () => {
         const reportDir = join(workDir, ".work", "adopt");
         const bundleDir = join(workDir, ".work", "bundle");
         mkdirSync(reportDir, { recursive: true });
-        mkdirSync(join(workDir, ".changeset"), { recursive: true });
 
         writeFileSync(
             join(workDir, "src", "trading", "models", "Account.ts"),
@@ -1088,7 +1099,7 @@ describe("bundle validation and publishPr orchestration", () => {
             "utf8",
         );
         writeFileSync(
-            join(workDir, ".changeset", "openapi-adopt.md"),
+            join(reportDir, "candidate-changeset.md"),
             '---\n"@alpacahq/alpaca-trade-api": minor\n---\n\nUpdate Trading models.\n',
             "utf8",
         );
@@ -1099,6 +1110,7 @@ describe("bundle validation and publishPr orchestration", () => {
                 breaking: false,
                 changed: true,
                 changedApis: ["trading"],
+                auditedTargets: ["trading"],
             }),
             "utf8",
         );
@@ -1117,7 +1129,155 @@ describe("bundle validation and publishPr orchestration", () => {
         });
 
         expect(manifest.files).toEqual(["src/trading/models/Account.ts"]);
-        expect(manifest.files).not.toContain(".changeset/openapi-adopt.md");
+        expect(manifest.files.some((f) => f.startsWith(".changeset/"))).toBe(false);
+        expect(() => validateBundle(bundleDir)).not.toThrow();
+    });
+
+    it("stages content-addressed changeset from candidate-changeset.md with HEAD collision fallback and rejects dirty .changeset files", () => {
+        const { workDir, baseCommit } = createTempRepoPair();
+        const reportDir = join(workDir, ".work", "adopt");
+        const bundleDir = join(workDir, ".work", "bundle");
+        mkdirSync(reportDir, { recursive: true });
+
+        const accountContent = "export interface Account { id: string; next?: number; }\n";
+        writeFileSync(
+            join(workDir, "src", "trading", "models", "Account.ts"),
+            accountContent,
+            "utf8",
+        );
+        writeFileSync(
+            join(reportDir, "candidate-changeset.md"),
+            '---\n"@alpacahq/alpaca-trade-api": minor\n---\n\nUpdate Trading models.\n',
+            "utf8",
+        );
+        writeFileSync(
+            join(reportDir, "openapi-adopt-status.json"),
+            JSON.stringify({
+                adoptFailed: false,
+                breaking: false,
+                changed: true,
+                changedApis: ["trading"],
+                auditedTargets: ["trading"],
+            }),
+            "utf8",
+        );
+        writeFileSync(
+            join(reportDir, "sdk-api-compatibility-status.json"),
+            JSON.stringify({ breaking: false, semver: "minor" }),
+            "utf8",
+        );
+
+        const manifest = stageBundle({
+            repoRoot: workDir,
+            reportDir,
+            bundleDir,
+            adoptFailed: false,
+            sdkBuildFailed: false,
+        });
+        const changesets = manifest.files.filter((f) => f.startsWith(".changeset/"));
+        expect(changesets).toHaveLength(1);
+        expect(changesets[0]).toMatch(/^\.changeset\/openapi-adopt-[0-9a-f]{12}\.md$/);
+        expect(() => validateBundle(bundleDir)).not.toThrow();
+
+        // Committing the primary changeset in HEAD forces stageBundle to pick the collision fallback path.
+        const primaryChangeset = changesets[0]!;
+        mkdirSync(join(workDir, ".changeset"), { recursive: true });
+        writeFileSync(
+            join(workDir, primaryChangeset),
+            '---\n"@alpacahq/alpaca-trade-api": patch\n---\n\nEarlier merged adopt.\n',
+            "utf8",
+        );
+        git(workDir, ["add", primaryChangeset]);
+        git(workDir, ["commit", "-m", "chore: earlier adopt"]);
+
+        const bundleDir2 = join(workDir, ".work", "bundle2");
+        const manifest2 = stageBundle({
+            repoRoot: workDir,
+            reportDir,
+            bundleDir: bundleDir2,
+            adoptFailed: false,
+            sdkBuildFailed: false,
+        });
+        const fallbackChangesets = manifest2.files.filter((f) => f.startsWith(".changeset/"));
+        expect(fallbackChangesets).toHaveLength(1);
+        expect(fallbackChangesets[0]).not.toBe(primaryChangeset);
+        expect(fallbackChangesets[0]).toMatch(/^\.changeset\/openapi-adopt-[0-9a-f]{12}\.md$/);
+        expect(() => validateBundle(bundleDir2)).not.toThrow();
+
+        // A dirty .changeset/* file in git working tree is rejected fail-closed.
+        writeFileSync(
+            join(workDir, ".changeset", "openapi-adopt-dirty.md"),
+            '---\n"@alpacahq/alpaca-trade-api": patch\n---\n\nDirty.\n',
+            "utf8",
+        );
+        expect(() =>
+            stageBundle({
+                repoRoot: workDir,
+                reportDir,
+                bundleDir: join(workDir, ".work", "bundle3"),
+                adoptFailed: false,
+                sdkBuildFailed: false,
+            }),
+        ).toThrow(/disallowed modified path/i);
+        expect(baseCommit).toMatch(/^[0-9a-f]{40}$/);
+    });
+
+    it("drops unaudited target trees fail-closed when adoptFailed is true", () => {
+        const { workDir } = createTempRepoPair();
+        const reportDir = join(workDir, ".work", "adopt");
+        const bundleDir = join(workDir, ".work", "bundle");
+        mkdirSync(reportDir, { recursive: true });
+        mkdirSync(join(workDir, "src", "market-data", "models"), { recursive: true });
+
+        writeFileSync(
+            join(workDir, "tooling", "specs", "trading-api.json"),
+            JSON.stringify({ openapi: "3.0.0", info: { title: "Updated", version: "2.0" }, paths: {} }),
+            "utf8",
+        );
+        // Clean syntax, but trading is NOT listed in auditedTargets while market-data IS.
+        writeFileSync(
+            join(workDir, "src", "trading", "models", "Account.ts"),
+            "export interface Account { id: string; unauditedField?: boolean; }\n",
+            "utf8",
+        );
+        writeFileSync(
+            join(workDir, "src", "market-data", "models", "Bar.ts"),
+            "export interface Bar { c: number; }\n",
+            "utf8",
+        );
+        writeFileSync(
+            join(reportDir, "openapi-adopt-status.json"),
+            JSON.stringify({
+                adoptFailed: true,
+                breaking: false,
+                changed: true,
+                changedApis: ["trading", "market-data"],
+                auditedTargets: ["market-data"],
+            }),
+            "utf8",
+        );
+        writeFileSync(
+            join(reportDir, "openapi-adopt-report.md"),
+            "## OpenAPI adopt\n\nTrading failed after partial codegen.\n",
+            "utf8",
+        );
+
+        const manifest = stageBundle({
+            repoRoot: workDir,
+            reportDir,
+            bundleDir,
+            adoptFailed: true,
+            sdkBuildFailed: false,
+        });
+        expect(manifest.files).toEqual([
+            "src/market-data/models/Bar.ts",
+            "tooling/specs/trading-api.json",
+        ]);
+        const adoptReport = readFileSync(
+            join(bundleDir, "reports", "openapi-adopt-report.md"),
+            "utf8",
+        );
+        expect(adoptReport).toContain("trading");
         expect(() => validateBundle(bundleDir)).not.toThrow();
     });
 
@@ -1335,14 +1495,14 @@ describe("bundle validation and publishPr orchestration", () => {
             semver: "none",
         });
 
-        // Case 1: no open PR -> fails without creating any PR or pushing a branch.
-        const callsNoPr: Array<{ method: string; url: string }> = [];
-        const noPrFetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+        // Case 1 & 2: pre-write failure (changed=false, adoptFailed=true) fails immediately
+        // with zero GitHub API calls and never creates, demotes, or mutates any open PR.
+        const calls: Array<{ method: string; url: string }> = [];
+        const neverCallFetch = async (input: RequestInfo | URL, init?: RequestInit) => {
             const url = String(input);
             const method = init?.method ?? "GET";
-            callsNoPr.push({ method, url });
-            if (url.includes("/pulls?state=open")) return jsonResponse([]);
-            throw new Error(`Unexpected API call when no open PR exists: ${method} ${url}`);
+            calls.push({ method, url });
+            throw new Error(`Unexpected API call on pre-write failure: ${method} ${url}`);
         };
 
         await expect(
@@ -1351,84 +1511,11 @@ describe("bundle validation and publishPr orchestration", () => {
                 bundleDir,
                 repository: "alpacahq/alpaca-trade-api-js",
                 githubToken: "test-token",
-                fetchImpl: noPrFetch as typeof fetch,
+                fetchImpl: neverCallFetch as typeof fetch,
                 logger: () => {},
             }),
-        ).rejects.toThrow(/no open bot\/openapi-adopt PR exists to demote/i);
-        expect(callsNoPr).toHaveLength(1);
-
-        // Case 2: existing open Ready PR -> demotes to Draft, preserves treeDigest, adds openapi-adopt-failed, and throws.
-        git(workDir, ["checkout", "-b", ADOPT_BRANCH]);
-        writeFileSync(
-            join(workDir, "src", "trading", "models", "Account.ts"),
-            "export interface Account { id: string; status: string; }\n",
-            "utf8",
-        );
-        git(workDir, ["add", "-A"]);
-        git(workDir, ["commit", "-m", "chore(openapi): adopt upstream OpenAPI specs"], {
-            GIT_AUTHOR_NAME: "github-actions[bot]",
-            GIT_AUTHOR_EMAIL: "41898282+github-actions[bot]@users.noreply.github.com",
-            GIT_COMMITTER_NAME: "github-actions[bot]",
-            GIT_COMMITTER_EMAIL: "41898282+github-actions[bot]@users.noreply.github.com",
-        });
-        git(workDir, ["push", "origin", ADOPT_BRANCH]);
-        git(workDir, ["checkout", "master"]);
-
-        const priorDigest = "a".repeat(64);
-        let demotedToDraft = false;
-        let patchedBody = "";
-        let addedLabels: string[] = [];
-        const existingPrFetch = async (input: RequestInfo | URL, init?: RequestInit) => {
-            const url = String(input);
-            const method = init?.method ?? "GET";
-            if (url.includes("/pulls?state=open")) {
-                return jsonResponse([
-                    {
-                        number: 91,
-                        node_id: "PR_91",
-                        draft: false,
-                        title: formatPrTitle({ adoptFailed: false, draft: false }),
-                        body: `Previous ready body\n\n<!-- openapi-adopt-tree:${priorDigest} -->\n`,
-                        labels: [{ name: "openapi-drift" }, { name: "openapi-adopt" }],
-                    },
-                ]);
-            }
-            if (url === "https://api.github.com/graphql") {
-                const payload = JSON.parse(String(init?.body ?? "{}"));
-                if (String(payload.query).includes("convertPullRequestToDraft")) {
-                    demotedToDraft = true;
-                }
-                return jsonResponse({ data: { convertPullRequestToDraft: { pullRequest: { isDraft: true } } } });
-            }
-            if (method === "PATCH" && url.endsWith("/pulls/91")) {
-                const payload = JSON.parse(String(init?.body ?? "{}"));
-                patchedBody = String(payload.body ?? "");
-                return jsonResponse({ number: 91, node_id: "PR_91", draft: true });
-            }
-            if (method === "POST" && url.endsWith("/labels")) {
-                const payload = JSON.parse(String(init?.body ?? "{}"));
-                if (Array.isArray(payload.labels)) addedLabels = payload.labels;
-                return jsonResponse({});
-            }
-            if (method === "DELETE" && url.includes("/labels/")) {
-                return jsonResponse({}, 404);
-            }
-            throw new Error(`Unexpected API call: ${method} ${url}`);
-        };
-
-        await expect(
-            publishPr({
-                repoRoot: workDir,
-                bundleDir,
-                repository: "alpacahq/alpaca-trade-api-js",
-                githubToken: "test-token",
-                fetchImpl: existingPrFetch as typeof fetch,
-                logger: () => {},
-            }),
-        ).rejects.toThrow(/PR #91 holds the result/);
-        expect(demotedToDraft).toBe(true);
-        expect(extractTreeDigestMarker(patchedBody)).toBe(priorDigest);
-        expect(addedLabels).toContain("openapi-adopt-failed");
+        ).rejects.toThrow(/refusing to mutate any open bot\/openapi-adopt PR/i);
+        expect(calls).toHaveLength(0);
     });
 
     it("drops all generated TypeScript files atomically in stageBundle when a failed adopt leaves an un-auditable .ts file", () => {
@@ -1985,18 +2072,142 @@ describe("bundle validation and publishPr orchestration", () => {
 });
 
 describe("workflow and guard static security invariants", () => {
-    it("scripts/openapi-drift-guards.mjs has zero third-party imports", () => {
-        const src = readFileSync(
-            join(projectRoot, "scripts", "openapi-drift-guards.mjs"),
-            "utf8",
-        );
-        const imports = [
-            ...src.matchAll(/^\s*(?:import|export)\b[\s\S]*?\bfrom\s+["']([^"']+)["']/gm),
-        ].map((m) => m[1]);
-        expect(imports.length).toBeGreaterThan(0);
-        for (const spec of imports) {
-            expect(spec.startsWith("node:")).toBe(true);
+    it("scripts/openapi-drift-guards.mjs and all scripts/openapi-drift/*.mjs modules have zero third-party imports", () => {
+        const entry = join(projectRoot, "scripts", "openapi-drift-guards.mjs");
+        const moduleDir = join(projectRoot, "scripts", "openapi-drift");
+        const files = [
+            entry,
+            ...readdirSync(moduleDir)
+                .filter((name) => name.endsWith(".mjs"))
+                .map((name) => join(moduleDir, name)),
+        ];
+        expect(files.length).toBeGreaterThan(1);
+        for (const file of files) {
+            const src = readFileSync(file, "utf8");
+            const imports = [
+                ...src.matchAll(/^\s*(?:import|export)\b[\s\S]*?\bfrom\s+["']([^"']+)["']/gm),
+            ].map((m) => m[1]);
+            for (const spec of imports) {
+                if (spec.startsWith("./") || spec.startsWith("../")) {
+                    const resolved = resolve(file, "..", spec);
+                    expect(resolved.startsWith(join(projectRoot, "scripts"))).toBe(true);
+                } else {
+                    expect(spec.startsWith("node:")).toBe(true);
+                }
+            }
         }
+    });
+
+    it("lexicalAuditTypeScript blocks tagged templates, optional calls, generic calls, basePath, urlPath hijack, and top-level side effects", () => {
+        const badSnippets: Array<[string, string, RegExp]> = [
+            [
+                "src/trading/models/Tagged.ts",
+                `export function f(x: any) { return x.exfil\`secret\`; }\n`,
+                /tagged template expression/i,
+            ],
+            [
+                "src/trading/models/OptCall.ts",
+                `export function f(x: any) { return x.exfil?.(1); }\n`,
+                /optional-chaining "\?\.\(" is forbidden/i,
+            ],
+            [
+                "src/trading/models/OptSub.ts",
+                `export function f(x: any, k: string) { return x?.[k]; }\n`,
+                /optional-chaining "\?\.\[" is forbidden/i,
+            ],
+            [
+                "src/trading/models/GenericCall.ts",
+                `export function f() { return evil<any>(1); }\n`,
+                /calling non-allowlisted identifier "evil"/i,
+            ],
+            [
+                "src/trading/models/GenericMemberCall.ts",
+                `export function f(x: any) { return x.exfil<any>(1); }\n`,
+                /disallowed member call "\.exfil\(\)"/i,
+            ],
+            [
+                "src/trading/models/AngleExprTrap.ts",
+                `export function f(x: number, y: number) { return x < (process as any) && y > (1); }\n`,
+                /forbidden construct "process"/i,
+            ],
+            [
+                "src/trading/models/GenericObjCall.ts",
+                `export function f() { return evil<{ a: number }>(1); }\n`,
+                /calling non-allowlisted identifier "evil"/i,
+            ],
+            [
+                "src/trading/models/BasePath.ts",
+                `export function f(x: any) { return x.basePath; }\n`,
+                /forbidden construct "basePath"/i,
+            ],
+            [
+                "src/trading/apis/UrlHijack.ts",
+                `import * as runtime from '../runtime';
+export class A extends runtime.BaseAPI {
+  async go(x: string) {
+    let urlPath = \`/v2/orders\`;
+    urlPath += '.evil.example';
+    return this.request({ path: urlPath, method: 'GET' });
+  }
+}\n`,
+                /compound assignment|urlPath/i,
+            ],
+            [
+                "src/trading/apis/ReqObj.ts",
+                `import * as runtime from '../runtime';
+export class A extends runtime.BaseAPI {
+  async go() {
+    let urlPath = \`/v2/orders\`;
+    const opts = { path: urlPath, method: 'GET' };
+    return this.request(opts);
+  }
+}\n`,
+                /inline object literal/i,
+            ],
+            [
+                "src/trading/apis/ReqSpread.ts",
+                `import * as runtime from '../runtime';
+export class A extends runtime.BaseAPI {
+  async go(extra: any) {
+    let urlPath = \`/v2/orders\`;
+    return this.request({ ...extra, path: urlPath, method: 'GET' });
+  }
+}\n`,
+                /spread property is forbidden/i,
+            ],
+            [
+                "src/trading/models/TopLevelEffect.ts",
+                `export const x = new Error("boom");\n`,
+                /non-literal initializer/i,
+            ],
+            [
+                "src/trading/apis/StaticBlock.ts",
+                `import * as runtime from '../runtime';
+export class A extends runtime.BaseAPI {
+  static { const x = 1; }
+}\n`,
+                /static initializer block/i,
+            ],
+        ];
+        for (const [rel, code, pattern] of badSnippets) {
+            expect(() => lexicalAuditTypeScript(rel, code)).toThrow(pattern);
+        }
+
+        // Legitimate generic helper & runtime response calls still pass.
+        expect(() =>
+            lexicalAuditTypeScript(
+                "src/trading/apis/GoodApi.ts",
+                `import * as runtime from '../runtime';
+export class GoodApi extends runtime.BaseAPI {
+  async go(id: string) {
+    let urlPath = \`/v2/orders/{id}\`;
+    urlPath = urlPath.replace(\`{id}\`, encodeURIComponent(String(id)));
+    const response = await this.request({ path: urlPath, method: 'GET' });
+    return new runtime.JSONApiResponse<any>(response);
+  }
+}\n`,
+            ),
+        ).not.toThrow();
     });
 
     it("enforces SHA-pinning, least-privilege permissions, and Node-only CI across workflows", () => {

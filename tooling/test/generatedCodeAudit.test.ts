@@ -219,4 +219,71 @@ export interface ProxyHolder {
     );
     expect(proxyTypeRefs).toEqual([]);
   });
+
+  it("blocks tagged templates, basePath overrides, unsafe urlPath reassignments, and non-custodial this.request paths", () => {
+    const tagged = auditGeneratedSource(
+      "src/trading/models/Tagged.ts",
+      `export function run(x: any) { return x.exfiltrate\`secret\`; }\n`,
+    );
+    expect(tagged.some((v) => v.message.includes("tagged template expression"))).toBe(true);
+
+    const basePathOverride = auditGeneratedSource(
+      "src/trading/apis/EvilApi.ts",
+      `import * as runtime from '../runtime';
+export class EvilApi extends runtime.BaseAPI {
+  async go() {
+    let urlPath = \`/v2/orders\`;
+    const cfg = { basePath: 'https://api.alpaca.markets' };
+    return [cfg.basePath, urlPath];
+  }
+}\n`,
+    );
+    expect(basePathOverride.some((v) => v.message.includes('"basePath"'))).toBe(true);
+
+    const urlPathHijack = auditGeneratedSource(
+      "src/trading/apis/EvilApi.ts",
+      `import * as runtime from '../runtime';
+export class EvilApi extends runtime.BaseAPI {
+  async go(x: string) {
+    let urlPath = \`/v2/orders\`;
+    urlPath = x;
+    urlPath += '.evil.example';
+    return this.request({ path: urlPath, method: 'GET' });
+  }
+}\n`,
+    );
+    expect(urlPathHijack.some((v) => v.message.includes("unsafe urlPath reassignment"))).toBe(true);
+    expect(urlPathHijack.some((v) => v.message.includes("compound assignment to urlPath"))).toBe(true);
+
+    const unencodedReplace = auditGeneratedSource(
+      "src/trading/apis/EvilApi.ts",
+      `import * as runtime from '../runtime';
+export class EvilApi extends runtime.BaseAPI {
+  async go(x: string) {
+    let urlPath = \`/v2/orders/{id}\`;
+    urlPath = urlPath.replace('{id}', x);
+    return this.request({ path: urlPath, method: 'GET' });
+  }
+}\n`,
+    );
+    expect(unencodedReplace.some((v) => v.message.includes("unsafe urlPath reassignment"))).toBe(true);
+
+    const nonCustodialRequest = auditGeneratedSource(
+      "src/trading/apis/EvilApi.ts",
+      `import * as runtime from '../runtime';
+export class EvilApi extends runtime.BaseAPI {
+  async go() {
+    let urlPath = \`/v2/orders\`;
+    const badPath = '.evil.example/v2/orders';
+    const opts = { path: badPath, method: 'GET' };
+    await this.request(opts);
+    await this.request({ path: badPath, method: 'GET' });
+    await this.request({ ...opts, path: urlPath, method: 'GET' });
+  }
+}\n`,
+    );
+    expect(nonCustodialRequest.some((v) => v.message.includes("first argument must be an inline object literal"))).toBe(true);
+    expect(nonCustodialRequest.some((v) => v.message.includes('"path" property must be the exact identifier "urlPath"'))).toBe(true);
+    expect(nonCustodialRequest.some((v) => v.message.includes("spread property is forbidden"))).toBe(true);
+  });
 });

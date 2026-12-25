@@ -472,10 +472,15 @@ export async function runGenerate(opts: GenerateOptions): Promise<void> {
     // always produce complete, self-consistent generated trees.
     try {
       removedExports.push(...generateTarget(target, opts, jarPath).removedExports);
+      const rec = refresh.records.find((r) => r.target === target);
+      if (rec && !opts.dryRun) rec.audited = true;
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       const rec = refresh.records.find((r) => r.target === target);
-      if (rec) rec.error = message;
+      if (rec) {
+        rec.audited = false;
+        rec.error = message;
+      }
       failures.push({ target, message });
       if (!opts.keepFailedAdopt) {
         if (!opts.dryRun && refresh.adoptedTargets.length > 0) {

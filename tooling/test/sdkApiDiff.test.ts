@@ -574,4 +574,139 @@ export class OrdersApi {
     expect(narrowedFromAnyIdx.breaking).toBe(true);
     expect(narrowedFromAnyIdx.semver).toBe("major");
   });
+
+  it("tracks barrel re-exports without double-counting simultaneous file additions or deletions", () => {
+    // Removing a barrel re-export while the underlying model file still exists is breaking.
+    const droppedReExport = compareGeneratedFileMaps(
+      new Map([
+        ["src/trading/models/index.ts", "export * from './Account';\nexport * from './Order';\n"],
+        ["src/trading/models/Account.ts", "export interface Account { id: string; }\n"],
+        ["src/trading/models/Order.ts", "export interface Order { id: string; }\n"],
+      ]),
+      new Map([
+        ["src/trading/models/index.ts", "export * from './Account';\n"],
+        ["src/trading/models/Account.ts", "export interface Account { id: string; }\n"],
+        ["src/trading/models/Order.ts", "export interface Order { id: string; }\n"],
+      ]),
+    );
+    expect(droppedReExport.breaking).toBe(true);
+    expect(droppedReExport.semver).toBe("major");
+    expect(droppedReExport.breakingChanges.some((c) => c.symbol.includes("module:./Order"))).toBe(true);
+
+    // Simultaneously adding a new file and its barrel re-export only counts the file's exports once.
+    const addedWithBarrel = compareGeneratedFileMaps(
+      new Map([
+        ["src/trading/models/index.ts", "export * from './Account';\n"],
+        ["src/trading/models/Account.ts", "export interface Account { id: string; }\n"],
+      ]),
+      new Map([
+        ["src/trading/models/index.ts", "export * from './Account';\nexport * from './Order';\n"],
+        ["src/trading/models/Account.ts", "export interface Account { id: string; }\n"],
+        ["src/trading/models/Order.ts", "export interface Order { id: string; }\n"],
+      ]),
+    );
+    expect(addedWithBarrel.breaking).toBe(false);
+    expect(addedWithBarrel.semver).toBe("minor");
+    expect(addedWithBarrel.additiveChanges).toHaveLength(1);
+    expect(addedWithBarrel.additiveChanges[0]?.symbol).toBe("src/trading:interface:Order");
+
+    // Exposing an already-existing file via a barrel is additive.
+    const exposedExisting = compareGeneratedFileMaps(
+      new Map([
+        ["src/trading/models/index.ts", "export * from './Account';\n"],
+        ["src/trading/models/Account.ts", "export interface Account { id: string; }\n"],
+        ["src/trading/models/Order.ts", "export interface Order { id: string; }\n"],
+      ]),
+      new Map([
+        ["src/trading/models/index.ts", "export * from './Account';\nexport * from './Order';\n"],
+        ["src/trading/models/Account.ts", "export interface Account { id: string; }\n"],
+        ["src/trading/models/Order.ts", "export interface Order { id: string; }\n"],
+      ]),
+    );
+    expect(exposedExisting.breaking).toBe(false);
+    expect(exposedExisting.semver).toBe("minor");
+    expect(exposedExisting.additiveChanges.some((c) => c.symbol.includes("module:./Order"))).toBe(true);
+  });
+
+  it("tracks non-enum exported consts, named re-exports, and removed query/header wire keys", () => {
+    const constChanged = compareGeneratedFileMaps(
+      new Map([
+        [
+          "src/trading/models/Constants.ts",
+          "export const MAX_LIMIT = 500;\nconst internalVal = 1;\nexport { internalVal };\n",
+        ],
+      ]),
+      new Map([
+        [
+          "src/trading/models/Constants.ts",
+          "export const MAX_LIMIT = 1000;\nconst internalVal = 1;\n",
+        ],
+      ]),
+    );
+    expect(constChanged.breaking).toBe(true);
+    expect(constChanged.semver).toBe("major");
+    expect(constChanged.breakingChanges.some((c) => c.symbol.includes("const:MAX_LIMIT"))).toBe(true);
+    expect(constChanged.breakingChanges.some((c) => c.symbol.includes("export:internalVal"))).toBe(true);
+
+    const oldWireApi = `import * as runtime from '../runtime';
+export class OrdersApi extends runtime.BaseAPI {
+  async listOrdersRaw(req: { status?: string; traceId?: string }): Promise<runtime.ApiResponse<void>> {
+    const queryParameters: any = {};
+    const headerParameters: any = {};
+    if (req.status !== undefined) { queryParameters['status'] = req.status; }
+    if (req.traceId !== undefined) { headerParameters['X-Trace-Id'] = req.traceId; }
+    let urlPath = \`/v2/orders\`;
+    const response = await this.request({ path: urlPath, method: 'GET', headers: headerParameters, query: queryParameters });
+    return new runtime.VoidApiResponse(response);
+  }
+}`;
+    const renamedWireApi = `import * as runtime from '../runtime';
+export class OrdersApi extends runtime.BaseAPI {
+  async listOrdersRaw(req: { status?: string; traceId?: string }): Promise<runtime.ApiResponse<void>> {
+    const queryParameters: any = {};
+    const headerParameters: any = {};
+    if (req.status !== undefined) { queryParameters['order_status'] = req.status; }
+    if (req.traceId !== undefined) { headerParameters['X-Request-Id'] = req.traceId; }
+    let urlPath = \`/v2/orders\`;
+    const response = await this.request({ path: urlPath, method: 'GET', headers: headerParameters, query: queryParameters });
+    return new runtime.VoidApiResponse(response);
+  }
+}`;
+    const wireDiff = compareGeneratedFileMaps(
+      new Map([["src/trading/apis/OrdersApi.ts", oldWireApi]]),
+      new Map([["src/trading/apis/OrdersApi.ts", renamedWireApi]]),
+    );
+    expect(wireDiff.breaking).toBe(true);
+    expect(wireDiff.semver).toBe("major");
+    expect(wireDiff.breakingChanges.some((c) => c.detail.includes('query parameter wire key "status" removed'))).toBe(true);
+    expect(wireDiff.breakingChanges.some((c) => c.detail.includes('header parameter wire key "X-Trace-Id" removed'))).toBe(true);
+
+    // Adding a wire key alongside a new optional param does not emit a duplicate additive entry.
+    const addedQueryApi = `import * as runtime from '../runtime';
+export class OrdersApi extends runtime.BaseAPI {
+  async listOrdersRaw(req: { status?: string; traceId?: string; limit?: number }): Promise<runtime.ApiResponse<void>> {
+    const queryParameters: any = {};
+    const headerParameters: any = {};
+    if (req.status !== undefined) { queryParameters['status'] = req.status; }
+    if (req.limit !== undefined) { queryParameters['limit'] = req.limit; }
+    if (req.traceId !== undefined) { headerParameters['X-Trace-Id'] = req.traceId; }
+    let urlPath = \`/v2/orders\`;
+    const response = await this.request({ path: urlPath, method: 'GET', headers: headerParameters, query: queryParameters });
+    return new runtime.VoidApiResponse(response);
+  }
+}`;
+    const addedWireDiff = compareGeneratedFileMaps(
+      new Map([["src/trading/apis/OrdersApi.ts", oldWireApi]]),
+      new Map([["src/trading/apis/OrdersApi.ts", addedQueryApi]]),
+    );
+    expect(addedWireDiff.additiveChanges.some((c) => c.detail.includes("wire key"))).toBe(false);
+
+    const cliOut = parseCliArgs(
+      ["--changeset-out", ".work/adopt/candidate-changeset.md"],
+      REPO_ROOT,
+    );
+    expect(cliOut.changesetOutPath).toBe(
+      path.join(REPO_ROOT, ".work", "adopt", "candidate-changeset.md"),
+    );
+  });
 });

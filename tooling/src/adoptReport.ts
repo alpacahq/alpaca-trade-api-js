@@ -11,6 +11,7 @@ export interface TargetAdoptRecord {
   target: string;
   summary: SpecDiffSummary;
   changed: boolean;
+  audited?: boolean;
   error?: string;
 }
 
@@ -20,6 +21,7 @@ export interface AdoptStatus {
   breakingApis: string[];
   changed: boolean;
   changedApis: string[];
+  auditedTargets: string[];
   pinOnlyApis: string[];
   errors: Array<{ target: string; message: string }>;
 }
@@ -184,10 +186,12 @@ export function writeAdoptReports(
   const errors: Array<{ target: string; message: string }> = [];
   const breakingApis: string[] = [];
   const changedApis: string[] = [];
+  const auditedTargets: string[] = [];
   const pinOnlyApis: string[] = [];
 
   for (const record of records) {
     if (record.changed) changedApis.push(record.target);
+    if (record.audited) auditedTargets.push(record.target);
     if (isBreakingSpecDiff(record.summary)) breakingApis.push(record.target);
     if (record.summary.pinTextDrift) pinOnlyApis.push(record.target);
     if (record.error) {
@@ -209,6 +213,7 @@ export function writeAdoptReports(
     breakingApis,
     changed: changedApis.length > 0,
     changedApis,
+    auditedTargets,
     pinOnlyApis,
     errors,
   };

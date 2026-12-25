@@ -15,9 +15,9 @@ const ALLOWED_SPEC_FILES = new Set(Object.values(SPEC_FILES));
 
 export const DEFAULT_FETCH_TIMEOUT_MS = 30_000;
 export const DEFAULT_MAX_SPEC_BYTES = 25 * 1024 * 1024;
-export const DEFAULT_MAX_ATTEMPTS = 3;
-export const DEFAULT_RETRY_DELAY_MS = 500;
-const MAX_RETRY_DELAY_MS = 2_000;
+export const DEFAULT_MAX_ATTEMPTS = 4;
+export const DEFAULT_RETRY_DELAY_MS = 1_000;
+const MAX_RETRY_DELAY_MS = 10_000;
 const RETRYABLE_HTTP_STATUSES = new Set([429, 500, 502, 503, 504]);
 
 class NonRetryableFetchError extends Error {
