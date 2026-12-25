@@ -5,6 +5,7 @@ import {
     existsSync,
     lstatSync,
     mkdirSync,
+    readdirSync,
     readFileSync,
     rmSync,
     writeFileSync,
@@ -51,6 +52,10 @@ const FORBIDDEN_LEXICAL_GLOBALS = new Set([
     "globalThis",
     "global",
     "window",
+    "self",
+    "top",
+    "parent",
+    "frames",
     "document",
     "navigator",
     "Deno",
@@ -70,7 +75,155 @@ const FORBIDDEN_LEXICAL_GLOBALS = new Set([
     "require",
 ]);
 
-const FORBIDDEN_MEMBER_NAMES = new Set(["constructor", "__proto__"]);
+const UNCONDITIONALLY_FORBIDDEN_IDENTS = new Set(["eval", "arguments", "with"]);
+
+const FORBIDDEN_MEMBER_NAMES = new Set([
+    "constructor",
+    "__proto__",
+    "getPrototypeOf",
+    "setPrototypeOf",
+    "defineProperty",
+    "defineProperties",
+    "getOwnPropertyDescriptor",
+    "getOwnPropertyDescriptors",
+    "getOwnPropertyNames",
+    "getOwnPropertySymbols",
+    "fromCharCode",
+    "fromCodePoint",
+]);
+
+const ALLOWED_BUILTIN_CALLEES = new Set([
+    "encodeURIComponent",
+    "String",
+    "Boolean",
+    "Number",
+    "btoa",
+    "super",
+]);
+
+const ALLOWED_INSTANCE_MEMBER_CALLEES = new Set([
+    "value",
+    "get",
+    "has",
+    "append",
+    "push",
+    "map",
+    "filter",
+    "every",
+    "some",
+    "forEach",
+    "includes",
+    "join",
+    "replace",
+    "slice",
+    "substring",
+    "startsWith",
+    "toUpperCase",
+    "toISOString",
+    "getTime",
+]);
+
+const SHADOW_PROTECTED_IDENTS = new Set([
+    "Object",
+    "Array",
+    "Number",
+    "String",
+    "Boolean",
+    "JSON",
+    "Date",
+    "Headers",
+    "Set",
+    "Map",
+    "TypeError",
+    "Error",
+    "Blob",
+    "FormData",
+    "URLSearchParams",
+    "encodeURIComponent",
+    "btoa",
+    "runtime",
+]);
+
+const ARRAY_LITERAL_PREV_KEYWORDS = new Set([
+    "const",
+    "let",
+    "var",
+    "return",
+    "throw",
+    "case",
+    "yield",
+    "await",
+    "typeof",
+    "keyof",
+    "readonly",
+    "of",
+    "in",
+    "as",
+    "extends",
+    "implements",
+    "infer",
+    "new",
+    "delete",
+    "void",
+]);
+
+const SAFE_GENERATOR_MANIFEST_LINE =
+    /^(?:index\.ts|(?:apis|models)\/(?!runtime\.ts$)[A-Za-z0-9_.-]+\.ts)$/;
+
+const JS_CONTROL_KEYWORDS = new Set([
+    "if",
+    "for",
+    "while",
+    "switch",
+    "catch",
+    "return",
+    "throw",
+    "typeof",
+    "await",
+    "async",
+    "new",
+    "delete",
+    "void",
+    "yield",
+]);
+
+const ALLOWED_NEW_CONSTRUCTORS = new Set([
+    "Date",
+    "Headers",
+    "Set",
+    "Map",
+    "TypeError",
+    "Error",
+    "Blob",
+    "FormData",
+    "URLSearchParams",
+]);
+
+const FUNCTION_INVOKE_MEMBERS = new Set(["call", "apply", "bind"]);
+const DECLARATION_KEY_PREV_PUNCT = new Set(["{", ",", ";", "("]);
+const DECLARATION_KEY_PREV_IDENT = new Set([
+    "readonly",
+    "public",
+    "private",
+    "protected",
+]);
+const DECLARATION_NAME_PREV_IDENT = new Set([
+    "interface",
+    "type",
+    "class",
+    "enum",
+    "function",
+    "async",
+]);
+const METHOD_HEADER_PREV_IDENT = new Set([
+    "function",
+    "async",
+    "get",
+    "set",
+    "public",
+    "private",
+    "protected",
+]);
 
 const MAX_SPEC_JSON_DEPTH = 64;
 const FORBIDDEN_JSON_KEYS = new Set(["__proto__", "constructor", "prototype"]);
@@ -101,8 +254,12 @@ const SPEC_HTTP_METHODS = new Set([
     "trace",
 ]);
 const LOCAL_REF_PATTERN = /^#\/[A-Za-z0-9_~./%-]+$/;
+const SAFE_SCHEMA_NAME_PATTERN = /^[A-Za-z0-9_.-]+$/;
 const SAFE_SPEC_PATH_PATTERN =
-    /^\/(?![/\\])(?:[A-Za-z0-9._~:-]+|\{[A-Za-z0-9_.-]+\})(?:\/(?:[A-Za-z0-9._~:-]+|\{[A-Za-z0-9_.-]+\}))*\/?$/;
+    /^\/(?![/\\])(?:(?:[A-Za-z0-9._~:-]|\{[A-Za-z0-9_.-]+\})+)(?:\/(?:[A-Za-z0-9._~:-]|\{[A-Za-z0-9_.-]+\})+)*\/?$/;
+const SAFE_MEDIA_TYPE_PATTERN =
+    /^(?:\*\/\*|[A-Za-z0-9!#$&^_.+-]+\/(?:\*|[A-Za-z0-9!#$&^_.+-]+))(?:\s*;\s*[A-Za-z0-9!#$&^_.+-]+=(?:[A-Za-z0-9!#$&^_.+-]+|"[A-Za-z0-9!#$&^_.+\s/:=,-]+"))*$/;
+const SPEC_TEMPLATE_ESCAPE_CHARS = /['"`\\]|\$\{|\*\/|[\r\n]/;
 
 const TRIAGE_LABELS = [
     {
@@ -448,6 +605,210 @@ function skipBalancedBraceList(relPath, tokens, openBraceIdx) {
     return j + 1;
 }
 
+function scanLexicalDeclarations(tokens) {
+    const callees = new Set();
+    const accessTokenConsts = new Set();
+    const topLevelConstObjects = new Set();
+    let braceDepth = 0;
+
+    for (let i = 0; i < tokens.length; i += 1) {
+        const tok = tokens[i];
+        const prev = tokens[i - 1];
+        if (tok.type === "punct") {
+            if (tok.value === "{") braceDepth += 1;
+            else if (tok.value === "}") braceDepth = Math.max(0, braceDepth - 1);
+            continue;
+        }
+        if (tok.type !== "ident" || prev?.value === "." || prev?.value === "?.") {
+            continue;
+        }
+        if (braceDepth === 0 && tok.value === "function" && tokens[i + 1]?.type === "ident") {
+            callees.add(tokens[i + 1].value);
+            continue;
+        }
+        if (
+            braceDepth === 0 &&
+            tok.value === "enum" &&
+            tokens[i + 1]?.type === "ident" &&
+            tokens[i + 2]?.value === "{"
+        ) {
+            topLevelConstObjects.add(tokens[i + 1].value);
+            continue;
+        }
+        if (
+            braceDepth === 0 &&
+            tok.value === "const" &&
+            tokens[i + 1]?.type === "ident" &&
+            tokens[i + 2]?.value === "=" &&
+            tokens[i + 3]?.value === "{"
+        ) {
+            topLevelConstObjects.add(tokens[i + 1].value);
+            continue;
+        }
+        if (
+            tok.value === "const" &&
+            tokens[i + 1]?.type === "ident" &&
+            tokens[i + 2]?.value === "=" &&
+            tokens[i + 3]?.value === "this" &&
+            tokens[i + 4]?.value === "." &&
+            tokens[i + 5]?.value === "configuration" &&
+            (tokens[i + 6]?.value === "." || tokens[i + 6]?.value === "?.") &&
+            tokens[i + 7]?.value === "accessToken"
+        ) {
+            accessTokenConsts.add(tokens[i + 1].value);
+            continue;
+        }
+        if (tok.value === "import") {
+            let j = i + 1;
+            if (
+                tokens[j]?.type === "ident" &&
+                tokens[j].value === "type" &&
+                tokens[j + 1]?.value !== "from"
+            ) {
+                continue;
+            }
+            while (
+                j < tokens.length &&
+                !(tokens[j].type === "ident" && tokens[j].value === "from")
+            ) {
+                if (tokens[j].value === "{") {
+                    j += 1;
+                    while (j < tokens.length && tokens[j].value !== "}") {
+                        if (
+                            tokens[j].type === "ident" &&
+                            tokens[j].value === "type" &&
+                            tokens[j + 1]?.type === "ident" &&
+                            tokens[j + 1].value !== "as"
+                        ) {
+                            j += 2;
+                            if (tokens[j]?.value === "as") j += 2;
+                            if (tokens[j]?.value === ",") j += 1;
+                            continue;
+                        }
+                        if (tokens[j].type === "ident") {
+                            let localName = tokens[j].value;
+                            if (
+                                tokens[j + 1]?.type === "ident" &&
+                                tokens[j + 1].value === "as" &&
+                                tokens[j + 2]?.type === "ident"
+                            ) {
+                                localName = tokens[j + 2].value;
+                                j += 3;
+                            } else {
+                                j += 1;
+                            }
+                            callees.add(localName);
+                            continue;
+                        }
+                        j += 1;
+                    }
+                    if (j < tokens.length) j += 1;
+                    continue;
+                }
+                j += 1;
+            }
+        }
+    }
+    return { callees, accessTokenConsts, topLevelConstObjects };
+}
+
+function findMatchingSquareBracket(relPath, tokens, openIdx) {
+    let depth = 0;
+    for (let j = openIdx; j < tokens.length; j += 1) {
+        if (tokens[j].type === "punct") {
+            if (tokens[j].value === "[") depth += 1;
+            else if (tokens[j].value === "]") {
+                depth -= 1;
+                if (depth === 0) return j;
+            }
+        }
+    }
+    throw new Error(
+        `Security audit failed for ${relPath}: unbalanced "[" bracket.`,
+    );
+}
+
+function isAllowedStaticMemberCall(tokens, memberIdx) {
+    const name = tokens[memberIdx]?.value;
+    const recv = tokens[memberIdx - 2];
+    const beforeRecv = tokens[memberIdx - 3];
+    const isRootIdent =
+        recv?.type === "ident" &&
+        beforeRecv?.value !== "." &&
+        beforeRecv?.value !== "?.";
+
+    if (isObjectPrototypeHasOwnPropertyCall(tokens, memberIdx)) return true;
+    if (isRootIdent && recv.value === "Object") {
+        return name === "assign" || name === "entries" || name === "values";
+    }
+    if (isRootIdent && recv.value === "Array") {
+        return name === "from" || name === "isArray";
+    }
+    if (isRootIdent && recv.value === "Number") {
+        return name === "isNaN";
+    }
+    if (isRootIdent && recv.value === "JSON") {
+        return name === "stringify";
+    }
+    if (isRootIdent && recv.value === "runtime") {
+        return (
+            name === "mapValues" ||
+            name === "parseSseJson" ||
+            name === "canConsumeForm"
+        );
+    }
+    if (
+        name === "open" &&
+        recv?.type === "ident" &&
+        recv.value === "SSEApiResponse" &&
+        tokens[memberIdx - 3]?.value === "." &&
+        tokens[memberIdx - 4]?.type === "ident" &&
+        tokens[memberIdx - 4].value === "runtime"
+    ) {
+        return true;
+    }
+    if (
+        (name === "apiKey" || name === "accessToken") &&
+        recv?.type === "ident" &&
+        recv.value === "configuration" &&
+        tokens[memberIdx - 3]?.value === "." &&
+        tokens[memberIdx - 4]?.type === "ident" &&
+        tokens[memberIdx - 4].value === "this"
+    ) {
+        return true;
+    }
+    return false;
+}
+
+function validateGeneratorManifest(relPath, text) {
+    if (UNSAFE_CONTROL_OR_BIDI.test(text)) {
+        throw new Error(`Manifest ${relPath} contains disallowed control/BiDi chars.`);
+    }
+    for (const line of text.split(/\r?\n/)) {
+        if (line.length === 0) continue;
+        if (!SAFE_GENERATOR_MANIFEST_LINE.test(line)) {
+            throw new Error(
+                `Manifest ${relPath} contains disallowed entry ${JSON.stringify(line)}.`,
+            );
+        }
+    }
+}
+
+function isObjectPrototypeHasOwnPropertyCall(tokens, memberIdx) {
+    return (
+        tokens[memberIdx]?.value === "call" &&
+        tokens[memberIdx - 1]?.value === "." &&
+        tokens[memberIdx - 2]?.type === "ident" &&
+        tokens[memberIdx - 2].value === "hasOwnProperty" &&
+        tokens[memberIdx - 3]?.value === "." &&
+        tokens[memberIdx - 4]?.type === "ident" &&
+        tokens[memberIdx - 4].value === "prototype" &&
+        tokens[memberIdx - 5]?.value === "." &&
+        tokens[memberIdx - 6]?.type === "ident" &&
+        tokens[memberIdx - 6].value === "Object"
+    );
+}
+
 /**
  * Independent zero-dependency lexical audit for generated `.ts` files in Job 2.
  */
@@ -459,10 +820,21 @@ export function lexicalAuditTypeScript(relPath, source) {
     }
 
     const tokens = tokenizeTypeScript(relPath, source);
+    const {
+        callees: declaredOrImportedCallees,
+        accessTokenConsts,
+        topLevelConstObjects,
+    } = scanLexicalDeclarations(tokens);
+    let braceDepth = 0;
 
     for (let i = 0; i < tokens.length; i += 1) {
         const tok = tokens[i];
         const prev = tokens[i - 1];
+
+        if (tok.type === "punct" && tok.value === "{") braceDepth += 1;
+        else if (tok.type === "punct" && tok.value === "}") {
+            braceDepth = Math.max(0, braceDepth - 1);
+        }
 
         // 1. Validate string & template literal contents (URL hosts, __proto__/constructor, literal concatenation).
         if (isStringLikeToken(tok)) {
@@ -501,28 +873,227 @@ export function lexicalAuditTypeScript(relPath, source) {
             continue;
         }
 
+        // 1b. Block dynamic / indirect invocations like `obj[k](...)` or `(fn())(...)`.
+        if (tok.type === "punct" && tok.value === "(") {
+            if (prev?.value === "]" || prev?.value === ")") {
+                throw new Error(
+                    `Security audit failed for ${relPath}: dynamic or indirect call expression "${prev.value}(" is forbidden.`,
+                );
+            }
+        }
+
+        // 1c. Enforce strict bracket rules (block computed property names/destructuring and arbitrary dynamic element access).
+        if (tok.type === "punct" && tok.value === "[") {
+            if (
+                prev?.value === "{" ||
+                prev?.value === "," ||
+                prev?.value === ";"
+            ) {
+                const closeIdx = findMatchingSquareBracket(relPath, tokens, i);
+                if (tokens[closeIdx + 1]?.value === ":") {
+                    const isTsIndexSig =
+                        tokens[i + 1]?.type === "ident" &&
+                        tokens[i + 2]?.value === ":";
+                    if (!isTsIndexSig) {
+                        throw new Error(
+                            `Security audit failed for ${relPath}: computed property name or destructuring is forbidden.`,
+                        );
+                    }
+                }
+            } else if (
+                prev?.value === ")" ||
+                prev?.value === "]" ||
+                isStringLikeToken(prev) ||
+                (prev?.type === "ident" &&
+                    !ARRAY_LITERAL_PREV_KEYWORDS.has(prev.value))
+            ) {
+                const first = tokens[i + 1];
+                const second = tokens[i + 2];
+                const isArrayType = first?.value === "]";
+                const isLiteralIndex =
+                    (isStringLikeToken(first) || first?.type === "number") &&
+                    second?.value === "]";
+                const isKeyofIndex =
+                    first?.type === "ident" && first.value === "keyof";
+                const isCandidateValueIndex =
+                    prev?.type === "ident" &&
+                    prev.value === "value" &&
+                    tokens[i - 2]?.value === "." &&
+                    tokens[i - 3]?.type === "ident" &&
+                    tokens[i - 3].value === "candidate" &&
+                    first?.type === "ident" &&
+                    first.value === "index" &&
+                    second?.value === "]";
+                const isMergeKeyIndex =
+                    prev?.type === "ident" &&
+                    (prev.value === "merged" || prev.value === "mergedItem") &&
+                    first?.type === "ident" &&
+                    first.value === "key" &&
+                    second?.value === "]";
+                const isEnumKeyIndex =
+                    prev?.type === "ident" &&
+                    topLevelConstObjects.has(prev.value) &&
+                    first?.type === "ident" &&
+                    first.value === "key" &&
+                    second?.type === "ident" &&
+                    second.value === "as" &&
+                    tokens[i + 3]?.type === "ident" &&
+                    tokens[i + 3].value === "keyof" &&
+                    tokens[i + 4]?.type === "ident" &&
+                    tokens[i + 4].value === "typeof" &&
+                    tokens[i + 5]?.type === "ident" &&
+                    tokens[i + 5].value === prev.value &&
+                    tokens[i + 6]?.value === "]";
+
+                if (
+                    !isArrayType &&
+                    !isLiteralIndex &&
+                    !isKeyofIndex &&
+                    !isCandidateValueIndex &&
+                    !isMergeKeyIndex &&
+                    !isEnumKeyIndex
+                ) {
+                    throw new Error(
+                        `Security audit failed for ${relPath}: dynamic element access is forbidden.`,
+                    );
+                }
+            }
+        }
+
         if (tok.type !== "ident") continue;
 
-        // 2. Reject prototype / Function-constructor member names anywhere (including after `.`).
+        const isMemberAccess = prev?.value === "." || prev?.value === "?.";
+
+        // 2. Reject prototype / Function-constructor / reflection member names anywhere (including after `.`).
         if (FORBIDDEN_MEMBER_NAMES.has(tok.value)) {
             throw new Error(
                 `Security audit failed for ${relPath}: forbidden construct "${tok.value}".`,
             );
         }
 
-        // 3. Reject `new.target`.
+        // 2b. Enforce member callee allowlist and reject `.call()`/`.apply()`/`.bind()` except `Object.prototype.hasOwnProperty.call`.
+        if (isMemberAccess && FUNCTION_INVOKE_MEMBERS.has(tok.value)) {
+            if (!isObjectPrototypeHasOwnPropertyCall(tokens, i)) {
+                throw new Error(
+                    `Security audit failed for ${relPath}: indirect function invocation ".${tok.value}()" is forbidden.`,
+                );
+            }
+        }
+        const isNewRuntimeCtor =
+            isMemberAccess &&
+            tokens[i - 2]?.type === "ident" &&
+            tokens[i - 2].value === "runtime" &&
+            tokens[i - 3]?.type === "ident" &&
+            tokens[i - 3].value === "new";
+        if (isMemberAccess && tokens[i + 1]?.value === "(" && !isNewRuntimeCtor) {
+            const isThisMethodCall =
+                tokens[i - 2]?.type === "ident" &&
+                tokens[i - 2].value === "this" &&
+                tokens[i - 3]?.value !== "." &&
+                tokens[i - 3]?.value !== "?.";
+            const isAllowedMemberCall =
+                isThisMethodCall ||
+                ALLOWED_INSTANCE_MEMBER_CALLEES.has(tok.value) ||
+                isAllowedStaticMemberCall(tokens, i);
+            if (!isAllowedMemberCall) {
+                throw new Error(
+                    `Security audit failed for ${relPath}: disallowed member call ".${tok.value}()" is forbidden.`,
+                );
+            }
+        }
+
+        // 2c. Prevent variable shadowing of globals/callees and direct initialization of reserved dynamic-index bindings.
         if (
-            tok.value === "new" &&
-            tokens[i + 1]?.value === "." &&
-            tokens[i + 2]?.value === "target"
+            !isMemberAccess &&
+            (tok.value === "const" ||
+                tok.value === "let" ||
+                tok.value === "var" ||
+                (tok.value === "function" && braceDepth > 0)) &&
+            tokens[i + 1]?.type === "ident"
+        ) {
+            const boundName = tokens[i + 1].value;
+            if (
+                (boundName === "key" || boundName === "index") &&
+                tokens[i + 2]?.value === "="
+            ) {
+                throw new Error(
+                    `Security audit failed for ${relPath}: direct initialization of reserved index "${boundName}" is forbidden.`,
+                );
+            }
+            if (
+                (boundName === "merged" || boundName === "mergedItem") &&
+                !(
+                    tok.value === "const" &&
+                    tokens[i + 2]?.value === "=" &&
+                    tokens[i + 3]?.value === "{" &&
+                    tokens[i + 4]?.value === "..."
+                )
+            ) {
+                throw new Error(
+                    `Security audit failed for ${relPath}: unsafe "${boundName}" binding is forbidden.`,
+                );
+            }
+            const isValidAccessTokenDecl =
+                tok.value === "const" &&
+                accessTokenConsts.has(boundName) &&
+                tokens[i + 2]?.value === "=" &&
+                tokens[i + 3]?.value === "this" &&
+                tokens[i + 4]?.value === "." &&
+                tokens[i + 5]?.value === "configuration" &&
+                (tokens[i + 6]?.value === "." || tokens[i + 6]?.value === "?.") &&
+                tokens[i + 7]?.value === "accessToken";
+            if (
+                SHADOW_PROTECTED_IDENTS.has(boundName) ||
+                (!isValidAccessTokenDecl &&
+                    (declaredOrImportedCallees.has(boundName) ||
+                        accessTokenConsts.has(boundName)))
+            ) {
+                throw new Error(
+                    `Security audit failed for ${relPath}: local shadowing of "${boundName}" is forbidden.`,
+                );
+            }
+        }
+
+        if (
+            !isMemberAccess &&
+            (SHADOW_PROTECTED_IDENTS.has(tok.value) ||
+                declaredOrImportedCallees.has(tok.value) ||
+                accessTokenConsts.has(tok.value)) &&
+            (tokens[i + 1]?.value === "=>" ||
+                ((prev?.value === "(" || prev?.value === ",") &&
+                    (tokens[i + 1]?.value === ":" ||
+                        (tokens[i + 1]?.value === "?" && tokens[i + 2]?.value === ":"))))
         ) {
             throw new Error(
-                `Security audit failed for ${relPath}: forbidden meta-property "new.target".`,
+                `Security audit failed for ${relPath}: parameter shadowing of "${tok.value}" is forbidden.`,
             );
         }
 
+        // 3. Reject `new.target` and allowlist `new <Constructor>` targets.
+        if (tok.value === "new" && !isMemberAccess) {
+            const nextTok = tokens[i + 1];
+            if (nextTok?.value === "." && tokens[i + 2]?.value === "target") {
+                throw new Error(
+                    `Security audit failed for ${relPath}: forbidden meta-property "new.target".`,
+                );
+            }
+            const isAllowedBuiltinNew =
+                nextTok?.type === "ident" &&
+                ALLOWED_NEW_CONSTRUCTORS.has(nextTok.value);
+            const isAllowedRuntimeNew =
+                nextTok?.type === "ident" &&
+                nextTok.value === "runtime" &&
+                tokens[i + 2]?.value === "." &&
+                tokens[i + 3]?.type === "ident";
+            if (!isAllowedBuiltinNew && !isAllowedRuntimeNew) {
+                throw new Error(
+                    `Security audit failed for ${relPath}: disallowed constructor invocation "new ${String(nextTok?.value ?? "")}".`,
+                );
+            }
+        }
+
         // 4. Validate `import` declarations, dynamic `import()`, and `import.meta` (whitespace-independent).
-        if (tok.value === "import" && prev?.value !== ".") {
+        if (tok.value === "import" && !isMemberAccess) {
             const after = tokens[i + 1];
             if (after?.value === "(") {
                 throw new Error(
@@ -570,7 +1141,7 @@ export function lexicalAuditTypeScript(relPath, source) {
         }
 
         // 5. Validate `export * from <spec>` and `export [type] { ... } from <spec>` without crossing into function/class bodies.
-        if (tok.value === "export" && prev?.value !== ".") {
+        if (tok.value === "export" && !isMemberAccess) {
             let j = i + 1;
             if (tokens[j]?.value === "*") {
                 j += 1;
@@ -624,11 +1195,44 @@ export function lexicalAuditTypeScript(relPath, source) {
             }
         }
 
-        // 7. Reject forbidden free global identifiers (matching tooling/src/generatedCodeAudit.ts).
-        if (prev?.value !== "." && FORBIDDEN_LEXICAL_GLOBALS.has(tok.value)) {
-            throw new Error(
-                `Security audit failed for ${relPath}: forbidden construct "${tok.value}".`,
-            );
+        // 7. Reject forbidden free global identifiers while exempting local declaration/property-key positions.
+        if (!isMemberAccess && (FORBIDDEN_LEXICAL_GLOBALS.has(tok.value) || UNCONDITIONALLY_FORBIDDEN_IDENTS.has(tok.value))) {
+            const isDeclarationName =
+                !UNCONDITIONALLY_FORBIDDEN_IDENTS.has(tok.value) &&
+                prev?.type === "ident" &&
+                DECLARATION_NAME_PREV_IDENT.has(prev.value);
+            const isPropertyOrParamKey =
+                !UNCONDITIONALLY_FORBIDDEN_IDENTS.has(tok.value) &&
+                (tokens[i + 1]?.value === ":" ||
+                    (tokens[i + 1]?.value === "?" && tokens[i + 2]?.value === ":")) &&
+                (DECLARATION_KEY_PREV_PUNCT.has(prev?.value) ||
+                    (prev?.type === "ident" &&
+                        DECLARATION_KEY_PREV_IDENT.has(prev.value)));
+            if (!isDeclarationName && !isPropertyOrParamKey) {
+                throw new Error(
+                    `Security audit failed for ${relPath}: forbidden construct "${tok.value}".`,
+                );
+            }
+        }
+
+        // 8. Structural identifier callee allowlist (blocks invoking dynamically derived local Function refs).
+        if (
+            !isMemberAccess &&
+            tokens[i + 1]?.value === "(" &&
+            !JS_CONTROL_KEYWORDS.has(tok.value) &&
+            !(prev?.type === "ident" && (prev.value === "new" || METHOD_HEADER_PREV_IDENT.has(prev.value)))
+        ) {
+            const allowedCallee =
+                !FORBIDDEN_LEXICAL_GLOBALS.has(tok.value) &&
+                !UNCONDITIONALLY_FORBIDDEN_IDENTS.has(tok.value) &&
+                (declaredOrImportedCallees.has(tok.value) ||
+                    accessTokenConsts.has(tok.value) ||
+                    ALLOWED_BUILTIN_CALLEES.has(tok.value));
+            if (!allowedCallee) {
+                throw new Error(
+                    `Security audit failed for ${relPath}: calling non-allowlisted identifier "${tok.value}" is forbidden.`,
+                );
+            }
         }
     }
 }
@@ -772,6 +1376,32 @@ function assertAllowedSpecServers(relPath, servers, location) {
     }
 }
 
+function assertSafeSpecSecurityRequirements(relPath, security, location) {
+    if (!Array.isArray(security)) return;
+    for (let idx = 0; idx < security.length; idx += 1) {
+        const req = security[idx];
+        if (!req || typeof req !== "object" || Array.isArray(req)) continue;
+        for (const schemeName of Object.getOwnPropertyNames(req)) {
+            if (SPEC_TEMPLATE_ESCAPE_CHARS.test(schemeName)) {
+                throw new Error(
+                    `Security audit failed for ${relPath}: unsafe security scheme ${JSON.stringify(schemeName)} at ${location}[${idx}].`,
+                );
+            }
+            const scopes = req[schemeName];
+            if (Array.isArray(scopes)) {
+                for (let sIdx = 0; sIdx < scopes.length; sIdx += 1) {
+                    const scope = scopes[sIdx];
+                    if (typeof scope === "string" && SPEC_TEMPLATE_ESCAPE_CHARS.test(scope)) {
+                        throw new Error(
+                            `Security audit failed for ${relPath}: unsafe security scope ${JSON.stringify(scope)} at ${location}[${idx}].${schemeName}[${sIdx}].`,
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
 export function validatePinnedSpecJson(relPath, raw) {
     if (UNSAFE_CONTROL_OR_BIDI.test(raw)) {
         throw new Error(
@@ -862,6 +1492,37 @@ export function validatePinnedSpecJson(relPath, raw) {
                         `Security audit failed for ${relPath}: ${key} contains comment-closing sequence "*/".`,
                     );
                 }
+                if (key === "content" && value && typeof value === "object" && !Array.isArray(value)) {
+                    for (const mediaType of Object.getOwnPropertyNames(value)) {
+                        if (!SAFE_MEDIA_TYPE_PATTERN.test(mediaType)) {
+                            throw new Error(
+                                `Security audit failed for ${relPath}: unsafe media type key ${JSON.stringify(mediaType)}.`,
+                            );
+                        }
+                    }
+                }
+                if (key === "discriminator" && value && typeof value === "object" && !Array.isArray(value)) {
+                    const mapping = value.mapping;
+                    if (mapping && typeof mapping === "object" && !Array.isArray(mapping)) {
+                        for (const mKey of Object.getOwnPropertyNames(mapping)) {
+                            const mVal = mapping[mKey];
+                            if (SPEC_TEMPLATE_ESCAPE_CHARS.test(mKey)) {
+                                throw new Error(
+                                    `Security audit failed for ${relPath}: unsafe discriminator mapping key ${JSON.stringify(mKey)}.`,
+                                );
+                            }
+                            if (typeof mVal === "string") {
+                                const isSafeLocalRef = LOCAL_REF_PATTERN.test(mVal) && !mVal.includes("..");
+                                const isSafeBareSchema = SAFE_SCHEMA_NAME_PATTERN.test(mVal) && !mVal.includes("..");
+                                if (!isSafeLocalRef && !isSafeBareSchema) {
+                                    throw new Error(
+                                        `Security audit failed for ${relPath}: unsafe discriminator mapping value ${JSON.stringify(mVal)}.`,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
             }
             walk(value, depth + 1, !inNameKeyedMap && SPEC_NAME_KEYED_MAPS.has(key));
         }
@@ -870,6 +1531,7 @@ export function validatePinnedSpecJson(relPath, raw) {
     walk(parsed, 0, false);
 
     assertAllowedSpecServers(relPath, parsed.servers, "servers");
+    assertSafeSpecSecurityRequirements(relPath, parsed.security, "security");
     for (const pathKey of Object.getOwnPropertyNames(parsed.paths)) {
         if (
             !SAFE_SPEC_PATH_PATTERN.test(pathKey) ||
@@ -890,6 +1552,11 @@ export function validatePinnedSpecJson(relPath, raw) {
                     relPath,
                     op.servers,
                     `paths[${pathKey}].${method}.servers`,
+                );
+                assertSafeSpecSecurityRequirements(
+                    relPath,
+                    op.security,
+                    `paths[${pathKey}].${method}.security`,
                 );
             }
         }
@@ -1080,11 +1747,11 @@ export function buildPrBody({
         lines.push(`Workflow run: ${runUrl}`, "");
     }
 
-    if (adoptReport) {
-        lines.push(sanitizePrMarkdown(adoptReport.trim()), "");
-    }
     if (sdkCompatReport) {
         lines.push(sanitizePrMarkdown(sdkCompatReport.trim()), "");
+    }
+    if (adoptReport) {
+        lines.push(sanitizePrMarkdown(adoptReport.trim()), "");
     }
 
     let body = lines.join("\n").trimEnd();
@@ -1373,6 +2040,8 @@ export function stageBundle({
         `${JSON.stringify(manifest, null, 2)}\n`,
         "utf8",
     );
+    // Run the exact Job 2 validator before uploading so Job 1 fails fast on any parity gap.
+    validateBundle(bundleDir);
     return manifest;
 }
 
@@ -1443,9 +2112,7 @@ export function validateBundle(bundleDir) {
         } else if (relPath === ".changeset/openapi-adopt.md") {
             validateAutoChangeset(text, semver);
         } else if (relPath.endsWith("/.openapi-generator/FILES")) {
-            if (UNSAFE_CONTROL_OR_BIDI.test(text)) {
-                throw new Error(`Manifest ${relPath} contains disallowed control/BiDi chars.`);
-            }
+            validateGeneratorManifest(relPath, text);
         }
         fileEntries.push({ path: relPath, content });
     }
@@ -1655,6 +2322,18 @@ export async function publishPr({
         );
     }
 
+    let cachedClosedPrs = null;
+    const fetchClosedPrs = async () => {
+        if (cachedClosedPrs !== null) return cachedClosedPrs;
+        const closedRes = await githubRequest(
+            fetchImpl,
+            `${repoApiBase}/pulls?state=closed&head=${encodeURIComponent(`${owner}:${ADOPT_BRANCH}`)}&base=${encodeURIComponent(BASE_BRANCH)}&sort=updated&direction=desc&per_page=10`,
+            githubToken,
+        );
+        cachedClosedPrs = Array.isArray(closedRes.json) ? closedRes.json : [];
+        return cachedClosedPrs;
+    };
+
     if (inspectedRemoteSha) {
         const commitLines = runGit(
             ["log", "--format=%ae|%ce", `HEAD..origin/${ADOPT_BRANCH}`],
@@ -1670,28 +2349,33 @@ export async function publishPr({
             .filter(Boolean);
 
         if (hasHumanCommitsOnBranch(commitLines, touchedFiles)) {
-            const label = openPr
-                ? `Open PR #${openPr.number} on ${ADOPT_BRANCH}`
-                : `Remote branch ${ADOPT_BRANCH}`;
-            logger(
-                `${label} contains maintainer commits; skipping automated force-push.`,
+            if (openPr) {
+                logger(
+                    `Open PR #${openPr.number} on ${ADOPT_BRANCH} contains maintainer commits; skipping automated force-push.`,
+                );
+                return { action: "skipped-human-commits", prNumber: openPr.number };
+            }
+            const closedPrs = await fetchClosedPrs();
+            const matchingClosedPr = closedPrs.find(
+                (pr) => pr?.head?.sha === inspectedRemoteSha,
             );
-            return openPr
-                ? { action: "skipped-human-commits", prNumber: openPr.number }
-                : { action: "skipped-human-commits" };
+            if (matchingClosedPr) {
+                logger(
+                    `Remote branch ${ADOPT_BRANCH} (${inspectedRemoteSha.slice(0, 12)}) is an orphaned branch from closed PR #${matchingClosedPr.number}; recycling branch via --force-with-lease.`,
+                );
+            } else {
+                logger(
+                    `Remote branch ${ADOPT_BRANCH} contains maintainer commits with no closed PR matching ${inspectedRemoteSha.slice(0, 12)}; skipping automated force-push.`,
+                );
+                return { action: "skipped-human-commits" };
+            }
         }
     }
 
     if (!openPr && eventName === "schedule") {
         // 2. Closed-PR circuit breaker on scheduled runs.
-        const closedRes = await githubRequest(
-            fetchImpl,
-            `${repoApiBase}/pulls?state=closed&head=${encodeURIComponent(`${owner}:${ADOPT_BRANCH}`)}&base=${encodeURIComponent(BASE_BRANCH)}&sort=updated&direction=desc&per_page=5`,
-            githubToken,
-        );
-        const latestClosed = Array.isArray(closedRes.json)
-            ? closedRes.json[0] ?? null
-            : null;
+        const closedPrs = await fetchClosedPrs();
+        const latestClosed = closedPrs[0] ?? null;
         if (
             latestClosed &&
             latestClosed.merged_at === null &&
@@ -1978,9 +2662,71 @@ export async function publishPr({
     return { action: pushed ? "published" : "updated", prNumber: openPr.number, draft };
 }
 
+/**
+ * Fast zero-dependency audit of committed generated TypeScript trees and pinned
+ * OpenAPI specs. Designed to run before `npm ci` in CI jobs so tampered trees
+ * fail closed in ~300ms before tests or docs builds can import them.
+ */
+export function auditCommittedTrees(repoRoot) {
+    let tsFilesChecked = 0;
+    let specsChecked = 0;
+
+    for (const specFile of [
+        "tooling/specs/trading-api.json",
+        "tooling/specs/market-data-api.json",
+    ]) {
+        const full = resolve(repoRoot, specFile);
+        assertRegularFile(full, MAX_SPEC_BYTES);
+        validatePinnedSpecJson(specFile, readFileSync(full, "utf8"));
+        specsChecked += 1;
+    }
+
+    const walk = (dir, relBase) => {
+        for (const entry of readdirSync(dir, { withFileTypes: true })) {
+            const rel = `${relBase}/${entry.name}`;
+            const full = resolve(dir, entry.name);
+            const stat = lstatSync(full);
+            if (stat.isSymbolicLink()) {
+                throw new Error(`Refusing symlink in generated tree: ${rel}`);
+            }
+            if (stat.isDirectory()) {
+                if (entry.name === ".openapi-generator") continue;
+                walk(full, rel);
+            } else if (stat.isFile() && entry.name.endsWith(".ts")) {
+                if (rel === "src/trading/runtime.ts" || rel === "src/market-data/runtime.ts") {
+                    continue;
+                }
+                assertRegularFile(full, MAX_TS_BYTES);
+                lexicalAuditTypeScript(rel, readFileSync(full, "utf8"));
+                tsFilesChecked += 1;
+            }
+        }
+    };
+
+    for (const target of ["trading", "market-data"]) {
+        const manifestRel = `src/${target}/.openapi-generator/FILES`;
+        const manifestFull = resolve(repoRoot, manifestRel);
+        if (existsSync(manifestFull)) {
+            assertRegularFile(manifestFull, MAX_TS_BYTES);
+            validateGeneratorManifest(manifestRel, readFileSync(manifestFull, "utf8"));
+        }
+        walk(resolve(repoRoot, "src", target), `src/${target}`);
+    }
+
+    return { tsFilesChecked, specsChecked };
+}
+
 async function main() {
     const command = process.argv[2];
     const repoRoot = dirname(dirname(fileURLToPath(import.meta.url)));
+
+    if (command === "audit-trees") {
+        const { tsFilesChecked, specsChecked } = auditCommittedTrees(repoRoot);
+        console.log(
+            `Zero-dep security audit passed (${tsFilesChecked} generated .ts files, ${specsChecked} pinned specs).`,
+        );
+        return;
+    }
 
     if (command === "stage-bundle") {
         const reportDir = resolve(repoRoot, process.env.REPORT_DIR || ".work/adopt");
@@ -2018,7 +2764,7 @@ async function main() {
     }
 
     throw new Error(
-        `Unknown command "${String(command ?? "")}". Expected "stage-bundle" or "publish-pr".`,
+        `Unknown command "${String(command ?? "")}". Expected "audit-trees", "stage-bundle", or "publish-pr".`,
     );
 }
 

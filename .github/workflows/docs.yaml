@@ -16,11 +16,8 @@ on:
       - ".github/workflows/docs.yaml"
   workflow_dispatch:
 
-# Allow the GITHUB_TOKEN to deploy to Pages and mint an OIDC token for it.
-permissions:
-  contents: read
-  pages: write
-  id-token: write
+# Reset default permissions so each job grants only the minimum scope it needs.
+permissions: {}
 
 # Serialize deploys; don't cancel an in-progress deploy.
 concurrency:
@@ -31,24 +28,31 @@ jobs:
   build:
     name: Build site
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
     env:
       DOCUSAURUS_URL: https://alpacahq.github.io
       DOCUSAURUS_BASE_URL: /alpaca-trade-api-js/
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ">=24.22.1 <25"
           check-latest: true
-          cache: npm
-      - name: Install SDK dependencies
-        run: npm ci
-      - name: Install docs dependencies
-        run: npm --prefix docs ci
+          package-manager-cache: false
+      - name: Audit generated trees and pinned specs (zero-dep)
+        run: node scripts/openapi-drift-guards.mjs audit-trees
+      - name: Install SDK dependencies (ignore lifecycle scripts)
+        run: npm ci --ignore-scripts
+      - name: Install docs dependencies (ignore lifecycle scripts)
+        run: npm --prefix docs ci --ignore-scripts
       - name: Build docs site
         run: npm --prefix docs run build
-      - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5
+      - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
         with:
           path: docs/build
 
@@ -56,10 +60,14 @@ jobs:
     name: Deploy to Pages
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4

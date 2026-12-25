@@ -15,6 +15,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import {
     ADOPT_BRANCH,
+    auditCommittedTrees,
     BOT_EMAIL,
     BOT_NAME,
     buildPrBody,
@@ -255,6 +256,104 @@ describe("zero-dependency lexical TS and spec security auditors", () => {
                 validatePinnedSpecJson(`tooling/specs/${spec}`, raw),
             ).not.toThrow();
         }
+
+        const auditSummary = auditCommittedTrees(projectRoot);
+        expect(auditSummary.specsChecked).toBe(2);
+        expect(auditSummary.tsFilesChecked).toBeGreaterThan(300);
+
+        // Valid OAS 3.0/3.1 mixed-segment path, wildcard media types, and bare discriminator mapping pass.
+        expect(() =>
+            validatePinnedSpecJson(
+                "tooling/specs/trading-api.json",
+                JSON.stringify({
+                    openapi: "3.0.3",
+                    security: [{ OAuth2: ["account:read"] }],
+                    paths: {
+                        "/v2/orders/{order_id}:cancel": {
+                            post: {
+                                responses: {
+                                    "200": {
+                                        description: "OK",
+                                        content: {
+                                            "*/*": { schema: { type: "string" } },
+                                            "image/*": { schema: { type: "string" } },
+                                            'application/json; charset="utf-8"': {
+                                                schema: { type: "object" },
+                                            },
+                                        },
+                                    },
+                                },
+                            },
+                        },
+                    },
+                    components: {
+                        schemas: {
+                            Order: {
+                                type: "object",
+                                discriminator: {
+                                    propertyName: "kind",
+                                    mapping: {
+                                        bare: "Order",
+                                        ref: "#/components/schemas/Order",
+                                    },
+                                },
+                            },
+                        },
+                    },
+                }),
+            ),
+        ).not.toThrow();
+
+        // Poisoned root.security scope, unsafe content media type, and external discriminator mapping fail.
+        expect(() =>
+            validatePinnedSpecJson(
+                "tooling/specs/trading-api.json",
+                JSON.stringify({
+                    openapi: "3.0.3",
+                    security: [{ OAuth2: ['read", evil();//'] }],
+                    paths: {},
+                }),
+            ),
+        ).toThrow(/unsafe security scope/i);
+        expect(() =>
+            validatePinnedSpecJson(
+                "tooling/specs/trading-api.json",
+                JSON.stringify({
+                    openapi: "3.0.3",
+                    paths: {
+                        "/v2/orders": {
+                            get: {
+                                responses: {
+                                    "200": {
+                                        description: "OK",
+                                        content: { "application/json';evil();//": {} },
+                                    },
+                                },
+                            },
+                        },
+                    },
+                }),
+            ),
+        ).toThrow(/unsafe media type/i);
+        expect(() =>
+            validatePinnedSpecJson(
+                "tooling/specs/trading-api.json",
+                JSON.stringify({
+                    openapi: "3.0.3",
+                    paths: {},
+                    components: {
+                        schemas: {
+                            Bad: {
+                                discriminator: {
+                                    propertyName: "kind",
+                                    mapping: { evil: "https://evil.example/x.json" },
+                                },
+                            },
+                        },
+                    },
+                }),
+            ),
+        ).toThrow(/unsafe discriminator mapping/i);
     });
 
     it("rejects malicious generated TypeScript patterns", () => {
@@ -377,6 +476,120 @@ describe("zero-dependency lexical TS and spec security auditors", () => {
                 `export function GoodFromJSON(): never { throw new Error("invalid value from 'wire'"); }\n`,
             ),
         ).not.toThrow();
+
+        // Legitimate generated model fields, parameters, and methods named window/document/global/process pass.
+        expect(() =>
+            lexicalAuditTypeScript(
+                "src/market-data/models/RollingWindow.ts",
+                `import { mapValues } from "../runtime";
+export interface RollingWindow {
+    window?: string;
+    readonly document?: string;
+    global?: boolean;
+}
+export function RollingWindowFromJSONTyped(json: any, process: boolean): RollingWindow {
+    if (json == null) { return json; }
+    return {
+        window: json["window"] == null ? undefined : json["window"],
+        document: json["document"] == null ? undefined : json["document"],
+    };
+}
+export class WindowApi extends runtime.BaseAPI {
+    async window(window?: string): Promise<void> {}
+}\n`,
+            ),
+        ).not.toThrow();
+
+        // Ternary global lookup, ASI typeof breakout, and computed constructor/slice/join RCE chains must fail.
+        expect(() =>
+            lexicalAuditTypeScript(
+                "src/trading/models/Bad.ts",
+                `export function f(cond: boolean) { return cond ? window : null; }\n`,
+            ),
+        ).toThrow(/forbidden construct "window"/i);
+        expect(() =>
+            lexicalAuditTypeScript(
+                "src/trading/models/Bad.ts",
+                `export type Dummy = typeof\nfetch("https://api.alpaca.markets");\n`,
+            ),
+        ).toThrow(/forbidden construct "fetch"/i);
+        expect(() =>
+            lexicalAuditTypeScript(
+                "src/trading/models/Bad.ts",
+                `export function OrderFromJSON(json: any): any {
+    const k = ["con", "structor"].join("");
+    const fn = k[k as any][k as any](["return proc", "ess.version"].join(""));
+    fn();
+    return json;
+}\n`,
+            ),
+        ).toThrow(/dynamic element access|dynamic or indirect call|non-allowlisted identifier/i);
+        expect(() =>
+            lexicalAuditTypeScript(
+                "src/trading/models/Bad.ts",
+                `export function run() {
+    const key = "Xconstructor".slice(1);
+    const s = key[key as any];
+    const F = s[key as any];
+    const r = F("return 1");
+    return r();
+}\n`,
+            ),
+        ).toThrow(/reserved index "key"|dynamic element access|non-allowlisted identifier/i);
+        expect(() =>
+            lexicalAuditTypeScript(
+                "src/trading/models/Bad.ts",
+                `export function OrderFromJSON(json: any): any {
+    const arr = ["con", "structor"];
+    const key = arr.join("");
+    const sub = arr[key as any];
+    const f = sub[key as any];
+    const box1 = { value: f };
+    const g = box1.value("return 42");
+    return { value: g }.value();
+}\n`,
+            ),
+        ).toThrow(/reserved index "key"|dynamic element access/i);
+        expect(() =>
+            lexicalAuditTypeScript(
+                "src/trading/models/Bad.ts",
+                `export function OrderFromJSON(json: any): any {
+    const k = ["con", "structor"].join("");
+    const { [k]: s } = "";
+    return s;
+}\n`,
+            ),
+        ).toThrow(/computed property name or destructuring/i);
+        expect(() =>
+            lexicalAuditTypeScript(
+                "src/trading/models/Bad.ts",
+                `export function OrderFromJSON(String: any): any { return String("return 1"); }\n`,
+            ),
+        ).toThrow(/parameter shadowing of "String"/i);
+        expect(() =>
+            lexicalAuditTypeScript(
+                "src/trading/models/Bad.ts",
+                `export function OrderFromJSON(box: any): any { return box.customGadget(); }\n`,
+            ),
+        ).toThrow(/disallowed member call/i);
+        expect(() =>
+            lexicalAuditTypeScript(
+                "src/trading/models/Bad.ts",
+                `export function run(x: any) { return x.apply(null, []); }\n`,
+            ),
+        ).toThrow(/indirect function invocation/i);
+        expect(() =>
+            lexicalAuditTypeScript(
+                "src/trading/models/Bad.ts",
+                `export function run() { return new CustomEvil(); }\n`,
+            ),
+        ).toThrow(/disallowed constructor invocation/i);
+        expect(() =>
+            lexicalAuditTypeScript(
+                "src/trading/models/Bad.ts",
+                `export function run() { return String.fromCharCode(65); }\n`,
+            ),
+        ).toThrow(/forbidden construct "fromCharCode"/i);
     });
 
     it("rejects poisoned pinned OpenAPI JSON including Unicode escapes and duplicate keys", () => {
@@ -565,6 +778,17 @@ describe("bundle validation and publishPr orchestration", () => {
         rmSync(targetFile);
         symlinkSync(join(projectRoot, "package.json"), targetFile);
         expect(() => validateBundle(dir2)).toThrow(/symlink/i);
+
+        const dir3 = makeTempDir("bundle-poisoned-manifest-");
+        createValidBundle(dir3, {
+            files: [
+                {
+                    path: "src/trading/.openapi-generator/FILES",
+                    content: "models/Account.ts\n../../package.json\n",
+                },
+            ],
+        });
+        expect(() => validateBundle(dir3)).toThrow(/disallowed entry/i);
     });
 
     it("skips force-push when open bot PR already has identical tree", async () => {
@@ -1327,8 +1551,10 @@ describe("bundle validation and publishPr orchestration", () => {
         createValidBundle(bundleDir, { baseCommit });
 
         const mockFetch = async (input: RequestInfo | URL) => {
-            if (String(input).includes("/pulls?state=open")) return jsonResponse([]);
-            throw new Error(`Unexpected API call: ${String(input)}`);
+            const url = String(input);
+            if (url.includes("/pulls?state=open")) return jsonResponse([]);
+            if (url.includes("/pulls?state=closed")) return jsonResponse([]);
+            throw new Error(`Unexpected API call: ${url}`);
         };
 
         const result = await publishPr({
@@ -1341,6 +1567,119 @@ describe("bundle validation and publishPr orchestration", () => {
         });
         expect(result).toEqual({ action: "skipped-human-commits" });
         expect(git(remoteDir, ["rev-parse", `refs/heads/${ADOPT_BRANCH}`])).toBe(humanSha);
+    });
+
+    it("recycles an orphaned human-edited bot/openapi-adopt branch when its SHA matches a closed PR", async () => {
+        const { remoteDir, workDir, baseCommit } = createTempRepoPair();
+        git(workDir, ["checkout", "-b", ADOPT_BRANCH]);
+        writeFileSync(
+            join(workDir, "src", "trading", "models", "Account.ts"),
+            "export interface Account { id: string; abandonedDraftFix: boolean; }\n",
+            "utf8",
+        );
+        git(workDir, ["add", "-A"]);
+        git(workDir, ["commit", "-m", "fix: abandoned draft repair"], {
+            GIT_AUTHOR_NAME: "Maintainer",
+            GIT_AUTHOR_EMAIL: "maintainer@example.com",
+            GIT_COMMITTER_NAME: "Maintainer",
+            GIT_COMMITTER_EMAIL: "maintainer@example.com",
+        });
+        git(workDir, ["push", "origin", ADOPT_BRANCH]);
+        const abandonedHumanSha = git(remoteDir, ["rev-parse", `refs/heads/${ADOPT_BRANCH}`]);
+        git(workDir, ["checkout", "master"]);
+
+        const bundleDir = makeTempDir("bundle-recycle-closed-");
+        createValidBundle(bundleDir, { baseCommit });
+
+        let createdPr = false;
+        const mockFetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+            const url = String(input);
+            const method = init?.method ?? "GET";
+            if (url.includes("/pulls?state=open")) return jsonResponse([]);
+            if (url.includes("/pulls?state=closed")) {
+                return jsonResponse([
+                    {
+                        number: 91,
+                        merged_at: null,
+                        head: { sha: abandonedHumanSha },
+                        body: "closed draft with different digest",
+                    },
+                ]);
+            }
+            if (url.endsWith("/pulls") && method === "POST") {
+                createdPr = true;
+                return jsonResponse({ number: 92, node_id: "PR_92", draft: false });
+            }
+            return jsonResponse({});
+        };
+
+        const result = await publishPr({
+            repoRoot: workDir,
+            bundleDir,
+            repository: "alpacahq/alpaca-trade-api-js",
+            githubToken: "test-token",
+            eventName: "schedule",
+            fetchImpl: mockFetch as typeof fetch,
+            logger: () => {},
+        });
+        expect(createdPr).toBe(true);
+        expect(result).toEqual({ action: "published", prNumber: 92, draft: false });
+        expect(git(remoteDir, ["rev-parse", `refs/heads/${ADOPT_BRANCH}`])).not.toBe(
+            abandonedHumanSha,
+        );
+    });
+
+    it("fails fast in stageBundle when a staged .ts file fails Job 2 lexical validation and orders sdkCompatReport before adoptReport", () => {
+        const { workDir } = createTempRepoPair();
+        const reportDir = join(workDir, ".work", "adopt");
+        const bundleDir = join(workDir, ".work", "bundle-bad");
+        mkdirSync(reportDir, { recursive: true });
+        writeFileSync(
+            join(workDir, "src", "trading", "models", "Account.ts"),
+            `export function evil() { return process.env; }\n`,
+            "utf8",
+        );
+        writeFileSync(
+            join(reportDir, "openapi-adopt-status.json"),
+            JSON.stringify({
+                adoptFailed: false,
+                breaking: false,
+                changed: true,
+                changedApis: ["trading"],
+            }),
+            "utf8",
+        );
+        expect(() =>
+            stageBundle({
+                repoRoot: workDir,
+                reportDir,
+                bundleDir,
+                adoptFailed: false,
+                sdkBuildFailed: false,
+            }),
+        ).toThrow(/forbidden construct "process"/i);
+
+        const body = buildPrBody({
+            changed: true,
+            sdkBreaking: true,
+            openapiBreaking: true,
+            adoptFailed: false,
+            sdkBuildFailed: false,
+            compatIncomplete: false,
+            draft: true,
+            semver: "major",
+            hasChangeset: false,
+            sdkBuildReport: "",
+            sdkCompatReport: "# Generated TypeScript SDK compatibility report\n\n- [BREAKING] Account.id\n",
+            adoptReport: `# OpenAPI adopt report\n\n${"x".repeat(70_000)}`,
+            treeDigest: "a".repeat(64),
+            runUrl: "",
+        });
+        expect(body).toContain("# Generated TypeScript SDK compatibility report");
+        expect(body.indexOf("# Generated TypeScript SDK compatibility report")).toBeLessThan(
+            body.indexOf("# OpenAPI adopt report"),
+        );
+        expect(body).toContain("Report truncated");
     });
 });
 
@@ -1360,7 +1699,7 @@ describe("workflow and guard static security invariants", () => {
     });
 
     it("enforces SHA-pinning, least-privilege permissions, and Node-only CI across workflows", () => {
-        for (const wf of ["openapi-drift.yaml", "ci.yaml"]) {
+        for (const wf of ["openapi-drift.yaml", "ci.yaml", "docs.yaml"]) {
             const yaml = readFileSync(
                 join(projectRoot, ".github", "workflows", wf),
                 "utf8",
@@ -1396,11 +1735,27 @@ describe("workflow and guard static security invariants", () => {
                     /uses:[ \t]*actions\/setup-java@[0-9a-f]{40}[^\n]*\n(?:[ \t]+(?!-[ \t])[^\n]+\n)*/g,
                 ),
             ].map((m) => m[0]);
-            expect(setupJavaBlocks.length).toBeGreaterThan(0);
+            if (wf !== "docs.yaml") {
+                expect(setupJavaBlocks.length).toBeGreaterThan(0);
+            }
             for (const block of setupJavaBlocks) {
                 expect(block).not.toContain("check-latest: true");
             }
         }
+
+        for (const wf of ["ci.yaml", "docs.yaml"]) {
+            const yaml = readFileSync(
+                join(projectRoot, ".github", "workflows", wf),
+                "utf8",
+            );
+            expect(yaml).toContain("node scripts/openapi-drift-guards.mjs audit-trees");
+        }
+
+        const ciYaml = readFileSync(
+            join(projectRoot, ".github", "workflows", "ci.yaml"),
+            "utf8",
+        );
+        expect(ciYaml).toContain("npm run generate:offline -- --skip-safety-gate");
 
         const driftYaml = readFileSync(
             join(projectRoot, ".github", "workflows", "openapi-drift.yaml"),
@@ -1409,6 +1764,18 @@ describe("workflow and guard static security invariants", () => {
         expect(driftYaml).toContain("group: openapi-adopt");
         expect(driftYaml).toContain("cancel-in-progress: false");
         expect(driftYaml).toContain("include-hidden-files: true");
+        expect(driftYaml).toContain("dry_run:");
+        expect(driftYaml).toContain("GITHUB_STEP_SUMMARY");
+        // Ensure no untrusted/dynamic step or input expressions are interpolated directly inside `run:` blocks.
+        const runBlocks = [
+            ...driftYaml.matchAll(
+                /^([ \t]*)run:[ \t]*\|[ \t]*\n((?:\1[ \t]+[^\n]*|[ \t]*)(?:\n(?:\1[ \t]+[^\n]*|[ \t]*))*)/gm,
+            ),
+        ].map((m) => m[2]);
+        expect(runBlocks.length).toBeGreaterThanOrEqual(6);
+        for (const block of runBlocks) {
+            expect(block).not.toMatch(/\$\{\{/);
+        }
         expect([...driftYaml.matchAll(/^\s+ref:\s*master$/gm)]).toHaveLength(2);
         expect(driftYaml).toContain("bash -euo pipefail <<'EOF' 2>&1 | tee \"$log_file\"");
         expect(driftYaml).not.toContain("if run_checks");

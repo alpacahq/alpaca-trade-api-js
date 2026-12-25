@@ -105,4 +105,92 @@ export class EvilApi extends runtime.BaseAPI {
     );
     expect(validHasOwn).toEqual([]);
   });
+
+  it("blocks computed constructor/slice/join RCE chains, local variable calls, indirect .apply/.bind, and disallowed new", () => {
+    const joinChain = auditGeneratedSource(
+      "src/trading/models/Gadget.ts",
+      `export function OrderFromJSON(json: any): any {
+  const k = ["con", "structor"].join("");
+  const fn = k[k as any][k as any](["return proc", "ess.version"].join(""));
+  fn();
+  return json;
+}\n`,
+    );
+    expect(joinChain.some((v) => v.message.includes("dynamic element access"))).toBe(true);
+    expect(joinChain.some((v) => v.message.includes("dynamic or indirect call expression"))).toBe(true);
+    expect(joinChain.some((v) => v.message.includes('calling non-allowlisted identifier "fn"'))).toBe(true);
+
+    const sliceChain = auditGeneratedSource(
+      "src/trading/models/Gadget.ts",
+      `export function run() {
+  const key = "Xconstructor".slice(1);
+  const s = key[key as any];
+  const F = s[key as any];
+  const r = F("return 1");
+  return r();
+}\n`,
+    );
+    expect(sliceChain.some((v) => v.message.includes('calling non-allowlisted identifier "F"'))).toBe(true);
+    expect(sliceChain.some((v) => v.message.includes('calling non-allowlisted identifier "r"'))).toBe(true);
+
+    const reflectionAndApply = auditGeneratedSource(
+      "src/trading/models/Gadget.ts",
+      `export function run(x: any) {
+  const p = Object.getPrototypeOf(x);
+  const s = String.fromCharCode(65);
+  return [p, s, x.apply(null, []), new CustomEvil()];
+}\n`,
+    );
+    expect(reflectionAndApply.some((v) => v.message.includes('".getPrototypeOf"'))).toBe(true);
+    expect(reflectionAndApply.some((v) => v.message.includes('".fromCharCode"'))).toBe(true);
+    expect(reflectionAndApply.some((v) => v.message.includes('".apply()"'))).toBe(true);
+    expect(reflectionAndApply.some((v) => v.message.includes("disallowed constructor invocation"))).toBe(true);
+
+    const validAccessTokenAndWindowField = auditGeneratedSource(
+      "src/trading/apis/AuthApi.ts",
+      `import * as runtime from '../runtime';
+export interface RollingWindow { window?: string; document?: string; }
+export class AuthApi extends runtime.BaseAPI {
+  async go(): Promise<void> {
+    if (this.configuration && this.configuration.accessToken) {
+      const token = this.configuration.accessToken;
+      await token("oauth", ["read"]);
+    }
+  }
+}\n`,
+    );
+    expect(validAccessTokenAndWindowField).toEqual([]);
+
+    const keyMemberBypass = auditGeneratedSource(
+      "src/trading/models/Gadget.ts",
+      `export function OrderFromJSON(json: any): any {
+  const arr = ["con", "structor"];
+  const key = arr.join("");
+  const sub = arr[key as any];
+  const f = sub[key as any];
+  const box1 = { value: f };
+  const g = box1.value("return 42");
+  return { value: g }.value();
+}\n`,
+    );
+    expect(keyMemberBypass.some((v) => v.message.includes("dynamic element access"))).toBe(true);
+
+    const computedDestructure = auditGeneratedSource(
+      "src/trading/models/Gadget.ts",
+      `export function OrderFromJSON(json: any): any {
+  const k = ["con", "structor"].join("");
+  const { [k]: s } = "";
+  return s;
+}\n`,
+    );
+    expect(computedDestructure.some((v) => v.message.includes("computed property name"))).toBe(true);
+
+    const shadowedBuiltin = auditGeneratedSource(
+      "src/trading/models/Gadget.ts",
+      `export function OrderFromJSON(String: any): any {
+  return String("return 1");
+}\n`,
+    );
+    expect(shadowedBuiltin.some((v) => v.message.includes('calling non-allowlisted identifier "String"'))).toBe(true);
+  });
 });

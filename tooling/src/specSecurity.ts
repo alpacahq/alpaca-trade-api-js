@@ -33,10 +33,11 @@ const UNSAFE_CONTROL_OR_BIDI =
   /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/;
 
 const LOCAL_REF_PATTERN = /^#\/[A-Za-z0-9_~./%-]+$/;
+const SAFE_SCHEMA_NAME_PATTERN = /^[A-Za-z0-9_.-]+$/;
 const SAFE_PATH_PATTERN =
-  /^\/(?![/\\])(?:[A-Za-z0-9._~:-]+|\{[A-Za-z0-9_.-]+\})(?:\/(?:[A-Za-z0-9._~:-]+|\{[A-Za-z0-9_.-]+\}))*\/?$/;
+  /^\/(?![/\\])(?:(?:[A-Za-z0-9._~:-]|\{[A-Za-z0-9_.-]+\})+)(?:\/(?:[A-Za-z0-9._~:-]|\{[A-Za-z0-9_.-]+\})+)*\/?$/;
 const SAFE_MEDIA_TYPE_PATTERN =
-  /^[A-Za-z0-9!#$&^_.+-]+\/[A-Za-z0-9!#$&^_.+-]+(?:\s*;\s*[A-Za-z0-9!#$&^_.+-]+=[A-Za-z0-9!#$&^_.+-]+)*$/;
+  /^(?:\*\/\*|[A-Za-z0-9!#$&^_.+-]+\/(?:\*|[A-Za-z0-9!#$&^_.+-]+))(?:\s*;\s*[A-Za-z0-9!#$&^_.+-]+=(?:[A-Za-z0-9!#$&^_.+-]+|"[A-Za-z0-9!#$&^_.+\s/:=,-]+"))*$/;
 const TEMPLATE_ESCAPE_CHARS = /['"`\\]|\$\{|\*\/|[\r\n]/;
 
 const HTTP_METHODS = new Set([
@@ -156,6 +157,24 @@ function assertSafePathKey(pathKey: string, location: string): void {
   }
 }
 
+function assertSafeSecurityRequirements(security: unknown, location: string): void {
+  if (!Array.isArray(security)) return;
+  security.forEach((req, idx) => {
+    const rec = asRecord(req);
+    if (!rec) return;
+    for (const [schemeName, scopes] of Object.entries(rec)) {
+      assertSafeCodegenToken(schemeName, `${location}[${idx}].${schemeName}`);
+      if (Array.isArray(scopes)) {
+        scopes.forEach((scope, sIdx) => {
+          if (typeof scope === "string") {
+            assertSafeCodegenToken(scope, `${location}[${idx}].${schemeName}[${sIdx}]`);
+          }
+        });
+      }
+    }
+  });
+}
+
 export interface SpecSecurityOptions {
   /**
    * When true (default for raw upstream specs), reject maintainer-owned
@@ -266,11 +285,16 @@ export function assertSafeOpenApiSpec(
             if (mapping) {
               for (const [mKey, mVal] of Object.entries(mapping)) {
                 assertSafeCodegenToken(mKey, `${childLocation}.mapping.${mKey}`);
-                if (typeof mVal === "string" && !LOCAL_REF_PATTERN.test(mVal)) {
-                  fail(
-                    `${childLocation}.mapping.${mKey}`,
-                    `discriminator mapping must be a local $ref (#/...), received ${JSON.stringify(mVal)}`,
-                  );
+                if (typeof mVal === "string") {
+                  const isSafeLocalRef = LOCAL_REF_PATTERN.test(mVal) && !mVal.includes("..");
+                  const isSafeBareSchema =
+                    SAFE_SCHEMA_NAME_PATTERN.test(mVal) && !mVal.includes("..");
+                  if (!isSafeLocalRef && !isSafeBareSchema) {
+                    fail(
+                      `${childLocation}.mapping.${mKey}`,
+                      `discriminator mapping must be a local $ref (#/...) or bare schema name, received ${JSON.stringify(mVal)}`,
+                    );
+                  }
                 }
               }
             }
@@ -309,6 +333,7 @@ export function assertSafeOpenApiSpec(
 
   // 2. Root, path, and operation servers + path/operation/parameter/security token checks.
   assertSafeServers(root.servers, `${label}.servers`);
+  assertSafeSecurityRequirements(root.security, `${label}.security`);
 
   for (const [pathKey, rawPathItem] of Object.entries(paths)) {
     const pathLoc = `${label}.paths[${JSON.stringify(pathKey)}]`;
@@ -351,25 +376,7 @@ export function assertSafeOpenApiSpec(
           }
         });
       }
-      if (Array.isArray(op.security)) {
-        op.security.forEach((req, idx) => {
-          const rec = asRecord(req);
-          if (!rec) return;
-          for (const [schemeName, scopes] of Object.entries(rec)) {
-            assertSafeCodegenToken(schemeName, `${opLoc}.security[${idx}].${schemeName}`);
-            if (Array.isArray(scopes)) {
-              scopes.forEach((scope, sIdx) => {
-                if (typeof scope === "string") {
-                  assertSafeCodegenToken(
-                    scope,
-                    `${opLoc}.security[${idx}].${schemeName}[${sIdx}]`,
-                  );
-                }
-              });
-            }
-          }
-        });
-      }
+      assertSafeSecurityRequirements(op.security, `${opLoc}.security`);
     }
   }
 

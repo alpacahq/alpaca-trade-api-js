@@ -5,6 +5,12 @@ on:
     # Weekly Monday 09:15 UTC
     - cron: "15 9 * * 1"
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Preview drift, compatibility diff, and SDK verification without mutating bot/openapi-adopt PR"
+        required: false
+        type: boolean
+        default: false
 
 # Reset default permissions so each job grants only the minimum scope it needs.
 permissions: {}
@@ -179,8 +185,35 @@ jobs:
           SDK_BUILD_FAILED: ${{ steps.sdk_build.outputs.failed == 'true' || steps.sdk_build.outcome == 'failure' }}
         run: node scripts/openapi-drift-guards.mjs stage-bundle
 
+      - name: Write job summary
+        if: always()
+        env:
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run == 'true' }}
+          CHANGED: ${{ steps.adopt.outputs.changed }}
+          ADOPT_FAILED: ${{ steps.adopt.outputs.adopt_failed }}
+          SDK_BUILD_FAILED: ${{ steps.sdk_build.outputs.failed == 'true' || steps.sdk_build.outcome == 'failure' }}
+        run: |
+          {
+            echo "## OpenAPI drift check"
+            echo
+            echo "- **Dry run:** \`${DRY_RUN}\`"
+            echo "- **Changed:** \`${CHANGED}\`"
+            echo "- **Adopt failed:** \`${ADOPT_FAILED}\`"
+            echo "- **SDK build failed:** \`${SDK_BUILD_FAILED}\`"
+            echo
+            for report in \
+              .work/adopt/sdk-build-report.md \
+              .work/adopt/sdk-api-compatibility-report.md \
+              .work/adopt/openapi-adopt-report.md; do
+              if [[ -f "$report" ]]; then
+                head -c 20000 "$report"
+                echo
+              fi
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Upload adopt bundle artifact
-        if: always() && steps.adopt.outputs.changed == 'true'
+        if: always() && steps.adopt.outputs.changed == 'true' && !(github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run == 'true')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: openapi-adopt-bundle
@@ -192,7 +225,7 @@ jobs:
   publish-pr:
     name: Validate bundle and reconcile bot/openapi-adopt PR
     needs: adopt-and-verify
-    if: always() && needs.adopt-and-verify.result != 'cancelled'
+    if: always() && needs.adopt-and-verify.result != 'cancelled' && !(github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

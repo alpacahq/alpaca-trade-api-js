@@ -29,11 +29,16 @@ const FORBIDDEN_GLOBALS: ReadonlySet<string> = new Set([
   "globalThis",
   "global",
   "window",
+  "self",
+  "top",
+  "parent",
+  "frames",
   "document",
   "navigator",
   "Deno",
   "Bun",
   "eval",
+  "arguments",
   "Function",
   "RegExp",
   "Proxy",
@@ -51,6 +56,77 @@ const FORBIDDEN_GLOBALS: ReadonlySet<string> = new Set([
 const FORBIDDEN_MEMBER_NAMES: ReadonlySet<string> = new Set([
   "constructor",
   "__proto__",
+  "getPrototypeOf",
+  "setPrototypeOf",
+  "defineProperty",
+  "defineProperties",
+  "getOwnPropertyDescriptor",
+  "getOwnPropertyDescriptors",
+  "getOwnPropertyNames",
+  "getOwnPropertySymbols",
+  "fromCharCode",
+  "fromCodePoint",
+]);
+
+const ALLOWED_BUILTIN_CALLEES: ReadonlySet<string> = new Set([
+  "encodeURIComponent",
+  "String",
+  "Boolean",
+  "Number",
+  "btoa",
+]);
+
+const ALLOWED_INSTANCE_MEMBER_CALLEES: ReadonlySet<string> = new Set([
+  "value",
+  "get",
+  "has",
+  "append",
+  "push",
+  "map",
+  "filter",
+  "every",
+  "some",
+  "forEach",
+  "includes",
+  "join",
+  "replace",
+  "slice",
+  "substring",
+  "startsWith",
+  "toUpperCase",
+  "toISOString",
+  "getTime",
+]);
+
+const ALLOWED_STATIC_MEMBER_CALLEES: ReadonlySet<string> = new Set([
+  "Object.prototype.hasOwnProperty.call",
+  "Object.assign",
+  "Object.entries",
+  "Object.values",
+  "Array.from",
+  "Array.isArray",
+  "Number.isNaN",
+  "JSON.stringify",
+  "runtime.mapValues",
+  "runtime.parseSseJson",
+  "runtime.canConsumeForm",
+  "runtime.SSEApiResponse.open",
+  "this.configuration.apiKey",
+  "this.configuration?.apiKey",
+  "this.configuration.accessToken",
+  "this.configuration?.accessToken",
+]);
+
+const ALLOWED_NEW_CONSTRUCTORS: ReadonlySet<string> = new Set([
+  "Date",
+  "Headers",
+  "Set",
+  "Map",
+  "TypeError",
+  "Error",
+  "Blob",
+  "FormData",
+  "URLSearchParams",
 ]);
 
 const URL_LIKE_LITERAL = /^(?:https?:\/\/|wss?:\/\/|\/\/)/i;
@@ -222,6 +298,8 @@ export function auditGeneratedSource(file: string, source: string): AuditViolati
   }
 
   const sf = ts.createSourceFile(file, source, ts.ScriptTarget.ES2022, true, ts.ScriptKind.TS);
+  const declaredOrImportedCallees = new Set<string>();
+  const topLevelConstEnums = new Set<string>();
 
   // 2. Top-level statement allowlist (zero import-time side effects).
   for (const stmt of sf.statements) {
@@ -234,6 +312,17 @@ export function auditGeneratedSource(file: string, source: string): AuditViolati
           line,
           message: `disallowed import specifier ${spec.getText(sf)}`,
         });
+      }
+      if (
+        !stmt.importClause?.isTypeOnly &&
+        stmt.importClause?.namedBindings &&
+        ts.isNamedImports(stmt.importClause.namedBindings)
+      ) {
+        for (const el of stmt.importClause.namedBindings.elements) {
+          if (!el.isTypeOnly) {
+            declaredOrImportedCallees.add(el.name.text);
+          }
+        }
       }
       continue;
     }
@@ -254,6 +343,7 @@ export function auditGeneratedSource(file: string, source: string): AuditViolati
       continue;
     }
     if (ts.isEnumDeclaration(stmt)) {
+      topLevelConstEnums.add(stmt.name.text);
       for (const member of stmt.members) {
         if (member.initializer && !isPureLiteralExpression(member.initializer)) {
           violations.push({
@@ -266,6 +356,9 @@ export function auditGeneratedSource(file: string, source: string): AuditViolati
       continue;
     }
     if (ts.isFunctionDeclaration(stmt)) {
+      if (stmt.name) {
+        declaredOrImportedCallees.add(stmt.name.text);
+      }
       continue;
     }
     if (ts.isClassDeclaration(stmt)) {
@@ -315,6 +408,8 @@ export function auditGeneratedSource(file: string, source: string): AuditViolati
             line: lineOf(sf, decl.getStart(sf)),
             message: `top-level const ${decl.name.getText(sf)} must have a pure literal initializer`,
           });
+        } else if (ts.isIdentifier(decl.name)) {
+          topLevelConstEnums.add(decl.name.text);
         }
       }
       continue;
@@ -329,17 +424,147 @@ export function auditGeneratedSource(file: string, source: string): AuditViolati
     });
   }
 
-  // 3. Deep AST walk for dynamic imports, forbidden globals, urlPath, and URL literals.
-  const visit = (node: ts.Node, localBindings: ReadonlySet<string>): void => {
+  // 3. Deep AST walk for dynamic imports, callee allowlists, forbidden globals, urlPath, and URL literals.
+  const isAccessTokenInit = (expr: ts.Expression | undefined): boolean => {
+    if (!expr) return false;
+    const text = expr.getText(sf).replace(/\s+/g, "");
+    return (
+      text === "this.configuration.accessToken" ||
+      text === "this.configuration?.accessToken"
+    );
+  };
+
+  const isSpreadRecordInit = (expr: ts.Expression | undefined): boolean => {
+    if (!expr) return false;
+    let cur = expr;
+    while (ts.isAsExpression(cur) || ts.isParenthesizedExpression(cur)) {
+      cur = cur.expression;
+    }
+    return (
+      ts.isObjectLiteralExpression(cur) &&
+      cur.properties.length === 1 &&
+      ts.isSpreadAssignment(cur.properties[0]!)
+    );
+  };
+
+  interface ScopeState {
+    readonly localBindings: ReadonlySet<string>;
+    readonly varBindings: ReadonlySet<string>;
+    readonly accessTokenBindings: ReadonlySet<string>;
+    readonly safeMergeObjects: ReadonlySet<string>;
+    readonly safeForKeyBinding: boolean;
+  }
+
+  const visit = (node: ts.Node, scope: ScopeState): void => {
     const line = lineOf(sf, node.getStart(sf));
 
-    // Dynamic `import(...)`
-    if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+    if (ts.isWithStatement(node)) {
       violations.push({
         file,
         line,
-        message: "dynamic import() is forbidden in generated code",
+        message: "with statement is forbidden in generated code",
       });
+    }
+
+    if (ts.isComputedPropertyName(node) && !isInsideTypeNode(node)) {
+      violations.push({
+        file,
+        line,
+        message: `computed property name "${node.getText(sf)}" is forbidden in generated code`,
+      });
+    }
+
+    // Structural CallExpression callee allowlist (blocks dynamic/computed invocation & local Function refs).
+    if (ts.isCallExpression(node) && !isInsideTypeNode(node)) {
+      const callee = node.expression;
+      if (callee.kind === ts.SyntaxKind.ImportKeyword) {
+        violations.push({
+          file,
+          line,
+          message: "dynamic import() is forbidden in generated code",
+        });
+      } else if (callee.kind === ts.SyntaxKind.SuperKeyword) {
+        // Allowed for BaseAPI subclasses.
+      } else if (ts.isIdentifier(callee)) {
+        const name = callee.text;
+        const shadowedByLocal =
+          scope.localBindings.has(name) && !scope.accessTokenBindings.has(name);
+        const allowed =
+          !FORBIDDEN_GLOBALS.has(name) &&
+          !shadowedByLocal &&
+          (declaredOrImportedCallees.has(name) ||
+            ALLOWED_BUILTIN_CALLEES.has(name) ||
+            scope.accessTokenBindings.has(name));
+        if (!allowed) {
+          violations.push({
+            file,
+            line,
+            message: `calling non-allowlisted identifier "${name}" is forbidden in generated code`,
+          });
+        }
+      } else if (ts.isPropertyAccessExpression(callee)) {
+        const memberName = callee.name.text;
+        const normalized = callee.getText(sf).replace(/\s+/g, "");
+        const rootIdent = normalized.split(/[.?]/)[0] ?? "";
+        const rootShadowed =
+          (rootIdent === "Object" ||
+            rootIdent === "Array" ||
+            rootIdent === "Number" ||
+            rootIdent === "JSON" ||
+            rootIdent === "runtime") &&
+          scope.localBindings.has(rootIdent);
+
+        const isThisCall =
+          callee.expression.kind === ts.SyntaxKind.ThisKeyword &&
+          !FORBIDDEN_MEMBER_NAMES.has(memberName);
+        const isStaticCall =
+          !rootShadowed && ALLOWED_STATIC_MEMBER_CALLEES.has(normalized);
+        const isInstanceCall = ALLOWED_INSTANCE_MEMBER_CALLEES.has(memberName);
+
+        if (!isThisCall && !isStaticCall && !isInstanceCall) {
+          if (memberName === "call" || memberName === "apply" || memberName === "bind") {
+            violations.push({
+              file,
+              line,
+              message: `indirect function invocation ".${memberName}()" is forbidden in generated code`,
+            });
+          } else {
+            violations.push({
+              file,
+              line,
+              message: `disallowed member call ".${memberName}()" on "${callee.getText(sf)}" in generated code`,
+            });
+          }
+        }
+      } else {
+        violations.push({
+          file,
+          line,
+          message: `dynamic or indirect call expression "${callee.getText(sf)}" is forbidden in generated code`,
+        });
+      }
+    }
+
+    // Structural NewExpression constructor allowlist.
+    if (ts.isNewExpression(node) && !isInsideTypeNode(node)) {
+      const ctor = node.expression;
+      const isAllowedIdent =
+        ts.isIdentifier(ctor) &&
+        ALLOWED_NEW_CONSTRUCTORS.has(ctor.text) &&
+        !scope.localBindings.has(ctor.text);
+      const isAllowedRuntimeCtor =
+        ts.isPropertyAccessExpression(ctor) &&
+        ts.isIdentifier(ctor.expression) &&
+        ctor.expression.text === "runtime" &&
+        !scope.localBindings.has("runtime") &&
+        !FORBIDDEN_MEMBER_NAMES.has(ctor.name.text);
+      if (!isAllowedIdent && !isAllowedRuntimeCtor) {
+        violations.push({
+          file,
+          line,
+          message: `disallowed constructor invocation "new ${ctor.getText(sf)}"`,
+        });
+      }
     }
 
     // Meta-properties (`import.meta`, `new.target`) and regex literals are never emitted.
@@ -358,7 +583,7 @@ export function auditGeneratedSource(file: string, source: string): AuditViolati
       });
     }
 
-    // Prototype / Function-constructor gadget blocks (`.constructor`, `["constructor"]`, `__proto__`).
+    // Prototype / Function-constructor gadget blocks (`.constructor`, `["constructor"]`, `__proto__`, reflection helpers).
     if (ts.isPropertyAccessExpression(node) && FORBIDDEN_MEMBER_NAMES.has(node.name.text)) {
       violations.push({
         file,
@@ -412,7 +637,29 @@ export function auditGeneratedSource(file: string, source: string): AuditViolati
             message: `forbidden element access "[${JSON.stringify(arg.text)}]"`,
           });
         }
-      } else if (!ts.isNumericLiteral(arg) && !ts.isIdentifier(arg)) {
+      } else if (ts.isNumericLiteral(arg)) {
+        // Numeric literal index (e.g. arr[0]) is safe.
+      } else if (ts.isIdentifier(arg)) {
+        const recvText = node.expression.getText(sf).replace(/\s+/g, "");
+        const isSafeIndexAccess =
+          arg.text === "index" &&
+          recvText === "candidate.value" &&
+          !scope.varBindings.has("index");
+        const isSafeKeyAccess =
+          arg.text === "key" &&
+          scope.safeForKeyBinding &&
+          ts.isIdentifier(node.expression) &&
+          ((topLevelConstEnums.has(node.expression.text) &&
+            !scope.localBindings.has(node.expression.text)) ||
+            scope.safeMergeObjects.has(node.expression.text));
+        if (!isSafeIndexAccess && !isSafeKeyAccess) {
+          violations.push({
+            file,
+            line,
+            message: `dynamic element access "${node.getText(sf)}" is forbidden in generated code`,
+          });
+        }
+      } else {
         violations.push({
           file,
           line,
@@ -423,8 +670,8 @@ export function auditGeneratedSource(file: string, source: string): AuditViolati
 
     // Track locally declared parameter/variable names in function scopes so a
     // legitimate model property or parameter never triggers a false positive,
-    // while still checking free global references.
-    let nextBindings = localBindings;
+    // while preventing local shadowing of callees or safe dynamic-index bindings.
+    let nextScope = scope;
     if (
       ts.isFunctionLike(node) ||
       ts.isBlock(node) ||
@@ -432,31 +679,106 @@ export function auditGeneratedSource(file: string, source: string): AuditViolati
       ts.isForOfStatement(node) ||
       ts.isForInStatement(node)
     ) {
-      const added = new Set(localBindings);
+      const added = new Set(scope.localBindings);
+      const addedVars = new Set(scope.varBindings);
+      const addedTokens = new Set(scope.accessTokenBindings);
+      const addedMergeObjs = new Set(scope.safeMergeObjects);
+      let safeKey = scope.safeForKeyBinding;
+
       if (ts.isFunctionLike(node)) {
         for (const param of node.parameters) {
-          if (ts.isIdentifier(param.name)) added.add(param.name.text);
+          if (ts.isIdentifier(param.name)) {
+            added.add(param.name.text);
+            addedTokens.delete(param.name.text);
+            addedMergeObjs.delete(param.name.text);
+            if (param.name.text === "key") safeKey = false;
+          }
+        }
+      }
+      if (ts.isForInStatement(node) && ts.isVariableDeclarationList(node.initializer)) {
+        const isConst = (node.initializer.flags & ts.NodeFlags.Const) !== 0;
+        const decl = node.initializer.declarations[0];
+        const targetIdent = ts.isIdentifier(node.expression) ? node.expression.text : "";
+        if (
+          isConst &&
+          node.initializer.declarations.length === 1 &&
+          decl &&
+          ts.isIdentifier(decl.name) &&
+          decl.name.text === "key" &&
+          topLevelConstEnums.has(targetIdent) &&
+          !added.has(targetIdent)
+        ) {
+          added.add("key");
+          safeKey = true;
+        }
+      }
+      if (ts.isForOfStatement(node) && ts.isVariableDeclarationList(node.initializer)) {
+        const isConst = (node.initializer.flags & ts.NodeFlags.Const) !== 0;
+        const decl = node.initializer.declarations[0];
+        const iterText = node.expression.getText(sf).replace(/\s+/g, "");
+        if (
+          isConst &&
+          node.initializer.declarations.length === 1 &&
+          decl &&
+          ts.isArrayBindingPattern(decl.name) &&
+          decl.name.elements.length >= 1 &&
+          ts.isBindingElement(decl.name.elements[0]!) &&
+          ts.isIdentifier(decl.name.elements[0]!.name) &&
+          decl.name.elements[0]!.name.text === "key" &&
+          iterText.startsWith("Object.entries(") &&
+          !added.has("Object")
+        ) {
+          added.add("key");
+          safeKey = true;
         }
       }
       if (ts.isBlock(node)) {
         for (const s of node.statements) {
           if (ts.isVariableStatement(s)) {
+            const isConst = (s.declarationList.flags & ts.NodeFlags.Const) !== 0;
             for (const d of s.declarationList.declarations) {
-              if (ts.isIdentifier(d.name)) added.add(d.name.text);
+              if (ts.isIdentifier(d.name)) {
+                const varName = d.name.text;
+                added.add(varName);
+                addedVars.add(varName);
+                if (varName === "key") safeKey = false;
+                if (isConst && isAccessTokenInit(d.initializer)) {
+                  addedTokens.add(varName);
+                } else {
+                  addedTokens.delete(varName);
+                }
+                if (
+                  isConst &&
+                  (varName === "merged" || varName === "mergedItem") &&
+                  isSpreadRecordInit(d.initializer)
+                ) {
+                  addedMergeObjs.add(varName);
+                } else {
+                  addedMergeObjs.delete(varName);
+                }
+              }
             }
           } else if (ts.isFunctionDeclaration(s) && s.name) {
             added.add(s.name.text);
+            addedVars.add(s.name.text);
+            if (s.name.text === "key") safeKey = false;
           }
         }
       }
-      nextBindings = added;
+      nextScope = {
+        localBindings: added,
+        varBindings: addedVars,
+        accessTokenBindings: addedTokens,
+        safeMergeObjects: addedMergeObjs,
+        safeForKeyBinding: safeKey,
+      };
     }
 
     if (
       ts.isIdentifier(node) &&
       FORBIDDEN_GLOBALS.has(node.text) &&
       isFreeValueIdentifier(node) &&
-      !nextBindings.has(node.text)
+      !nextScope.localBindings.has(node.text)
     ) {
       violations.push({
         file,
@@ -492,10 +814,16 @@ export function auditGeneratedSource(file: string, source: string): AuditViolati
       checkUrlLiteral(node.text, file, line, violations);
     }
 
-    ts.forEachChild(node, (child) => visit(child, nextBindings));
+    ts.forEachChild(node, (child) => visit(child, nextScope));
   };
 
-  visit(sf, new Set());
+  visit(sf, {
+    localBindings: new Set(),
+    varBindings: new Set(),
+    accessTokenBindings: new Set(),
+    safeMergeObjects: new Set(),
+    safeForKeyBinding: false,
+  });
   return violations;
 }
 

@@ -31,6 +31,8 @@ jobs:
           node-version: ">=24.22.1 <25"
           check-latest: true
           package-manager-cache: false
+      - name: Audit generated trees and pinned specs (zero-dep)
+        run: node scripts/openapi-drift-guards.mjs audit-trees
       - name: Install dependencies (ignore lifecycle scripts)
         run: npm ci --ignore-scripts
       - name: Verify Agent Skill is current
@@ -77,6 +79,8 @@ jobs:
           node-version: ">=24.22.1 <25"
           check-latest: true
           package-manager-cache: false
+      - name: Audit generated trees and pinned specs (zero-dep)
+        run: node scripts/openapi-drift-guards.mjs audit-trees
       - name: Install SDK dependencies (ignore lifecycle scripts)
         run: npm ci --ignore-scripts
       - name: Install docs dependencies (ignore lifecycle scripts)
@@ -109,15 +113,14 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      # `generate:offline` runs the SDK safety gate (typecheck/lint/test/docs)
-      # at the end, so the root deps must be installed too, not just tooling.
-      - name: Install SDK dependencies (ignore lifecycle scripts)
-        run: npm ci --ignore-scripts
+      # `check` and `docs` run the full SDK and docs test suites in parallel,
+      # so this job skips the duplicate safety gate and strictly verifies
+      # AST security and byte-for-byte offline codegen reproduction.
       - name: Install tooling dependencies (ignore lifecycle scripts)
         run: npm --prefix tooling ci --ignore-scripts
       - name: Audit generated code security (AST)
         run: npm --prefix tooling run audit
       - name: Regenerate REST trees from pinned specs (offline)
-        run: npm run generate:offline
+        run: npm run generate:offline -- --skip-safety-gate
       - name: Assert generated trees are unchanged
         run: git diff --exit-code -- src/trading src/market-data

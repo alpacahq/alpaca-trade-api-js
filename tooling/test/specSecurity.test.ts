@@ -185,6 +185,69 @@ describe("assertSafeOpenApiSpec", () => {
     );
     expect(() => assertSafeOpenApiSpec(protoPollute)).toThrow(SpecSecurityError);
   });
+
+  it("validates root-level security requirements and accepts valid OAS 3.0/3.1 path, media-type, and discriminator forms", () => {
+    const badRootSecurity = minimalSpec({
+      security: [{ OAuth2: ['read", evil();//'] }],
+    });
+    expect(() => assertSafeOpenApiSpec(badRootSecurity)).toThrow(SpecSecurityError);
+
+    const validOas3 = minimalSpec({
+      security: [{ OAuth2: ["account:read", "trading"] }],
+      paths: {
+        "/v2/orders/{order_id}:cancel": {
+          post: {
+            operationId: "cancelOrderAction",
+            responses: {
+              "200": {
+                description: "OK",
+                content: {
+                  "*/*": { schema: { type: "string" } },
+                  "image/*": { schema: { type: "string", format: "binary" } },
+                  'application/json; charset="utf-8"': {
+                    schema: { $ref: "#/components/schemas/Account" },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+      components: {
+        schemas: {
+          Account: {
+            type: "object",
+            discriminator: {
+              propertyName: "kind",
+              mapping: {
+                bare: "Account",
+                ref: "#/components/schemas/Account",
+              },
+            },
+            properties: { id: { type: "string" } },
+          },
+        },
+      },
+    });
+    expect(() => assertSafeOpenApiSpec(validOas3)).not.toThrow();
+
+    const badDiscriminatorMapping = minimalSpec({
+      components: {
+        schemas: {
+          Account: {
+            type: "object",
+            discriminator: {
+              propertyName: "kind",
+              mapping: {
+                evil: "https://evil.example/schema.json",
+              },
+            },
+          },
+        },
+      },
+    });
+    expect(() => assertSafeOpenApiSpec(badDiscriminatorMapping)).toThrow(SpecSecurityError);
+  });
 });
 
 describe("fetchSpec hardening", () => {

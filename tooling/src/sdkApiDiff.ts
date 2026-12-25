@@ -51,6 +51,8 @@ interface MethodSig {
   name: string;
   params: ParamSig[];
   returnType: string;
+  httpMethod?: string;
+  urlPath?: string;
 }
 
 interface PropertySig {
@@ -441,6 +443,58 @@ function extractConstEnumObject(expr: ts.Expression, sf: ts.SourceFile): Map<str
   return members;
 }
 
+function extractWireContract(
+  body: ts.Block | undefined,
+): { httpMethod?: string; urlPath?: string } {
+  if (!body) return {};
+  let httpMethod: string | undefined;
+  let urlPath: string | undefined;
+
+  const visit = (node: ts.Node): void => {
+    if (
+      urlPath === undefined &&
+      ts.isVariableDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      node.name.text === "urlPath" &&
+      node.initializer &&
+      (ts.isStringLiteral(node.initializer) ||
+        ts.isNoSubstitutionTemplateLiteral(node.initializer))
+    ) {
+      urlPath = node.initializer.text;
+    }
+
+    if (
+      httpMethod === undefined &&
+      ts.isCallExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      node.expression.expression.kind === ts.SyntaxKind.ThisKeyword &&
+      (node.expression.name.text === "request" ||
+        node.expression.name.text === "requestSse")
+    ) {
+      const firstArg = node.arguments[0];
+      if (firstArg && ts.isObjectLiteralExpression(firstArg)) {
+        for (const prop of firstArg.properties) {
+          if (
+            ts.isPropertyAssignment(prop) &&
+            (ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name)) &&
+            prop.name.text === "method" &&
+            (ts.isStringLiteral(prop.initializer) ||
+              ts.isNoSubstitutionTemplateLiteral(prop.initializer))
+          ) {
+            httpMethod = prop.initializer.text.toUpperCase();
+            break;
+          }
+        }
+      }
+    }
+
+    ts.forEachChild(node, visit);
+  };
+
+  visit(body);
+  return { httpMethod, urlPath };
+}
+
 function extractDeclarations(filePath: string, source: string): FileDeclarations {
   const sf = ts.createSourceFile(filePath, source, ts.ScriptTarget.ES2022, true, ts.ScriptKind.TS);
   const decls: FileDeclarations = {
@@ -476,10 +530,12 @@ function extractDeclarations(filePath: string, source: string): FileDeclarations
         const name = ts.isIdentifier(member.name)
           ? member.name.text
           : printNodeNormalized(member.name, sf);
+        const wire = isApiFile ? extractWireContract(member.body) : {};
         methods.set(name, {
           name,
           params: extractParams(member.parameters, sf),
           returnType: member.type ? printNodeNormalized(member.type, sf) : "any",
+          ...wire,
         });
       }
       decls.classes.set(className, methods);
@@ -573,8 +629,34 @@ function compareMethods(
   oldM: MethodSig,
   newM: MethodSig,
   breaking: SurfaceChange[],
+  additive: SurfaceChange[],
 ): void {
   const symbol = `${owner}.${oldM.name}`;
+  if (
+    oldM.httpMethod !== undefined &&
+    newM.httpMethod !== undefined &&
+    oldM.httpMethod !== newM.httpMethod
+  ) {
+    breaking.push({
+      kind: "breaking",
+      category: "method",
+      symbol,
+      detail: `HTTP method changed from ${oldM.httpMethod} to ${newM.httpMethod}`,
+    });
+  }
+  if (
+    oldM.urlPath !== undefined &&
+    newM.urlPath !== undefined &&
+    oldM.urlPath !== newM.urlPath
+  ) {
+    breaking.push({
+      kind: "breaking",
+      category: "method",
+      symbol,
+      detail: `URL path changed from ${oldM.urlPath} to ${newM.urlPath}`,
+    });
+  }
+
   // Adding a parameter to a previously 0-param `*Api` method shifts `initOverrides`
   // from argument 0 to argument 1 (or removes it from position 0).
   const oldReqCount = oldM.params.length;
@@ -597,6 +679,12 @@ function compareMethods(
       });
       return;
     }
+    additive.push({
+      kind: "additive",
+      category: "method",
+      symbol,
+      detail: `optional parameter(s) appended (${newM.params.slice(oldReqCount).map((p) => `?${p.type}`).join(", ")})`,
+    });
   }
 
   for (let i = 0; i < oldM.params.length; i += 1) {
@@ -609,18 +697,30 @@ function compareMethods(
         symbol,
         detail: `parameter ${i + 1} changed from optional to required`,
       });
-    }
-    if (
-      oP.type !== nP.type &&
-      !isSameTopLevelUnion(oP.type, nP.type) &&
-      !isPureUnionWidening(oP.type, nP.type)
-    ) {
-      breaking.push({
-        kind: "breaking",
+    } else if (!oP.optional && nP.optional) {
+      additive.push({
+        kind: "additive",
         category: "method",
         symbol,
-        detail: `parameter ${i + 1} type changed from ${oP.type} to ${nP.type}`,
+        detail: `parameter ${i + 1} relaxed from required to optional`,
       });
+    }
+    if (oP.type !== nP.type && !isSameTopLevelUnion(oP.type, nP.type)) {
+      if (isPureUnionWidening(oP.type, nP.type)) {
+        additive.push({
+          kind: "additive",
+          category: "method",
+          symbol,
+          detail: `parameter ${i + 1} type widened from ${oP.type} to ${nP.type}`,
+        });
+      } else {
+        breaking.push({
+          kind: "breaking",
+          category: "method",
+          symbol,
+          detail: `parameter ${i + 1} type changed from ${oP.type} to ${nP.type}`,
+        });
+      }
     }
   }
 
@@ -740,7 +840,13 @@ export function compareGeneratedFileMaps(
             detail: "method removed",
           });
         } else {
-          compareMethods(`${scope}:${className}`, oldM, newM, breakingChanges);
+          compareMethods(
+            `${scope}:${className}`,
+            oldM,
+            newM,
+            breakingChanges,
+            additiveChanges,
+          );
         }
       }
       for (const mName of newMethods.keys()) {
@@ -1082,6 +1188,7 @@ export function compareGeneratedFileMaps(
           { name: fnName, params: oldFn.params, returnType: oldFn.returnType },
           { name: fnName, params: newFn.params, returnType: newFn.returnType },
           breakingChanges,
+          additiveChanges,
         );
       }
     }
@@ -1270,6 +1377,51 @@ export function formatAutoChangeset(
     summaryLines.push(
       `Adopt upstream ${apisLabel} OpenAPI updates (${count} additive TypeScript API/model ${noun}).`,
     );
+
+    const priorityOrder: Record<SurfaceChange["category"], number> = {
+      class: 0,
+      method: 1,
+      interface: 2,
+      enum: 3,
+      "enum-member": 4,
+      property: 5,
+      type: 6,
+      function: 7,
+      export: 8,
+    };
+    const highlights: string[] = [];
+    const seen = new Set<string>();
+    const sortedChanges = [...result.additiveChanges].sort(
+      (a, b) =>
+        (priorityOrder[a.category] ?? 99) - (priorityOrder[b.category] ?? 99) ||
+        a.symbol.localeCompare(b.symbol),
+    );
+    for (const change of sortedChanges) {
+      const cleanSymbol = change.symbol
+        .replace(/^src\/(?:trading|market-data):/, "")
+        .replace(/^(?:class|interface|enum|type|const|function):/, "")
+        .replace(/[#<>@[\]()]/g, "")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (!cleanSymbol || seen.has(cleanSymbol)) continue;
+      seen.add(cleanSymbol);
+      const rawDetail = change.detail
+        .replace(/[#<>@[\]()]/g, "")
+        .replace(/\s+/g, " ")
+        .trim();
+      const cleanDetail =
+        rawDetail.length > 160 ? `${rawDetail.slice(0, 157).trimEnd()}...` : rawDetail;
+      highlights.push(
+        cleanDetail ? `- ${cleanSymbol}: ${cleanDetail}` : `- ${cleanSymbol}`,
+      );
+    }
+    const maxHighlights = 8;
+    for (const item of highlights.slice(0, maxHighlights)) {
+      summaryLines.push(item);
+    }
+    if (highlights.length > maxHighlights) {
+      summaryLines.push(`- ... and ${highlights.length - maxHighlights} more`);
+    }
   } else {
     summaryLines.push(
       `Adopt upstream ${apisLabel} OpenAPI runtime updates with no public TypeScript signature changes.`,

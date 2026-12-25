@@ -97,7 +97,72 @@ export interface Order { id: string; expiresAt?: Date; }
     expect(changeset).toContain(
       "Adopt upstream Trading OpenAPI updates (3 additive TypeScript API/model changes).",
     );
+    expect(changeset).toContain("- OrdersApi.listOrders: method added");
+    expect(changeset).toContain("- OrderSide.Sell: enum value 'sell' added");
+    expect(changeset).toContain("- Order.expiresAt: optional property added Date");
     expect(changeset).not.toContain("#");
+  });
+
+  it("classifies method parameter relaxations as minor and HTTP verb or URL path changes as breaking major", () => {
+    const oldParamApi = `import * as runtime from '../runtime';
+export class FooApi extends runtime.BaseAPI {
+  async getFoo(id: string): Promise<void> {}
+}`;
+    const relaxedParamApi = `import * as runtime from '../runtime';
+export class FooApi extends runtime.BaseAPI {
+  async getFoo(id?: string | number): Promise<void> {}
+}`;
+    const relaxedRes = compareGeneratedFileMaps(
+      new Map([["src/trading/apis/FooApi.ts", oldParamApi]]),
+      new Map([["src/trading/apis/FooApi.ts", relaxedParamApi]]),
+    );
+    expect(relaxedRes.breaking).toBe(false);
+    expect(relaxedRes.semver).toBe("minor");
+    expect(relaxedRes.additiveChanges.length).toBe(2);
+    expect(formatAutoChangeset(relaxedRes, ["trading"])).toContain(
+      '"@alpacahq/alpaca-trade-api": minor',
+    );
+
+    const oldWireApi = `import * as runtime from '../runtime';
+export class OrdersApi extends runtime.BaseAPI {
+  async getOrderRaw(): Promise<runtime.ApiResponse<void>> {
+    let urlPath = \`/v2/orders\`;
+    const response = await this.request({ path: urlPath, method: 'GET' });
+    return new runtime.VoidApiResponse(response);
+  }
+}`;
+    const changedMethodWireApi = `import * as runtime from '../runtime';
+export class OrdersApi extends runtime.BaseAPI {
+  async getOrderRaw(): Promise<runtime.ApiResponse<void>> {
+    let urlPath = \`/v2/orders\`;
+    const response = await this.request({ path: urlPath, method: 'POST' });
+    return new runtime.VoidApiResponse(response);
+  }
+}`;
+    const changedPathWireApi = `import * as runtime from '../runtime';
+export class OrdersApi extends runtime.BaseAPI {
+  async getOrderRaw(): Promise<runtime.ApiResponse<void>> {
+    let urlPath = \`/v3/orders\`;
+    const response = await this.request({ path: urlPath, method: 'GET' });
+    return new runtime.VoidApiResponse(response);
+  }
+}`;
+
+    const verbBreak = compareGeneratedFileMaps(
+      new Map([["src/trading/apis/OrdersApi.ts", oldWireApi]]),
+      new Map([["src/trading/apis/OrdersApi.ts", changedMethodWireApi]]),
+    );
+    expect(verbBreak.breaking).toBe(true);
+    expect(verbBreak.semver).toBe("major");
+    expect(verbBreak.breakingChanges[0]?.detail).toContain("HTTP method changed from GET to POST");
+
+    const pathBreak = compareGeneratedFileMaps(
+      new Map([["src/trading/apis/OrdersApi.ts", oldWireApi]]),
+      new Map([["src/trading/apis/OrdersApi.ts", changedPathWireApi]]),
+    );
+    expect(pathBreak.breaking).toBe(true);
+    expect(pathBreak.semver).toBe("major");
+    expect(pathBreak.breakingChanges[0]?.detail).toContain("URL path changed from /v2/orders to /v3/orders");
   });
 
   it("detects 0 -> 1 parameter shift (moving initOverrides) as breaking major", () => {
