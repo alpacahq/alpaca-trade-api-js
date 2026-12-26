@@ -141,11 +141,14 @@ export class RateLimiter {
     }
 
     private scheduleDrain(): void {
-        if (this.timer || this.queue.length === 0) {
+        // Nobody is waiting for a refill, so don't hold the process open for one.
+        // If we're only blocked on concurrency, release() will re-drain.
+        if (this.queue.length === 0 || this.tokens >= 1) {
+            clearTimeout(this.timer);
+            this.timer = undefined;
             return;
         }
-        // If we're only blocked on concurrency, release() will re-drain.
-        if (this.tokens >= 1) {
+        if (this.timer) {
             return;
         }
         const needed = 1 - this.tokens;
@@ -154,11 +157,8 @@ export class RateLimiter {
             this.timer = undefined;
             this.drain();
         }, wait);
-        // Don't keep the process alive just for the limiter (Node only).
-        const timer = this.timer as { unref?: () => void };
-        if (typeof timer.unref === "function") {
-            timer.unref();
-        }
+        // The timer stays ref'd on purpose: it only exists while callers are
+        // queued, and unref'ing it would let Node exit before they are served.
     }
 
     private settle(waiter: Waiter): void {
@@ -177,6 +177,7 @@ export class RateLimiter {
         if (idx !== -1) {
             this.queue.splice(idx, 1);
         }
+        this.scheduleDrain();
         waiter.reject(err);
     }
 }
