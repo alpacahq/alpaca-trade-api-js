@@ -179,6 +179,12 @@ export async function collectBySymbol<T>(
 ): Promise<{ [symbol: string]: T[] }> {
     const out: { [symbol: string]: T[] } = {};
     const cap = options.maxPerSymbol;
+    if (cap !== undefined && cap < 0) {
+        throw new RangeError(`maxPerSymbol must be non-negative, got ${cap}`);
+    }
+    if (cap === 0) {
+        return out;
+    }
     const expected = options.symbols;
     let pageToken: string | undefined ;
     const visitedTokens = new Set<string>();
