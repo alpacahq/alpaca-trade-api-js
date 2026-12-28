@@ -93,8 +93,9 @@ export function assertBreakingSpecRemovalsAllowed(
     breakingItems.length > 0
   ) {
     throw new Error(
-      "Refusing non-interactive adoption with breaking OpenAPI changes. " +
-        "Review these changes and rerun with --allow-breaking (or --allow-breaking-spec-removals) to override:\n" +
+      "Refusing non-interactive adoption with potentially breaking OpenAPI changes. " +
+        "The pre-codegen OpenAPI diff is intentionally conservative (most modified schema properties and operations are flagged). " +
+        "Run interactive `npm run generate` to confirm manually, or rerun with --allow-breaking (or --allow-breaking-spec-removals) to override:\n" +
         breakingItems.map((item) => `  - ${item}`).join("\n"),
     );
   }
@@ -107,6 +108,9 @@ const REPO_ROOT = path.resolve(TOOLING_ROOT, "..");
 const specPath = (target: Target) => path.join(TOOLING_ROOT, "specs", SPEC_FILES[target]!);
 const backupSpecPath = (target: Target) =>
   path.join(TOOLING_ROOT, ".work", "specs-backup", SPEC_FILES[target]!);
+const backupTreeDir = (target: Target) =>
+  path.join(TOOLING_ROOT, ".work", "trees-backup", target);
+const GENERATED_TREE_ENTRIES = ["apis", "models", "index.ts", ".openapi-generator"] as const;
 const overlayPath = (target: Target) =>
   path.join(TOOLING_ROOT, "overlays", `${target}.patch.json`);
 const derivedPath = (target: Target) =>
@@ -174,6 +178,95 @@ export function clearPinnedSpecBackups(
   backupDir: string = path.join(TOOLING_ROOT, ".work", "specs-backup"),
 ): void {
   fs.rmSync(backupDir, { recursive: true, force: true });
+}
+
+export function backupGeneratedTrees(
+  targets: readonly Target[],
+  resolveTreeDir: (t: Target) => string = treeDir,
+  resolveBackupDir: (t: Target) => string = backupTreeDir,
+): void {
+  for (const target of targets) {
+    const srcRoot = resolveTreeDir(target);
+    const dstRoot = resolveBackupDir(target);
+    fs.rmSync(dstRoot, { recursive: true, force: true });
+    fs.mkdirSync(dstRoot, { recursive: true });
+    for (const entry of GENERATED_TREE_ENTRIES) {
+      const src = path.join(srcRoot, entry);
+      if (fs.existsSync(src)) {
+        fs.cpSync(src, path.join(dstRoot, entry), { recursive: true });
+      }
+    }
+  }
+}
+
+export function restoreGeneratedTrees(
+  targets: readonly Target[],
+  resolveTreeDir: (t: Target) => string = treeDir,
+  resolveBackupDir: (t: Target) => string = backupTreeDir,
+): void {
+  for (const target of targets) {
+    const srcRoot = resolveBackupDir(target);
+    if (!fs.existsSync(srcRoot)) continue;
+    const dstRoot = resolveTreeDir(target);
+    fs.mkdirSync(dstRoot, { recursive: true });
+    for (const entry of GENERATED_TREE_ENTRIES) {
+      fs.rmSync(path.join(dstRoot, entry), { recursive: true, force: true });
+    }
+    for (const entry of GENERATED_TREE_ENTRIES) {
+      const src = path.join(srcRoot, entry);
+      if (fs.existsSync(src)) {
+        fs.cpSync(src, path.join(dstRoot, entry), { recursive: true });
+      }
+    }
+  }
+}
+
+export function clearGeneratedTreeBackups(
+  backupDir: string = path.join(TOOLING_ROOT, ".work", "trees-backup"),
+): void {
+  fs.rmSync(backupDir, { recursive: true, force: true });
+}
+
+export function rollbackAdoptedChanges(params: {
+  adoptedTargets: readonly Target[];
+  backedUpTreeTargets: readonly Target[];
+  records: readonly TargetAdoptRecord[];
+  resolveSpec?: (t: Target) => string;
+  resolveSpecBackup?: (t: Target) => string;
+  resolveTreeDir?: (t: Target) => string;
+  resolveTreeBackupDir?: (t: Target) => string;
+  specBackupRoot?: string;
+  treeBackupRoot?: string;
+}): void {
+  const {
+    adoptedTargets,
+    backedUpTreeTargets,
+    records,
+    resolveSpec = specPath,
+    resolveSpecBackup = backupSpecPath,
+    resolveTreeDir = treeDir,
+    resolveTreeBackupDir = backupTreeDir,
+    specBackupRoot = path.join(TOOLING_ROOT, ".work", "specs-backup"),
+    treeBackupRoot = path.join(TOOLING_ROOT, ".work", "trees-backup"),
+  } = params;
+
+  if (adoptedTargets.length > 0) {
+    restorePinnedSpecs(adoptedTargets, resolveSpec, resolveSpecBackup);
+  }
+  if (backedUpTreeTargets.length > 0) {
+    restoreGeneratedTrees(backedUpTreeTargets, resolveTreeDir, resolveTreeBackupDir);
+  }
+
+  const rolledBackTargets = new Set<string>([...adoptedTargets, ...backedUpTreeTargets]);
+  for (const rec of records) {
+    if (rolledBackTargets.has(rec.target)) {
+      rec.changed = false;
+      rec.audited = false;
+    }
+  }
+
+  clearPinnedSpecBackups(specBackupRoot);
+  clearGeneratedTreeBackups(treeBackupRoot);
 }
 
 interface RefreshResult {
@@ -525,6 +618,11 @@ export async function runGenerate(opts: GenerateOptions): Promise<void> {
       `${opts.offline ? " [offline]" : ""}${opts.dryRun ? " [dry-run]" : ""}`,
   );
 
+  if (!opts.dryRun) {
+    clearPinnedSpecBackups();
+    clearGeneratedTreeBackups();
+  }
+
   let jarPath: string | undefined;
   let refresh: RefreshResult;
   try {
@@ -555,6 +653,7 @@ export async function runGenerate(opts: GenerateOptions): Promise<void> {
     ...refresh.fetchFailures,
   ];
   const failedFetchTargets = new Set(refresh.fetchFailures.map((f) => f.target));
+  const backedUpTreeTargets: Target[] = [];
 
   for (const target of targets) {
     if (failedFetchTargets.has(target)) {
@@ -564,6 +663,10 @@ export async function runGenerate(opts: GenerateOptions): Promise<void> {
     // Regenerate every requested target so offline verification and live adoption
     // always produce complete, self-consistent generated trees.
     try {
+      if (!opts.dryRun && !opts.keepFailedAdopt) {
+        backupGeneratedTrees([target]);
+        backedUpTreeTargets.push(target);
+      }
       removedExports.push(...generateTarget(target, opts, jarPath).removedExports);
       const rec = refresh.records.find((r) => r.target === target);
       if (rec && !opts.dryRun) rec.audited = true;
@@ -576,10 +679,16 @@ export async function runGenerate(opts: GenerateOptions): Promise<void> {
       }
       failures.push({ target, message });
       if (!opts.keepFailedAdopt) {
-        if (!opts.dryRun && refresh.adoptedTargets.length > 0) {
-          restorePinnedSpecs(targets);
-          clearPinnedSpecBackups();
-          log("  Restored pinned specs after generation failure.");
+        if (
+          !opts.dryRun &&
+          (refresh.adoptedTargets.length > 0 || backedUpTreeTargets.length > 0)
+        ) {
+          rollbackAdoptedChanges({
+            adoptedTargets: refresh.adoptedTargets,
+            backedUpTreeTargets,
+            records: refresh.records,
+          });
+          log("  Restored adopted pinned specs and generated trees after generation failure.");
         }
         if (resolvedReportDir) {
           writeAdoptReports(resolvedReportDir, refresh.records);
@@ -596,7 +705,10 @@ export async function runGenerate(opts: GenerateOptions): Promise<void> {
   }
 
   if (failures.length > 0) {
-    clearPinnedSpecBackups();
+    if (!opts.dryRun) {
+      clearPinnedSpecBackups();
+      clearGeneratedTreeBackups();
+    }
     printTreeStatus(targets);
     throw new Error(
       `OpenAPI adopt failed for ${failures.map((f) => f.target).join(", ")} (pins and partial output retained): ` +
@@ -604,7 +716,10 @@ export async function runGenerate(opts: GenerateOptions): Promise<void> {
     );
   }
 
-  clearPinnedSpecBackups();
+  if (!opts.dryRun) {
+    clearPinnedSpecBackups();
+    clearGeneratedTreeBackups();
+  }
   safetyGate(removedExports, opts);
   printTreeStatus(targets);
   log("\nDone.");

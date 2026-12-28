@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
     mkdirSync,
     mkdtempSync,
@@ -15,6 +15,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import {
     ADOPT_BRANCH,
+    assertNoDuplicateJsonKeys,
     auditCommittedTrees,
     BOT_EMAIL,
     BOT_NAME,
@@ -28,6 +29,7 @@ import {
     isAllowedStagedPath,
     lexicalAuditTypeScript,
     publishPr,
+    SpecSecurityError,
     stageBundle,
     validateAutoChangeset,
     validateBundle,
@@ -1476,7 +1478,11 @@ describe("bundle validation and publishPr orchestration", () => {
                         number: 89,
                         node_id: "PR_89",
                         draft: true,
-                        title: formatPrTitle({ adoptFailed: false, draft: true }),
+                        title: formatPrTitle({
+                            adoptFailed: false,
+                            sdkBuildFailed: true,
+                            draft: true,
+                        }),
                         body: failingBody,
                         labels: [
                             { name: "openapi-drift" },
@@ -2450,11 +2456,15 @@ export class GoodApi extends runtime.BaseAPI {
             "if: always() && steps.stage_bundle.outcome == 'success' && !(github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run == 'true')",
         );
         expect(driftYaml).toMatch(
-            /SDK_BUILD_FAILED:.*steps\.sdk_compat\.outcome == 'failure'/,
+            /SDK_COMPAT_FAILED:\s*\$\{\{\s*steps\.sdk_compat\.outcome == 'failure'\s*\}\}/,
+        );
+        expect(driftYaml).not.toMatch(
+            /SDK_BUILD_FAILED:.*steps\.sdk_compat\.outcome/,
         );
         expect(driftYaml).toContain(
-            'if [[ "$DRY_RUN" == "true" && ( "$ADOPT_FAILED" == "true" || "$SDK_BUILD_FAILED" == "true" ) ]]; then',
+            'if [[ "$DRY_RUN" == "true" && ( "$ADOPT_FAILED" == "true" || "$SDK_BUILD_FAILED" == "true" || "$SDK_COMPAT_FAILED" == "true" ) ]]; then',
         );
+        expect(driftYaml).toContain("if: steps.download.outcome != 'success'\n");
         expect(driftYaml).toMatch(
             /GH_TOKEN:\s*\$\{\{\s*secrets\.GITHUB_TOKEN\s*\}\}/,
         );
@@ -2633,7 +2643,7 @@ export function AppConfigFromJSONTyped(json: any): AppConfig {
         ).not.toThrow();
     });
 
-    it("fails closed to Draft and drops auto-changeset when runtimeChanged && openapiBreaking or unclassifiedRuntimeFiles is non-empty", () => {
+    it("keeps sdkApiDiff authoritative over openapiBreaking and fails closed to Draft only on unclassifiedRuntimeFiles", () => {
         expect(
             computeDraftDecision({
                 changed: true,
@@ -2645,9 +2655,9 @@ export function AppConfigFromJSONTyped(json: any): AppConfig {
                 unclassifiedRuntimeFiles: [],
             }),
         ).toEqual({
-            draft: true,
+            draft: false,
             compatIncomplete: false,
-            unclassifiedRuntime: true,
+            unclassifiedRuntime: false,
         });
 
         expect(
@@ -2994,5 +3004,584 @@ export class StreamApi extends runtime.BaseAPI {
             action: "skipped-closed-snapshot",
             prNumber: 199,
         });
+    });
+
+    it("assertNoDuplicateJsonKeys fails fast on non-ASCII whitespace and invalid bare tokens without hanging", () => {
+        for (const payload of [
+            '{"a":1,\u00a0"b":2}',
+            '\uFEFF{"a":1}',
+            '{"a":1,\u2028"b":2}',
+            '{"a":1,\u2029"b":2}',
+            '{"a":1\u00a0,"b":2}',
+            '{"a":@bad}',
+        ]) {
+            expect(() => assertNoDuplicateJsonKeys(payload, "test.json")).toThrow(
+                SpecSecurityError,
+            );
+        }
+        expect(() =>
+            assertNoDuplicateJsonKeys(
+                '{"a": -12.34e+5, "b": true, "c": false, "d": null}',
+                "valid.json",
+            ),
+        ).not.toThrow();
+    });
+
+    it("formatPrTitle marks sdkBuildFailed as broken and stageBundle honors sdkCompatFailed even with a partial status file", () => {
+        expect(
+            formatPrTitle({ adoptFailed: false, sdkBuildFailed: true, draft: true }),
+        ).toBe("chore(openapi): adopt upstream OpenAPI specs (broken: needs repair)");
+        expect(
+            formatPrTitle({ adoptFailed: false, sdkBuildFailed: false, draft: true }),
+        ).toBe("chore(openapi): adopt upstream OpenAPI specs (draft: needs review)");
+
+        const { workDir } = createTempRepoPair();
+        const reportDir = join(workDir, ".work", "adopt");
+        const bundleDir = join(workDir, ".work", "bundle");
+        mkdirSync(reportDir, { recursive: true });
+        writeFileSync(
+            join(workDir, "src", "trading", "models", "Account.ts"),
+            "export interface Account { id: string; extra?: string; }\n",
+            "utf8",
+        );
+        writeFileSync(
+            join(reportDir, "candidate-changeset.md"),
+            '---\n"@alpacahq/alpaca-trade-api": minor\n---\n\nAdditive update.\n',
+            "utf8",
+        );
+        writeFileSync(
+            join(reportDir, "openapi-adopt-status.json"),
+            JSON.stringify({
+                adoptFailed: false,
+                breaking: false,
+                changed: true,
+                changedApis: ["trading"],
+            }),
+            "utf8",
+        );
+        writeFileSync(
+            join(reportDir, "sdk-api-compatibility-status.json"),
+            JSON.stringify({
+                breaking: false,
+                semver: "minor",
+                runtimeChanged: false,
+                unclassifiedRuntimeFiles: [],
+            }),
+            "utf8",
+        );
+
+        const manifest = stageBundle({
+            repoRoot: workDir,
+            reportDir,
+            bundleDir,
+            adoptFailed: false,
+            sdkBuildFailed: false,
+            sdkCompatFailed: true,
+        });
+        expect(manifest.sdkBreaking).toBeNull();
+        expect(manifest.semver).toBe("none");
+        expect(manifest.files.some((f) => f.startsWith(".changeset/"))).toBe(false);
+        const validated = validateBundle(bundleDir);
+        expect(validated.compatIncomplete).toBe(true);
+        expect(validated.draft).toBe(true);
+    });
+
+    it("publishPr ignores clean master-sync merge commits on bot/openapi-adopt while protecting edited merges", async () => {
+        const { root, workDir } = createTempRepoPair();
+
+        // 1. Create a bot commit on bot/openapi-adopt.
+        git(workDir, ["checkout", "-b", ADOPT_BRANCH]);
+        writeFileSync(
+            join(workDir, "src", "trading", "models", "Account.ts"),
+            "export interface Account { id: string; v1?: string; }\n",
+            "utf8",
+        );
+        git(workDir, ["add", "src/trading/models/Account.ts"]);
+        git(workDir, [
+            "-c",
+            `user.name=${BOT_NAME}`,
+            "-c",
+            `user.email=${BOT_EMAIL}`,
+            "commit",
+            "-m",
+            "chore(openapi): bot snapshot",
+        ]);
+        git(workDir, ["push", "-u", "origin", ADOPT_BRANCH]);
+
+        // 2. Advance master with an unrelated commit.
+        git(workDir, ["checkout", "master"]);
+        writeFileSync(join(workDir, "README.md"), "# Updated master\n", "utf8");
+        git(workDir, ["add", "README.md"]);
+        git(workDir, ["commit", "-m", "docs: update README on master"]);
+        git(workDir, ["push", "origin", "master"]);
+        const newMasterSha = git(workDir, ["rev-parse", "HEAD"]);
+
+        // 3. Simulate GitHub "Update branch" button: a human-authored clean merge of master into bot/openapi-adopt.
+        git(workDir, ["checkout", ADOPT_BRANCH]);
+        git(workDir, ["merge", "--no-ff", "master", "-m", "Merge branch 'master' into bot/openapi-adopt"]);
+        git(workDir, ["push", "origin", ADOPT_BRANCH]);
+        git(workDir, ["checkout", "master"]);
+
+        // 4. Stage a new candidate bundle based on current master; publishPr should refresh (not skip).
+        const bundleDir = join(root, "bundle-clean-merge");
+        const manifest = createValidBundle(bundleDir, {
+            baseCommit: newMasterSha,
+            files: [
+                {
+                    path: "src/trading/models/Account.ts",
+                    content: "export interface Account { id: string; v2?: string; }\n",
+                },
+            ],
+        });
+
+        let patchedBody = "";
+        const mockFetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+            const url = String(input);
+            const method = init?.method ?? "GET";
+            if (url.includes("/pulls?state=open")) {
+                return jsonResponse([
+                    {
+                        number: 301,
+                        node_id: "PR_301",
+                        draft: false,
+                        title: "chore(openapi): adopt upstream OpenAPI specs",
+                        body: "old",
+                        labels: [{ name: "openapi-drift" }, { name: "openapi-adopt" }],
+                    },
+                ]);
+            }
+            if (method === "PATCH" && url.endsWith("/pulls/301")) {
+                patchedBody = JSON.parse(String(init?.body ?? "{}")).body ?? "";
+                return jsonResponse({ number: 301, node_id: "PR_301", draft: false });
+            }
+            if (url.includes("/labels")) {
+                return jsonResponse([]);
+            }
+            throw new Error(`Unexpected call: ${method} ${url}`);
+        };
+
+        const cleanRes = await publishPr({
+            repoRoot: workDir,
+            bundleDir,
+            repository: "alpacahq/alpaca-trade-api-js",
+            githubToken: "test-token",
+            eventName: "schedule",
+            fetchImpl: mockFetch as typeof fetch,
+            logger: () => {},
+        });
+        expect(cleanRes).toEqual({
+            action: "published",
+            prNumber: 301,
+            draft: false,
+        });
+        expect(patchedBody).toContain(manifest.treeDigest);
+
+        // 5. Now simulate an evil/edited merge commit (human modifies a file during merge).
+        git(workDir, ["checkout", "master"]);
+        writeFileSync(join(workDir, "README.md"), "# Updated master v2\n", "utf8");
+        git(workDir, ["add", "README.md"]);
+        git(workDir, ["commit", "-m", "docs: update README v2"]);
+        git(workDir, ["push", "origin", "master"]);
+        const masterV2 = git(workDir, ["rev-parse", "HEAD"]);
+
+        git(workDir, ["checkout", ADOPT_BRANCH]);
+        git(workDir, ["merge", "--no-commit", "--no-ff", "master"]);
+        writeFileSync(
+            join(workDir, "src", "trading", "models", "Account.ts"),
+            "export interface Account { id: string; manualFix?: string; }\n",
+            "utf8",
+        );
+        git(workDir, ["add", "src/trading/models/Account.ts"]);
+        git(workDir, [
+            "-c",
+            "user.name=Maintainer",
+            "-c",
+            "user.email=maintainer@example.com",
+            "commit",
+            "-m",
+            "Merge master with manual fix",
+        ]);
+        git(workDir, ["push", "origin", ADOPT_BRANCH]);
+        git(workDir, ["checkout", "master"]);
+
+        const bundleV2 = join(root, "bundle-evil-merge");
+        createValidBundle(bundleV2, {
+            baseCommit: masterV2,
+            files: [
+                {
+                    path: "src/trading/models/Account.ts",
+                    content: "export interface Account { id: string; v3?: string; }\n",
+                },
+            ],
+        });
+
+        const logs: string[] = [];
+        const skipRes = await publishPr({
+            repoRoot: workDir,
+            bundleDir: bundleV2,
+            repository: "alpacahq/alpaca-trade-api-js",
+            githubToken: "test-token",
+            eventName: "schedule",
+            fetchImpl: mockFetch as typeof fetch,
+            logger: (msg) => logs.push(msg),
+        });
+        expect(skipRes).toEqual({
+            action: "skipped-human-commits",
+            prNumber: 301,
+        });
+        expect(logs.some((l) => l.startsWith("::warning::") && l.includes("differs from the open PR"))).toBe(
+            true,
+        );
+    });
+
+    it("publishPr fails loudly on adoptFailed/sdkBuildFailed/compatIncomplete even when skipping human commits and logs actionable baseCommit mismatch", async () => {
+        const { root, workDir, baseCommit } = createTempRepoPair();
+
+        // Push a human commit onto bot/openapi-adopt.
+        git(workDir, ["checkout", "-b", ADOPT_BRANCH]);
+        writeFileSync(
+            join(workDir, "src", "trading", "models", "Account.ts"),
+            "export interface Account { id: string; human?: string; }\n",
+            "utf8",
+        );
+        git(workDir, ["add", "src/trading/models/Account.ts"]);
+        git(workDir, ["commit", "-m", "fix: human repair"]);
+        git(workDir, ["push", "-u", "origin", ADOPT_BRANCH]);
+        const humanBranchSha = git(workDir, ["rev-parse", "HEAD"]);
+        git(workDir, ["checkout", "master"]);
+
+        const failureCases: Array<{
+            name: string;
+            bundleOpts: Partial<Parameters<typeof createValidBundle>[1]>;
+            openPrError: RegExp;
+            unmatchedBranchError: RegExp;
+        }> = [
+            {
+                name: "adoptFailed",
+                bundleOpts: { adoptFailed: true },
+                openPrError: /Adopt or SDK build failed.*preserving open PR #302/i,
+                unmatchedBranchError: /Adopt or SDK build failed/i,
+            },
+            {
+                name: "sdkBuildFailed",
+                bundleOpts: { sdkBuildFailed: true },
+                openPrError: /Adopt or SDK build failed.*preserving open PR #302/i,
+                unmatchedBranchError: /Adopt or SDK build failed/i,
+            },
+            {
+                name: "compatIncomplete",
+                bundleOpts: { sdkBreaking: null, semver: "none" },
+                openPrError:
+                    /SDK compatibility classification did not complete.*preserving open PR #302/i,
+                unmatchedBranchError: /SDK compatibility classification did not complete/i,
+            },
+        ];
+
+        for (const testCase of failureCases) {
+            const failingBundle = join(root, `bundle-human-${testCase.name}`);
+            createValidBundle(failingBundle, {
+                baseCommit,
+                files: [
+                    {
+                        path: "src/trading/models/Account.ts",
+                        content: `export interface Account { id: string; broken_${testCase.name}?: string; }\n`,
+                    },
+                ],
+                ...testCase.bundleOpts,
+            });
+
+            // 1. Open PR with human commits: preserves branch, GET-only, fails visibly.
+            const openPrMethods: string[] = [];
+            const openPrFetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+                openPrMethods.push(init?.method ?? "GET");
+                if (String(input).includes("/pulls?state=open")) {
+                    return jsonResponse([
+                        {
+                            number: 302,
+                            node_id: "PR_302",
+                            draft: true,
+                            title: "chore(openapi): adopt upstream OpenAPI specs (draft: needs review)",
+                            body: "human PR",
+                            labels: [],
+                        },
+                    ]);
+                }
+                throw new Error(`Unexpected call (${testCase.name}): ${String(input)}`);
+            };
+
+            await expect(
+                publishPr({
+                    repoRoot: workDir,
+                    bundleDir: failingBundle,
+                    repository: "alpacahq/alpaca-trade-api-js",
+                    githubToken: "test-token",
+                    eventName: "schedule",
+                    fetchImpl: openPrFetch as typeof fetch,
+                    logger: () => {},
+                }),
+            ).rejects.toThrow(testCase.openPrError);
+            expect(openPrMethods.every((m) => m === "GET")).toBe(true);
+            expect(git(workDir, ["rev-parse", `origin/${ADOPT_BRANCH}`])).toBe(humanBranchSha);
+
+            // 2. Unmatched pre-PR human branch (no open PR): preserves branch, GET-only, fails visibly.
+            const noOpenPrMethods: string[] = [];
+            const noOpenPrFetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+                noOpenPrMethods.push(init?.method ?? "GET");
+                if (String(input).includes("/pulls?state=open")) return jsonResponse([]);
+                if (String(input).includes("/pulls?state=closed")) return jsonResponse([]);
+                throw new Error(`Unexpected call (${testCase.name}): ${String(input)}`);
+            };
+            await expect(
+                publishPr({
+                    repoRoot: workDir,
+                    bundleDir: failingBundle,
+                    repository: "alpacahq/alpaca-trade-api-js",
+                    githubToken: "test-token",
+                    eventName: "schedule",
+                    fetchImpl: noOpenPrFetch as typeof fetch,
+                    logger: () => {},
+                }),
+            ).rejects.toThrow(testCase.unmatchedBranchError);
+            expect(noOpenPrMethods.every((m) => m === "GET")).toBe(true);
+            expect(git(workDir, ["rev-parse", `origin/${ADOPT_BRANCH}`])).toBe(humanBranchSha);
+        }
+
+        // Actionable baseCommit mismatch logs ::error:: with re-run instructions.
+        const staleLogs: string[] = [];
+        const staleBundle = join(root, "bundle-stale-base");
+        createValidBundle(staleBundle, {
+            baseCommit: "0000000000000000000000000000000000000000",
+        });
+        const noOpenPrFetch = async (input: RequestInfo | URL) => {
+            if (String(input).includes("/pulls?state=open")) return jsonResponse([]);
+            if (String(input).includes("/pulls?state=closed")) return jsonResponse([]);
+            throw new Error(`Unexpected call: ${String(input)}`);
+        };
+        await expect(
+            publishPr({
+                repoRoot: workDir,
+                bundleDir: staleBundle,
+                repository: "alpacahq/alpaca-trade-api-js",
+                githubToken: "test-token",
+                eventName: "schedule",
+                fetchImpl: noOpenPrFetch as typeof fetch,
+                logger: (m) => staleLogs.push(m),
+            }),
+        ).rejects.toThrow(/gh workflow run openapi-drift\.yaml/i);
+        expect(staleLogs.some((l) => l.startsWith("::error::") && l.includes("Publication base mismatch"))).toBe(
+            true,
+        );
+    });
+
+    it("publishPr fails loudly on compatIncomplete even when skipping closed-snapshot or unchanged scheduled PRs", async () => {
+        // 1. skipped-closed-snapshot with sdkBreaking: null (compatIncomplete: true)
+        const {
+            root: closedRoot,
+            workDir: closedWorkDir,
+            baseCommit: closedBase,
+        } = createTempRepoPair();
+        const closedBundle = join(closedRoot, "bundle-closed-compat");
+        const closedManifest = createValidBundle(closedBundle, {
+            baseCommit: closedBase,
+            sdkBreaking: null,
+            semver: "none",
+            files: [
+                {
+                    path: "src/trading/models/Account.ts",
+                    content: "export interface Account { id: string; compatClosed?: string; }\n",
+                },
+            ],
+        });
+        const closedBody = buildPrBody({
+            changed: true,
+            sdkBreaking: null,
+            openapiBreaking: false,
+            adoptFailed: false,
+            sdkBuildFailed: false,
+            compatIncomplete: true,
+            draft: true,
+            semver: "none",
+            hasChangeset: false,
+            sdkBuildReport: "",
+            adoptReport: "",
+            sdkCompatReport: "",
+            treeDigest: closedManifest.treeDigest,
+            runUrl: "",
+        });
+        const closedMethods: string[] = [];
+        const closedLogs: string[] = [];
+        const closedFetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+            closedMethods.push(init?.method ?? "GET");
+            const url = String(input);
+            if (url.includes("/pulls?state=open")) return jsonResponse([]);
+            if (url.includes("/pulls?state=closed")) {
+                return jsonResponse([
+                    { number: 303, merged_at: null, body: closedBody },
+                ]);
+            }
+            throw new Error(`Unexpected API call: ${url}`);
+        };
+        await expect(
+            publishPr({
+                repoRoot: closedWorkDir,
+                bundleDir: closedBundle,
+                repository: "alpacahq/alpaca-trade-api-js",
+                githubToken: "test-token",
+                eventName: "schedule",
+                fetchImpl: closedFetch as typeof fetch,
+                logger: (m) => closedLogs.push(m),
+            }),
+        ).rejects.toThrow(/SDK compatibility classification did not complete/i);
+        expect(closedLogs.some((l) => l.includes("skipping duplicate scheduled PR"))).toBe(true);
+        expect(closedMethods.every((m) => m === "GET")).toBe(true);
+        expect(
+            git(closedWorkDir, ["ls-remote", "--heads", "origin", ADOPT_BRANCH]),
+        ).toBe("");
+
+        // 2. noop-unchanged-pr with sdkBreaking: null (compatIncomplete: true)
+        const {
+            root: noopRoot,
+            workDir: noopWorkDir,
+            baseCommit: noopBase,
+        } = createTempRepoPair();
+        const compatContent = "export interface Account { id: string; compatNoop?: string; }\n";
+        git(noopWorkDir, ["checkout", "-b", ADOPT_BRANCH]);
+        writeFileSync(
+            join(noopWorkDir, "src", "trading", "models", "Account.ts"),
+            compatContent,
+            "utf8",
+        );
+        git(noopWorkDir, ["add", "-A"]);
+        git(noopWorkDir, ["commit", "-m", "chore(openapi): adopt upstream OpenAPI specs"], {
+            GIT_AUTHOR_NAME: BOT_NAME,
+            GIT_AUTHOR_EMAIL: BOT_EMAIL,
+            GIT_COMMITTER_NAME: BOT_NAME,
+            GIT_COMMITTER_EMAIL: BOT_EMAIL,
+        });
+        git(noopWorkDir, ["push", "origin", ADOPT_BRANCH]);
+        const noopRemoteSha = git(noopWorkDir, ["rev-parse", "HEAD"]);
+        git(noopWorkDir, ["checkout", "master"]);
+
+        const noopBundle = join(noopRoot, "bundle-noop-compat");
+        const noopManifest = createValidBundle(noopBundle, {
+            baseCommit: noopBase,
+            sdkBreaking: null,
+            semver: "none",
+            files: [{ path: "src/trading/models/Account.ts", content: compatContent }],
+        });
+        const noopBody = buildPrBody({
+            changed: true,
+            sdkBreaking: null,
+            openapiBreaking: false,
+            adoptFailed: false,
+            sdkBuildFailed: false,
+            compatIncomplete: true,
+            draft: true,
+            semver: "none",
+            hasChangeset: false,
+            sdkBuildReport: "",
+            adoptReport: "",
+            sdkCompatReport: "",
+            treeDigest: noopManifest.treeDigest,
+            runUrl: "https://github.com/alpacahq/alpaca-trade-api-js/actions/runs/304",
+        });
+        const noopMethods: string[] = [];
+        const noopLogs: string[] = [];
+        const noopFetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+            noopMethods.push(init?.method ?? "GET");
+            const url = String(input);
+            if (url.includes("/pulls?state=open")) {
+                return jsonResponse([
+                    {
+                        number: 304,
+                        node_id: "PR_304",
+                        draft: true,
+                        title: formatPrTitle({
+                            adoptFailed: false,
+                            sdkBuildFailed: false,
+                            draft: true,
+                        }),
+                        body: noopBody,
+                        labels: [
+                            { name: "openapi-drift" },
+                            { name: "openapi-adopt" },
+                        ],
+                    },
+                ]);
+            }
+            throw new Error(`Unexpected API call: ${url}`);
+        };
+        await expect(
+            publishPr({
+                repoRoot: noopWorkDir,
+                bundleDir: noopBundle,
+                repository: "alpacahq/alpaca-trade-api-js",
+                githubToken: "test-token",
+                eventName: "schedule",
+                runUrl: "https://github.com/alpacahq/alpaca-trade-api-js/actions/runs/305",
+                fetchImpl: noopFetch as typeof fetch,
+                logger: (m) => noopLogs.push(m),
+            }),
+        ).rejects.toThrow(/SDK compatibility classification did not complete/i);
+        expect(
+            noopLogs.some((l) => l.includes("skipping redundant PR body and label updates")),
+        ).toBe(true);
+        expect(noopMethods.every((m) => m === "GET")).toBe(true);
+        expect(git(noopWorkDir, ["rev-parse", `origin/${ADOPT_BRANCH}`])).toBe(noopRemoteSha);
+    });
+
+    it("openapi-drift workflow sdk_build EXIT cleanup trap preserves exit 0 on success and non-zero on failure", () => {
+        const workflow = readFileSync(
+            join(projectRoot, ".github", "workflows", "openapi-drift.yaml"),
+            "utf8",
+        );
+        const startMarker = "bash -euo pipefail <<'EOF' 2>&1 | tee \"$log_file\"\n";
+        const startIdx = workflow.indexOf(startMarker);
+        expect(startIdx).toBeGreaterThan(-1);
+        const afterStart = workflow.slice(startIdx + startMarker.length);
+        const endIdx = afterStart.indexOf("\n          EOF");
+        expect(endIdx).toBeGreaterThan(-1);
+        const block = afterStart
+            .slice(0, endIdx)
+            .replace(/^ {10}/gm, "");
+
+        const runBlock = (opts: { hasChangeset: boolean; failAtLint?: boolean }) => {
+            const tempWork = makeTempDir("sdk-build-trap-");
+            const markerFile = join(tempWork, "cleaned-paths.log");
+            const stubs = [
+                `npm() { if [[ "$*" == "run lint" && "${opts.failAtLint ? "1" : "0"}" == "1" ]]; then return 7; fi; return 0; }`,
+                "git() { return 0; }",
+                'node() { echo "trading"; }',
+                "cp() { return 0; }",
+                "diff() { return 0; }",
+                `mktemp() { echo "${tempWork}/before-dir"; }`,
+                `rm() { echo "$*" >> "${markerFile}"; return 0; }`,
+            ].join("\n");
+            const script = block.replace(
+                '[[ -f ".work/adopt/candidate-changeset.md" ]]',
+                opts.hasChangeset ? "true" : "false",
+            );
+            const res = spawnSync("bash", ["-euo", "pipefail"], {
+                input: `${stubs}\n${script}\n`,
+                encoding: "utf8",
+            });
+            const cleaned = readFileSync(markerFile, "utf8");
+            return { status: res.status, stderr: res.stderr, cleaned };
+        };
+
+        // 1. Success with candidate changeset: exits 0 and removes before_dir.
+        const okWithCs = runBlock({ hasChangeset: true });
+        expect(okWithCs.status, okWithCs.stderr).toBe(0);
+        expect(okWithCs.cleaned).toContain("before-dir");
+
+        // 2. Success without candidate changeset: exits 0 (empty tmp_cs must not flip status to 1).
+        const okWithoutCs = runBlock({ hasChangeset: false });
+        expect(okWithoutCs.status, okWithoutCs.stderr).toBe(0);
+        expect(okWithoutCs.cleaned).toContain("before-dir");
+
+        // 3. Failure during verification: preserves non-zero exit code 7 and still runs EXIT cleanup.
+        const failMidRun = runBlock({ hasChangeset: true, failAtLint: true });
+        expect(failMidRun.status).toBe(7);
+        expect(failMidRun.cleaned).toContain("before-dir");
     });
 });

@@ -278,7 +278,7 @@ tooling/
 
 1. Run `npm run generate -- --dry-run --yes` and review the write-free spec diff,
    overlay projection, and projected orphan risks.
-2. Run `npm run generate` and confirm interactively to adopt the new pinned spec. For automation, `--yes` is allowed only when no breaking spec changes are detected; after explicit owner approval of breaking changes, add `--allow-breaking` (or its legacy alias `--allow-breaking-spec-removals`).
+2. Run `npm run generate` and confirm interactively to adopt the new pinned spec (the normal maintainer flow). For non-interactive CLI runs (`--yes`), pre-codegen `specDiff` intentionally matches `alpaca-java`'s conservative OpenAPI rules (flagging any modified schema property or modified operation beyond pure enum/composition widening as potentially breaking), so `--yes` without `--allow-breaking` only passes on pure additions; after explicit owner approval, pass `--allow-breaking` (or its legacy alias `--allow-breaking-spec-removals`). In automated CI drift runs, post-codegen `sdkApiDiff` is the authoritative TypeScript SDK compatibility gate.
 3. If generation fails with `OverlayDriftError`, the upstream spec moved a path an
    overlay targets — update the overlay in `overlays/` and re-run.
 4. Review the orphan report; update hand-written references if a symbol was

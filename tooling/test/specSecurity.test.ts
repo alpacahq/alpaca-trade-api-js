@@ -3,7 +3,11 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { fetchSpec } from "../src/fetchSpecs.js";
-import { assertSafeOpenApiSpec, SpecSecurityError } from "../src/specSecurity.js";
+import {
+  assertNoDuplicateJsonKeys,
+  assertSafeOpenApiSpec,
+  SpecSecurityError,
+} from "../src/specSecurity.js";
 
 const TOOLING_ROOT = path.resolve(import.meta.dirname, "..");
 
@@ -352,5 +356,34 @@ describe("fetchSpec hardening", () => {
       fetchSpec("trading-api.json", { fetchImpl: dupKeyFetch, retryDelayMs: 1, maxAttempts: 3 }),
     ).rejects.toThrow(/duplicate JSON object key/i);
     expect(dupKeyCalls).toBe(1);
+
+    expect(() =>
+      assertNoDuplicateJsonKeys('\uFEFF{"openapi":"3.0.3","paths":{}}', "bom.json"),
+    ).toThrow(SpecSecurityError);
+
+    for (const badPayload of [
+      '{"openapi":"3.0.3",\u00a0"paths":{}}',
+      '{"openapi":"3.0.3",\uFEFF"paths":{}}',
+      '{"openapi":"3.0.3",\u2028"paths":{}}',
+      '{"openapi":1\u00a0,"paths":{}}',
+      '{"openapi":@invalid,"paths":{}}',
+    ]) {
+      expect(() => assertNoDuplicateJsonKeys(badPayload, "test.json")).toThrow(
+        SpecSecurityError,
+      );
+      let calls = 0;
+      const badWhitespaceFetch = (async () => {
+        calls += 1;
+        return new Response(badPayload, { status: 200 });
+      }) as typeof fetch;
+      await expect(
+        fetchSpec("trading-api.json", {
+          fetchImpl: badWhitespaceFetch,
+          retryDelayMs: 1,
+          maxAttempts: 3,
+        }),
+      ).rejects.toThrow(/unexpected character/i);
+      expect(calls).toBe(1);
+    }
   });
 });

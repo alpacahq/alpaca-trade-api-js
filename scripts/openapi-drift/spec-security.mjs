@@ -178,7 +178,19 @@ export function assertNoDuplicateJsonKeys(raw, label = "OpenAPI spec") {
             }
             continue;
         }
-        while (i < len && !/[\s,}\]:]/.test(raw[i] ?? "")) {
+        if (
+            ch !== "-" &&
+            ch !== "t" &&
+            ch !== "f" &&
+            ch !== "n" &&
+            (ch === undefined || ch < "0" || ch > "9")
+        ) {
+            fail(
+                label,
+                `unexpected character ${JSON.stringify(ch)} at offset ${i}`,
+            );
+        }
+        while (i < len && /[-0-9eE.+a-z]/.test(raw[i] ?? "")) {
             i += 1;
         }
     }

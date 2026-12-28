@@ -8,6 +8,7 @@ import {
     isTrackedInGitRef,
     readTextIfExists,
     runGit,
+    tryRunGit,
     validateBundle,
 } from "./bundle.mjs";
 import {
@@ -67,11 +68,11 @@ export function extractTreeDigestMarker(body) {
 }
 
 /**
- * @param {{ adoptFailed: boolean; draft: boolean }} opts
+ * @param {{ adoptFailed: boolean; sdkBuildFailed?: boolean; draft: boolean }} opts
  * @returns {string}
  */
-export function formatPrTitle({ adoptFailed, draft }) {
-    if (adoptFailed) {
+export function formatPrTitle({ adoptFailed, sdkBuildFailed = false, draft }) {
+    if (adoptFailed || sdkBuildFailed) {
         return "chore(openapi): adopt upstream OpenAPI specs (broken: needs repair)";
     }
     if (draft) {
@@ -149,7 +150,7 @@ export function buildPrBody({
     if (unclassifiedRuntime) {
         lines.push(
             "> [!WARNING]",
-            "> Shipped runtime JavaScript changed in files with unclassified runtime diffs or alongside upstream OpenAPI breaking contract changes. Held as a **draft** for manual review without an auto-changeset.",
+            "> Shipped runtime JavaScript changed in files with unclassified runtime diffs. Held as a **draft** for manual review without an auto-changeset.",
             "",
         );
     }
@@ -246,6 +247,125 @@ export function hasHumanCommitsOnBranch(commitLines, touchedFiles) {
         }
     }
     return false;
+}
+
+/**
+ * Detect a pure, conflict-free merge commit that only brings in commits from
+ * `HEAD` (`master`), such as clicking GitHub's "Update branch" button. Any
+ * conflict resolution or manual edit produces a different tree SHA than
+ * `git merge-tree --write-tree` and remains protected as a human commit.
+ *
+ * @param {string} repoRoot
+ * @param {string} commitSha
+ * @param {readonly string[]} parents
+ * @returns {boolean}
+ */
+function isCleanMasterSyncMerge(repoRoot, commitSha, parents) {
+    if (parents.length !== 2) return false;
+    const p1 = parents[0] ?? "";
+    const p2 = parents[1] ?? "";
+    if (!GIT_COMMIT_SHA.test(p1) || !GIT_COMMIT_SHA.test(p2)) return false;
+
+    const p1InMaster = tryRunGit(["merge-base", "--is-ancestor", p1, "HEAD"], {
+        cwd: repoRoot,
+    }).ok;
+    const p2InMaster = tryRunGit(["merge-base", "--is-ancestor", p2, "HEAD"], {
+        cwd: repoRoot,
+    }).ok;
+    if (!p1InMaster && !p2InMaster) return false;
+
+    const mergeTree = tryRunGit(["merge-tree", "--write-tree", p1, p2], {
+        cwd: repoRoot,
+    });
+    if (!mergeTree.ok) return false;
+    const expectedTree = (mergeTree.stdout.split("\n")[0] ?? "").trim();
+    if (!GIT_COMMIT_SHA.test(expectedTree)) return false;
+
+    const actualTree = tryRunGit(["rev-parse", `${commitSha}^{tree}`], {
+        cwd: repoRoot,
+    });
+    return actualTree.ok && actualTree.stdout === expectedTree;
+}
+
+/**
+ * Collect `authorEmail|committerEmail` lines for `HEAD..<remoteRef>`, excluding
+ * pure conflict-free `master`-sync merge commits.
+ *
+ * @param {string} repoRoot
+ * @param {string} remoteRef
+ * @returns {string[]}
+ */
+function collectBranchCommitLines(repoRoot, remoteRef) {
+    const rawLines = runGit(
+        ["log", "--format=%H|%P|%ae|%ce", `HEAD..${remoteRef}`],
+        { cwd: repoRoot },
+    )
+        .split("\n")
+        .filter(Boolean);
+
+    /** @type {string[]} */
+    const commitLines = [];
+    for (const line of rawLines) {
+        const [sha = "", parentsStr = "", authorEmail = "", committerEmail = ""] =
+            line.split("|");
+        const parents = parentsStr.split(" ").filter(Boolean);
+        const isBotCommit =
+            authorEmail === BOT_EMAIL && committerEmail === BOT_EMAIL;
+        if (
+            !isBotCommit &&
+            GIT_COMMIT_SHA.test(sha) &&
+            isCleanMasterSyncMerge(repoRoot, sha, parents)
+        ) {
+            continue;
+        }
+        commitLines.push(`${authorEmail}|${committerEmail}`);
+    }
+    return commitLines;
+}
+
+/**
+ * Check whether any staged spec file differs from `<remoteRef>` without
+ * mutating the working tree.
+ *
+ * @param {string} repoRoot
+ * @param {string} remoteRef
+ * @param {readonly { path: string; content: Buffer }[]} fileEntries
+ * @returns {boolean}
+ */
+function candidateDiffersFromRemote(repoRoot, remoteRef, fileEntries) {
+    for (const entry of fileEntries) {
+        if (!entry.path.startsWith("tooling/specs/")) continue;
+        const remoteFile = tryRunGit(["show", `${remoteRef}:${entry.path}`], {
+            cwd: repoRoot,
+            trim: false,
+        });
+        if (!remoteFile.ok) return true;
+        if (remoteFile.stdout !== entry.content.toString("utf8")) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * Fail visibly whenever adopt, SDK build, or compatibility classification
+ * failed, even on paths that preserve a branch or skip PR creation.
+ *
+ * @param {{ adoptFailed: boolean; sdkBuildFailed: boolean; compatIncomplete: boolean }} flags
+ * @param {string} context
+ */
+function throwIfVerificationFailed(
+    { adoptFailed, sdkBuildFailed, compatIncomplete },
+    context,
+) {
+    if (adoptFailed || sdkBuildFailed) {
+        throw new Error(`Adopt or SDK build failed; ${context}`);
+    }
+    if (compatIncomplete) {
+        throw new Error(
+            `SDK compatibility classification did not complete; ${context}`,
+        );
+    }
 }
 
 /**
@@ -475,14 +595,19 @@ export async function publishPr({
         deletions,
     } = validated;
 
+    const verificationFlags = {
+        adoptFailed: manifest.adoptFailed,
+        sdkBuildFailed: manifest.sdkBuildFailed,
+        compatIncomplete,
+    };
     const isEmptyFailedAdopt = !manifest.changed && manifest.adoptFailed;
     const isCleanNoop = !manifest.changed && !manifest.adoptFailed;
 
     const currentHead = runGit(["rev-parse", "HEAD"], { cwd: repoRoot });
     if (currentHead !== manifest.baseCommit) {
-        throw new Error(
-            `Publication base mismatch: bundle was verified against ${manifest.baseCommit}, but ${BASE_BRANCH} HEAD is now ${currentHead}. Re-run adoption against current ${BASE_BRANCH}.`,
-        );
+        const msg = `Publication base mismatch: bundle was verified against ${manifest.baseCommit}, but ${BASE_BRANCH} HEAD is now ${currentHead}. Re-run Actions -> OpenAPI Drift -> Run workflow (or \`gh workflow run openapi-drift.yaml\`) against current ${BASE_BRANCH}.`;
+        logger(`::error::${msg}`);
+        throw new Error(msg);
     }
 
     const changesetEntry =
@@ -508,6 +633,10 @@ export async function publishPr({
     let currentDraft = openPr ? Boolean(openPr.draft) : null;
 
     if (isCleanNoop && !openPr) {
+        throwIfVerificationFailed(
+            verificationFlags,
+            "no OpenAPI changes were staged to publish.",
+        );
         logger("No OpenAPI changes to publish.");
         return { action: "noop" };
     }
@@ -574,12 +703,10 @@ export async function publishPr({
     let remoteHasHumanCommits = false;
     let remoteHasChanges = false;
     if (inspectedRemoteSha) {
-        const commitLines = runGit(
-            ["log", "--format=%ae|%ce", `HEAD..origin/${ADOPT_BRANCH}`],
-            { cwd: repoRoot },
-        )
-            .split("\n")
-            .filter(Boolean);
+        const commitLines = collectBranchCommitLines(
+            repoRoot,
+            `origin/${ADOPT_BRANCH}`,
+        );
         const touchedFiles = runGit(
             ["diff", "--name-only", `HEAD...origin/${ADOPT_BRANCH}`],
             { cwd: repoRoot },
@@ -595,9 +722,13 @@ export async function publishPr({
 
     // Auto-close a stale untouched bot PR when upstream specs cleanly match master again.
     if (isCleanNoop && openPr) {
+        throwIfVerificationFailed(
+            verificationFlags,
+            `preserving open PR #${openPr.number} untouched.`,
+        );
         if (remoteHasHumanCommits) {
             logger(
-                `Open PR #${openPr.number} on ${ADOPT_BRANCH} contains maintainer commits; leaving open on clean recovery run.`,
+                `::warning::Open PR #${openPr.number} on ${ADOPT_BRANCH} contains maintainer commits; leaving open on clean recovery run even though upstream specs now match ${BASE_BRANCH}.`,
             );
             return {
                 action: "skipped-human-commits",
@@ -667,8 +798,25 @@ export async function publishPr({
 
     if (inspectedRemoteSha && remoteHasHumanCommits) {
         if (openPr) {
-            logger(
-                `Open PR #${openPr.number} on ${ADOPT_BRANCH} contains maintainer commits; skipping automated force-push.`,
+            const candidateChanged =
+                extractTreeDigestMarker(openPr.body) !== manifest.treeDigest ||
+                candidateDiffersFromRemote(
+                    repoRoot,
+                    `origin/${ADOPT_BRANCH}`,
+                    fileEntries,
+                );
+            if (candidateChanged) {
+                logger(
+                    `::warning::Open PR #${openPr.number} on ${ADOPT_BRANCH} contains maintainer commits; skipping automated force-push even though new upstream drift (${manifest.treeDigest.slice(0, 12)}) differs from the open PR.`,
+                );
+            } else {
+                logger(
+                    `::warning::Open PR #${openPr.number} on ${ADOPT_BRANCH} contains maintainer commits; skipping automated force-push.`,
+                );
+            }
+            throwIfVerificationFailed(
+                verificationFlags,
+                `preserving open PR #${openPr.number} with maintainer commits untouched.`,
             );
             return {
                 action: "skipped-human-commits",
@@ -693,6 +841,7 @@ export async function publishPr({
             if (eventName === "workflow_dispatch" || isEmptyFailedAdopt) {
                 throw new Error(msg);
             }
+            throwIfVerificationFailed(verificationFlags, msg);
             return { action: "skipped-human-commits" };
         }
     }
@@ -714,6 +863,10 @@ export async function publishPr({
                     `Adopt failed with no staged changes; matches closed PR #${latestClosed.number}, skipping duplicate scheduled PR.`,
                 );
             }
+            throwIfVerificationFailed(
+                verificationFlags,
+                `matches closed PR #${latestClosed.number}, skipping duplicate scheduled PR.`,
+            );
             return {
                 action: "skipped-closed-snapshot",
                 prNumber: latestClosed.number,
@@ -852,7 +1005,11 @@ export async function publishPr({
     // 4. Create or update the single rolling PR.
     const reportsDir = resolve(bundleDir, "reports");
     const hasChangeset = changesetEntry !== null;
-    const title = formatPrTitle({ adoptFailed: manifest.adoptFailed, draft });
+    const title = formatPrTitle({
+        adoptFailed: manifest.adoptFailed,
+        sdkBuildFailed: manifest.sdkBuildFailed,
+        draft,
+    });
     const body = buildPrBody({
         changed: manifest.changed,
         sdkBreaking: manifest.sdkBreaking,
@@ -898,11 +1055,10 @@ export async function publishPr({
         logger(
             `Open PR #${openPr.number} already matches scheduled snapshot (${manifest.treeDigest}); skipping redundant PR body and label updates.`,
         );
-        if (manifest.adoptFailed || manifest.sdkBuildFailed) {
-            throw new Error(
-                `Adopt or SDK build failed; PR #${openPr.number} holds the result for review.`,
-            );
-        }
+        throwIfVerificationFailed(
+            verificationFlags,
+            `PR #${openPr.number} holds the result for review.`,
+        );
         return {
             action: "noop-unchanged-pr",
             prNumber: openPr.number,
@@ -1042,11 +1198,10 @@ export async function publishPr({
         `Reconciled PR #${openPr.number} (${draft ? "draft" : "ready"}, pushed=${pushed}).`,
     );
 
-    if (manifest.adoptFailed || manifest.sdkBuildFailed) {
-        throw new Error(
-            `Adopt or SDK build failed; PR #${openPr.number} holds the result for review.`,
-        );
-    }
+    throwIfVerificationFailed(
+        verificationFlags,
+        `PR #${openPr.number} holds the result for review.`,
+    );
 
     return {
         action: pushed ? "published" : "updated",

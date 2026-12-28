@@ -84,6 +84,28 @@ export function runGit(args, { cwd, token, trim = true }) {
 }
 
 /**
+ * @param {string[]} args
+ * @param {{ cwd: string; trim?: boolean }} opts
+ * @returns {{ ok: boolean; status: number | null; stdout: string; stderr: string }}
+ */
+export function tryRunGit(args, { cwd, trim = true }) {
+    const res = spawnSync("git", args, {
+        cwd,
+        encoding: "utf8",
+        shell: false,
+    });
+    if (res.error) throw res.error;
+    const stdout = String(res.stdout ?? "");
+    const stderr = String(res.stderr ?? "");
+    return {
+        ok: res.status === 0,
+        status: res.status,
+        stdout: trim ? stdout.trim() : stdout,
+        stderr: trim ? stderr.trim() : stderr,
+    };
+}
+
+/**
  * Check whether a path is tracked in a given git ref (`HEAD` by default).
  *
  * @param {string} repoRoot
@@ -376,16 +398,13 @@ export function computeDraftDecision({
     sdkBreaking,
     adoptFailed,
     sdkBuildFailed,
-    openapiBreaking = false,
-    runtimeChanged = false,
     unclassifiedRuntimeFiles = [],
 }) {
     const compatIncomplete =
         Boolean(changed) && typeof sdkBreaking !== "boolean";
     const unclassifiedRuntime =
-        (Boolean(runtimeChanged) && Boolean(openapiBreaking)) ||
-        (Array.isArray(unclassifiedRuntimeFiles) &&
-            unclassifiedRuntimeFiles.length > 0);
+        Array.isArray(unclassifiedRuntimeFiles) &&
+        unclassifiedRuntimeFiles.length > 0;
     const draft =
         sdkBreaking === true ||
         Boolean(adoptFailed) ||
@@ -494,6 +513,7 @@ function targetOfGeneratedPath(relPath) {
  *   bundleDir: string;
  *   adoptFailed?: boolean;
  *   sdkBuildFailed?: boolean;
+ *   sdkCompatFailed?: boolean;
  * }} opts
  * @returns {BundleManifest}
  */
@@ -503,6 +523,7 @@ export function stageBundle({
     bundleDir,
     adoptFailed,
     sdkBuildFailed,
+    sdkCompatFailed,
 }) {
     const adoptStatus = readJsonIfExists(
         resolve(reportDir, "openapi-adopt-status.json"),
@@ -521,7 +542,9 @@ export function stageBundle({
         adoptFailed || adoptStatus.adoptFailed,
     );
     const effectiveSdkBuildFailed = Boolean(sdkBuildFailed);
+    const effectiveSdkCompatFailed = Boolean(sdkCompatFailed);
     const sdkBreaking =
+        !effectiveSdkCompatFailed &&
         typeof sdkCompatStatus?.breaking === "boolean"
             ? sdkCompatStatus.breaking
             : null;
@@ -534,6 +557,7 @@ export function stageBundle({
           )
         : [];
     const semver =
+        !effectiveSdkCompatFailed &&
         typeof sdkCompatStatus?.semver === "string"
             ? sdkCompatStatus.semver
             : "none";

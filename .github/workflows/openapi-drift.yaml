@@ -130,8 +130,10 @@ jobs:
           before_dir=""
           tmp_cs=""
           cleanup() {
-            [[ -n "$before_dir" ]] && rm -rf "$before_dir"
-            [[ -n "$tmp_cs" ]] && rm -f "$tmp_cs"
+            local exit_code=$?
+            if [[ -n "$before_dir" ]]; then rm -rf "$before_dir" || true; fi
+            if [[ -n "$tmp_cs" ]]; then rm -f "$tmp_cs" || true; fi
+            return "$exit_code"
           }
           trap cleanup EXIT
 
@@ -204,8 +206,9 @@ jobs:
         env:
           REPORT_DIR: .work/adopt
           BUNDLE_DIR: .work/adopt-bundle
-          ADOPT_FAILED: ${{ steps.adopt.outputs.adopt_failed == 'true' || steps.adopt.outcome != 'success' }}
-          SDK_BUILD_FAILED: ${{ steps.sdk_build.outputs.failed == 'true' || steps.sdk_build.outcome == 'failure' || steps.sdk_compat.outcome == 'failure' }}
+          ADOPT_FAILED: ${{ steps.adopt.outputs.adopt_failed == 'true' }}
+          SDK_BUILD_FAILED: ${{ steps.sdk_build.outputs.failed == 'true' || steps.sdk_build.outcome == 'failure' }}
+          SDK_COMPAT_FAILED: ${{ steps.sdk_compat.outcome == 'failure' }}
         run: node scripts/openapi-drift-guards.mjs stage-bundle
 
       - name: Write job summary
@@ -214,7 +217,8 @@ jobs:
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run == 'true' }}
           CHANGED: ${{ steps.adopt.outputs.changed }}
           ADOPT_FAILED: ${{ steps.adopt.outputs.adopt_failed == 'true' || steps.adopt.outcome != 'success' }}
-          SDK_BUILD_FAILED: ${{ steps.sdk_build.outputs.failed == 'true' || steps.sdk_build.outcome == 'failure' || steps.sdk_compat.outcome == 'failure' }}
+          SDK_BUILD_FAILED: ${{ steps.sdk_build.outputs.failed == 'true' || steps.sdk_build.outcome == 'failure' }}
+          SDK_COMPAT_FAILED: ${{ steps.sdk_compat.outcome == 'failure' }}
         run: |
           {
             echo "## OpenAPI drift check"
@@ -223,6 +227,7 @@ jobs:
             echo "- **Changed:** \`${CHANGED}\`"
             echo "- **Adopt failed:** \`${ADOPT_FAILED}\`"
             echo "- **SDK build failed:** \`${SDK_BUILD_FAILED}\`"
+            echo "- **SDK compat failed:** \`${SDK_COMPAT_FAILED}\`"
             echo
             for report in \
               .work/adopt/sdk-build-report.md \
@@ -235,8 +240,8 @@ jobs:
             done
           } >> "$GITHUB_STEP_SUMMARY"
 
-          if [[ "$DRY_RUN" == "true" && ( "$ADOPT_FAILED" == "true" || "$SDK_BUILD_FAILED" == "true" ) ]]; then
-            echo "::error::Dry-run OpenAPI drift check detected adopt or SDK verification failures."
+          if [[ "$DRY_RUN" == "true" && ( "$ADOPT_FAILED" == "true" || "$SDK_BUILD_FAILED" == "true" || "$SDK_COMPAT_FAILED" == "true" ) ]]; then
+            echo "::error::Dry-run OpenAPI drift check detected adopt, SDK build, or compatibility classification failures."
             exit 1
           fi
 
@@ -294,8 +299,14 @@ jobs:
           FORCE_RESET_BRANCH: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.force_reset_branch == 'true' }}
         run: node scripts/openapi-drift-guards.mjs publish-pr
 
-      - name: Fail if adopt-and-verify aborted before staging
-        if: steps.download.outcome != 'success' && needs.adopt-and-verify.result != 'success'
+      - name: Fail if adopt bundle was not downloaded
+        if: steps.download.outcome != 'success'
+        env:
+          ADOPT_RESULT: ${{ needs.adopt-and-verify.result }}
         run: |
-          echo "::error::adopt-and-verify failed before producing an adopt bundle."
+          if [[ "$ADOPT_RESULT" == "success" ]]; then
+            echo "::error::adopt-and-verify succeeded, but downloading the openapi-adopt-bundle artifact failed."
+          else
+            echo "::error::adopt-and-verify failed (result=${ADOPT_RESULT}) before producing an adopt bundle."
+          fi
           exit 1

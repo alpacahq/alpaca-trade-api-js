@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import ts from "typescript";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
@@ -1093,5 +1094,565 @@ export function OrderToJSONTyped(value?: Order | null): any {
         c.detail.includes('instanceOf runtime guard dropped required key "symbol"'),
       ),
     ).toBe(true);
+  });
+
+  it("handles pre-existing and mixed nullish guards monotonically while rejecting dropped or altered guards", () => {
+    const preExistingGuard = compareGeneratedFileMaps(
+      new Map([
+        [
+          "src/trading/models/Account.ts",
+          `export interface Account { id: string; account_number?: string; tags: string[]; }
+export function AccountFromJSONTyped(json: any, ignoreDiscriminator: boolean): Account {
+  return {
+    id: json['id'],
+    account_number: json['account_number'] == null ? undefined : json['account_number'],
+    tags: json['tags'] == null ? [] : json['tags'],
+  };
+}\n`,
+        ],
+      ]),
+      new Map([
+        [
+          "src/trading/models/Account.ts",
+          `export interface Account { id: string; account_number?: string; tags: string[]; nickname?: string; }
+export function AccountFromJSONTyped(json: any, ignoreDiscriminator: boolean): Account {
+  return {
+    id: json['id'],
+    account_number: json['account_number'] == null ? undefined : json['account_number'],
+    tags: json['tags'] == null ? [] : json['tags'],
+    nickname: json['nickname'] == null ? undefined : json['nickname'],
+  };
+}\n`,
+        ],
+      ]),
+    );
+    expect(preExistingGuard.breaking).toBe(false);
+    expect(preExistingGuard.semver).toBe("minor");
+    expect(preExistingGuard.unclassifiedRuntimeFiles).toEqual([]);
+    expect(formatAutoChangeset(preExistingGuard, ["trading"])).not.toBeNull();
+
+    const mixedExistingAndNewGuard = compareGeneratedFileMaps(
+      new Map([
+        [
+          "src/trading/models/Account.ts",
+          `export interface Account { id: string; account_number?: string; meta: Record<string, any>; }
+export function AccountFromJSONTyped(json: any, ignoreDiscriminator: boolean): Account {
+  return {
+    id: json['id'],
+    account_number: json['account_number'] == null ? undefined : json['account_number'],
+    meta: json['meta'],
+  };
+}\n`,
+        ],
+      ]),
+      new Map([
+        [
+          "src/trading/models/Account.ts",
+          `export interface Account { id: string; account_number?: string; meta: Record<string, any>; }
+export function AccountFromJSONTyped(json: any, ignoreDiscriminator: boolean): Account {
+  return {
+    id: json['id'],
+    account_number: json['account_number'] == null ? undefined : json['account_number'],
+    meta: json['meta'] == null ? {} : json['meta'],
+  };
+}\n`,
+        ],
+      ]),
+    );
+    expect(mixedExistingAndNewGuard.breaking).toBe(false);
+    expect(mixedExistingAndNewGuard.semver).toBe("patch");
+    expect(mixedExistingAndNewGuard.unclassifiedRuntimeFiles).toEqual([]);
+
+    const alteredFallback = compareGeneratedFileMaps(
+      new Map([
+        [
+          "src/trading/models/Account.ts",
+          `export interface Account { id: string; tags: string[]; }
+export function AccountFromJSONTyped(json: any, ignoreDiscriminator: boolean): Account {
+  return { id: json['id'], tags: json['tags'] == null ? [] : json['tags'] };
+}\n`,
+        ],
+      ]),
+      new Map([
+        [
+          "src/trading/models/Account.ts",
+          `export interface Account { id: string; tags: string[]; }
+export function AccountFromJSONTyped(json: any, ignoreDiscriminator: boolean): Account {
+  return { id: json['id'], tags: json['tags'] == null ? undefined : json['tags'] };
+}\n`,
+        ],
+      ]),
+    );
+    expect(alteredFallback.unclassifiedRuntimeFiles).toEqual([
+      "src/trading/models/Account.ts",
+    ]);
+    expect(formatAutoChangeset(alteredFallback, ["trading"])).toBeNull();
+  });
+
+  it("classifies optional-field additions and relaxations on strict SSE models while catching injected required guards", () => {
+    const baseStrictSse = `function isPlainObject(v: unknown): v is Record<string, unknown> { return typeof v === 'object' && v !== null; }
+export interface TradeEvent { id: string; qty: string; }
+function findInvalidTradeEventField(value: unknown): string | null {
+  if (!isPlainObject(value)) return 'payload';
+  if (!('id' in value) || value['id'] === undefined) return 'id';
+  if (typeof value['id'] !== 'string') return 'id';
+  if (!('qty' in value) || value['qty'] === undefined) return 'qty';
+  if (typeof value['qty'] !== 'string') return 'qty';
+  return null;
+}
+export function instanceOfTradeEvent(value: object): value is TradeEvent {
+  return findInvalidTradeEventField(value) === null;
+}
+export function TradeEventFromJSONTyped(json: any, ignoreDiscriminator: boolean): TradeEvent {
+  return { id: json['id'], qty: json['qty'] };
+}\n`;
+
+    const additiveOnly = compareGeneratedFileMaps(
+      new Map([["src/trading/models/TradeEvent.ts", baseStrictSse]]),
+      new Map([
+        [
+          "src/trading/models/TradeEvent.ts",
+          `function isPlainObject(v: unknown): v is Record<string, unknown> { return typeof v === 'object' && v !== null; }
+export interface TradeEvent { id: string; qty: string; venue?: string; }
+function findInvalidTradeEventField(value: unknown): string | null {
+  if (!isPlainObject(value)) return 'payload';
+  if (!('id' in value) || value['id'] === undefined) return 'id';
+  if (typeof value['id'] !== 'string') return 'id';
+  if (!('qty' in value) || value['qty'] === undefined) return 'qty';
+  if (typeof value['qty'] !== 'string') return 'qty';
+  if (value['venue'] !== undefined && typeof value['venue'] !== 'string') return 'venue';
+  return null;
+}
+export function instanceOfTradeEvent(value: object): value is TradeEvent {
+  return findInvalidTradeEventField(value) === null;
+}
+export function TradeEventFromJSONTyped(json: any, ignoreDiscriminator: boolean): TradeEvent {
+  return {
+    id: json['id'],
+    qty: json['qty'],
+    venue: json['venue'] == null ? undefined : json['venue'],
+  };
+}\n`,
+        ],
+      ]),
+    );
+    expect(additiveOnly.breaking).toBe(false);
+    expect(additiveOnly.semver).toBe("minor");
+    expect(additiveOnly.unclassifiedRuntimeFiles).toEqual([]);
+
+    const requestApiFile = `import * as runtime from '../runtime';
+import type { CreateEventRequest } from '../models/index';
+export class EventsApi extends runtime.BaseAPI {
+  async createEvent(req: CreateEventRequest): Promise<void> { return; }
+}\n`;
+    const relaxedRequestModel = compareGeneratedFileMaps(
+      new Map([
+        ["src/trading/apis/EventsApi.ts", requestApiFile],
+        [
+          "src/trading/models/CreateEventRequest.ts",
+          `function isPlainObject(v: unknown): v is Record<string, unknown> { return typeof v === 'object' && v !== null; }
+export interface CreateEventRequest { id: string; qty: string; }
+function findInvalidCreateEventRequestField(value: unknown): string | null {
+  if (!isPlainObject(value)) return 'payload';
+  if (!('id' in value) || value['id'] === undefined) return 'id';
+  if (typeof value['id'] !== 'string') return 'id';
+  if (!('qty' in value) || value['qty'] === undefined) return 'qty';
+  if (typeof value['qty'] !== 'string') return 'qty';
+  return null;
+}
+export function instanceOfCreateEventRequest(value: object): value is CreateEventRequest {
+  return findInvalidCreateEventRequestField(value) === null;
+}
+export function CreateEventRequestToJSONTyped(value?: CreateEventRequest | null): any {
+  if (value == null) return value;
+  return { id: value['id'], qty: value['qty'] };
+}\n`,
+        ],
+      ]),
+      new Map([
+        ["src/trading/apis/EventsApi.ts", requestApiFile],
+        [
+          "src/trading/models/CreateEventRequest.ts",
+          `function isPlainObject(v: unknown): v is Record<string, unknown> { return typeof v === 'object' && v !== null; }
+export interface CreateEventRequest { id: string; qty?: string; }
+function findInvalidCreateEventRequestField(value: unknown): string | null {
+  if (!isPlainObject(value)) return 'payload';
+  if (!('id' in value) || value['id'] === undefined) return 'id';
+  if (typeof value['id'] !== 'string') return 'id';
+  if (value['qty'] !== undefined && typeof value['qty'] !== 'string') return 'qty';
+  return null;
+}
+export function instanceOfCreateEventRequest(value: object): value is CreateEventRequest {
+  return findInvalidCreateEventRequestField(value) === null;
+}
+export function CreateEventRequestToJSONTyped(value?: CreateEventRequest | null): any {
+  if (value == null) return value;
+  return { id: value['id'], qty: value['qty'] };
+}\n`,
+        ],
+      ]),
+    );
+    expect(relaxedRequestModel.breaking).toBe(false);
+    expect(relaxedRequestModel.semver).toBe("minor");
+    expect(relaxedRequestModel.unclassifiedRuntimeFiles).toEqual([]);
+
+    const injectedRequiredGuard = compareGeneratedFileMaps(
+      new Map([["src/trading/models/TradeEvent.ts", baseStrictSse]]),
+      new Map([
+        [
+          "src/trading/models/TradeEvent.ts",
+          `function isPlainObject(v: unknown): v is Record<string, unknown> { return typeof v === 'object' && v !== null; }
+export interface TradeEvent { id: string; qty: string; venue?: string; }
+function findInvalidTradeEventField(value: unknown): string | null {
+  if (!isPlainObject(value)) return 'payload';
+  if (!('id' in value) || value['id'] === undefined) return 'id';
+  if (typeof value['id'] !== 'string') return 'id';
+  if (!('qty' in value) || value['qty'] === undefined) return 'qty';
+  if (typeof value['qty'] !== 'string') return 'qty';
+  if (typeof value['venue'] !== 'string') return 'venue';
+  return null;
+}
+export function instanceOfTradeEvent(value: object): value is TradeEvent {
+  return findInvalidTradeEventField(value) === null;
+}
+export function TradeEventFromJSONTyped(json: any, ignoreDiscriminator: boolean): TradeEvent {
+  return { id: json['id'], qty: json['qty'], venue: json['venue'] == null ? undefined : json['venue'] };
+}\n`,
+        ],
+      ]),
+    );
+    expect(injectedRequiredGuard.unclassifiedRuntimeFiles).toEqual([
+      "src/trading/models/TradeEvent.ts",
+    ]);
+  });
+
+  it("rejects null-only, late-undefined, and cross-property SSE guards while allowing generated nullable-enum guards", () => {
+    const loadFromJson = (source: string): ((json: unknown) => unknown) => {
+      const transpiled = ts.transpileModule(source, {
+        compilerOptions: {
+          module: ts.ModuleKind.CommonJS,
+          target: ts.ScriptTarget.ES2020,
+        },
+      });
+      const exportsObj: Record<string, unknown> = {};
+      const stubRequire = (id: string) => {
+        if (id === "../runtime") return { mapValues: (x: unknown) => x };
+        throw new Error(`Unexpected require: ${id}`);
+      };
+      const fn = new Function("require", "exports", transpiled.outputText);
+      fn(stubRequire, exportsObj);
+      return exportsObj.TenderOfferActivityV2FromJSON as (json: unknown) => unknown;
+    };
+
+    const realTenderOffer = fs.readFileSync(
+      path.join(REPO_ROOT, "src/trading/models/TenderOfferActivityV2.ts"),
+      "utf8",
+    );
+    const withTenderOfferVenueGuard = (guardLine: string): string =>
+      realTenderOffer
+        .replace(
+          "    sourceSymbol: string;\n}",
+          "    sourceSymbol: string;\n    venue?: string;\n}",
+        )
+        .replace(
+          "    if (containsInvalidDate(value)) return 'payload';",
+          `    ${guardLine}\n    if (containsInvalidDate(value)) return 'payload';`,
+        )
+        .replace(
+          "        'sourceSymbol': json['source_symbol'],",
+          "        'sourceSymbol': json['source_symbol'],\n        'venue': json['venue'] == null ? undefined : json['venue'],",
+        )
+        .replace(
+          "        'source_symbol': value['sourceSymbol'],",
+          "        'source_symbol': value['sourceSymbol'],\n        'venue': value['venue'],",
+        );
+
+    const omittedVenuePayload = {
+      system_date: "2026-01-15",
+      source_cusip: "037833100",
+      source_symbol: "AAPL",
+    };
+
+    // Valid generated guard on real TenderOfferActivityV2: runtime accepts omitted venue and diff is Ready minor.
+    const validReal = withTenderOfferVenueGuard(
+      "if (value['venue'] !== undefined && typeof value['venue'] !== 'string') return 'venue';",
+    );
+    expect(() => loadFromJson(validReal)(omittedVenuePayload)).not.toThrow();
+    const validRealDiff = compareGeneratedFileMaps(
+      new Map([["src/trading/models/TenderOfferActivityV2.ts", realTenderOffer]]),
+      new Map([["src/trading/models/TenderOfferActivityV2.ts", validReal]]),
+    );
+    expect(validRealDiff.breaking).toBe(false);
+    expect(validRealDiff.semver).toBe("minor");
+    expect(validRealDiff.unclassifiedRuntimeFiles).toEqual([]);
+    expect(formatAutoChangeset(validRealDiff, ["trading"])).not.toBeNull();
+
+    // Null-only guard on real TenderOfferActivityV2: runtime throws on omitted venue and diff fails closed.
+    const nullOnlyReal = withTenderOfferVenueGuard(
+      "if (value['venue'] !== null && typeof value['venue'] !== 'string') return 'venue';",
+    );
+    expect(() => loadFromJson(nullOnlyReal)(omittedVenuePayload)).toThrow(TypeError);
+    const nullOnlyRealDiff = compareGeneratedFileMaps(
+      new Map([["src/trading/models/TenderOfferActivityV2.ts", realTenderOffer]]),
+      new Map([["src/trading/models/TenderOfferActivityV2.ts", nullOnlyReal]]),
+    );
+    expect(nullOnlyRealDiff.unclassifiedRuntimeFiles).toEqual([
+      "src/trading/models/TenderOfferActivityV2.ts",
+    ]);
+    expect(formatAutoChangeset(nullOnlyRealDiff, ["trading"])).toBeNull();
+
+    // Reversed null-only guard, loose != null, unguarded typeof, and late !== undefined must all fail closed.
+    for (const badGuard of [
+      "if (null !== value['venue'] && typeof value['venue'] !== 'string') return 'venue';",
+      "if (value['venue'] != null && typeof value['venue'] !== 'string') return 'venue';",
+      "if (typeof value['venue'] !== 'string') return 'venue';",
+      "if (typeof value['venue'] !== 'string' && value['venue'] !== undefined) return 'venue';",
+    ]) {
+      const candidate = withTenderOfferVenueGuard(badGuard);
+      const diff = compareGeneratedFileMaps(
+        new Map([["src/trading/models/TenderOfferActivityV2.ts", realTenderOffer]]),
+        new Map([["src/trading/models/TenderOfferActivityV2.ts", candidate]]),
+      );
+      expect(diff.unclassifiedRuntimeFiles, badGuard).toEqual([
+        "src/trading/models/TenderOfferActivityV2.ts",
+      ]);
+      expect(formatAutoChangeset(diff, ["trading"]), badGuard).toBeNull();
+    }
+
+    // Cross-property guard referencing two newly added optional fields (including parenthesized receiver) must fail closed.
+    const makeCrossPropCandidate = (guardLine: string) =>
+      realTenderOffer
+        .replace(
+          "    sourceSymbol: string;\n}",
+          "    sourceSymbol: string;\n    venue?: string;\n    region?: string;\n}",
+        )
+        .replace(
+          "    if (containsInvalidDate(value)) return 'payload';",
+          `    ${guardLine}\n    if (containsInvalidDate(value)) return 'payload';`,
+        )
+        .replace(
+          "        'sourceSymbol': json['source_symbol'],",
+          "        'sourceSymbol': json['source_symbol'],\n        'venue': json['venue'] == null ? undefined : json['venue'],\n        'region': json['region'] == null ? undefined : json['region'],",
+        )
+        .replace(
+          "        'source_symbol': value['sourceSymbol'],",
+          "        'source_symbol': value['sourceSymbol'],\n        'venue': value['venue'],\n        'region': value['region'],",
+        );
+
+    const withVenuePayload = {
+      ...omittedVenuePayload,
+      venue: "NYSE",
+    };
+
+    for (const badCrossGuard of [
+      "if (value['venue'] !== undefined && typeof value['region'] !== 'string') return 'region';",
+      "if (value['venue'] !== undefined && typeof (value)['region'] !== 'string') return 'venue';",
+    ]) {
+      const crossPropCandidate = makeCrossPropCandidate(badCrossGuard);
+      expect(() => loadFromJson(crossPropCandidate)(withVenuePayload)).toThrow(TypeError);
+      const crossPropDiff = compareGeneratedFileMaps(
+        new Map([["src/trading/models/TenderOfferActivityV2.ts", realTenderOffer]]),
+        new Map([["src/trading/models/TenderOfferActivityV2.ts", crossPropCandidate]]),
+      );
+      expect(crossPropDiff.unclassifiedRuntimeFiles, badCrossGuard).toEqual([
+        "src/trading/models/TenderOfferActivityV2.ts",
+      ]);
+      expect(formatAutoChangeset(crossPropDiff, ["trading"]), badCrossGuard).toBeNull();
+    }
+
+    // Wrong declared-type validation (number check on string prop) and unconditional `&& true` must fail closed.
+    for (const wrongTypeGuard of [
+      "if (value['venue'] !== undefined && typeof value['venue'] !== 'number') return 'venue';",
+      "if (value['venue'] !== undefined && true) return 'venue';",
+    ]) {
+      const candidate = withTenderOfferVenueGuard(wrongTypeGuard);
+      expect(() => loadFromJson(candidate)(withVenuePayload)).toThrow(TypeError);
+      const diff = compareGeneratedFileMaps(
+        new Map([["src/trading/models/TenderOfferActivityV2.ts", realTenderOffer]]),
+        new Map([["src/trading/models/TenderOfferActivityV2.ts", candidate]]),
+      );
+      expect(diff.unclassifiedRuntimeFiles, wrongTypeGuard).toEqual([
+        "src/trading/models/TenderOfferActivityV2.ts",
+      ]);
+      expect(formatAutoChangeset(diff, ["trading"]), wrongTypeGuard).toBeNull();
+    }
+
+    // Positive control: nullable optional enum generated as `!== undefined && !== null && !(Object.values(...) ...)`
+    const baseEnumStrictSse = `function isPlainObject(v: unknown): v is Record<string, unknown> { return typeof v === 'object' && v !== null; }
+export const TradeEventStatusEnum = { Open: 'open', Closed: 'closed' } as const;
+export type TradeEventStatusEnum = typeof TradeEventStatusEnum[keyof typeof TradeEventStatusEnum];
+export interface TradeEvent { id: string; }
+function findInvalidTradeEventField(value: unknown): string | null {
+  if (!isPlainObject(value)) return 'payload';
+  if (!('id' in value) || value['id'] === undefined) return 'id';
+  if (typeof value['id'] !== 'string') return 'id';
+  return null;
+}
+export function instanceOfTradeEvent(value: object): value is TradeEvent {
+  return findInvalidTradeEventField(value) === null;
+}
+export function TradeEventFromJSONTyped(json: any, ignoreDiscriminator: boolean): TradeEvent {
+  return { id: json['id'] };
+}\n`;
+    const withNullableEnum = `function isPlainObject(v: unknown): v is Record<string, unknown> { return typeof v === 'object' && v !== null; }
+export const TradeEventStatusEnum = { Open: 'open', Closed: 'closed' } as const;
+export type TradeEventStatusEnum = typeof TradeEventStatusEnum[keyof typeof TradeEventStatusEnum];
+export interface TradeEvent { id: string; status?: TradeEventStatusEnum | null; }
+function findInvalidTradeEventField(value: unknown): string | null {
+  if (!isPlainObject(value)) return 'payload';
+  if (!('id' in value) || value['id'] === undefined) return 'id';
+  if (typeof value['id'] !== 'string') return 'id';
+  if (value['status'] !== undefined && value['status'] !== null && !(Object.values(TradeEventStatusEnum) as unknown[]).includes(value['status'])) return 'status';
+  return null;
+}
+export function instanceOfTradeEvent(value: object): value is TradeEvent {
+  return findInvalidTradeEventField(value) === null;
+}
+export function TradeEventFromJSONTyped(json: any, ignoreDiscriminator: boolean): TradeEvent {
+  return { id: json['id'], status: json['status'] == null ? undefined : json['status'] };
+}\n`;
+    const nullableEnumDiff = compareGeneratedFileMaps(
+      new Map([["src/trading/models/TradeEvent.ts", baseEnumStrictSse]]),
+      new Map([["src/trading/models/TradeEvent.ts", withNullableEnum]]),
+    );
+    expect(nullableEnumDiff.breaking).toBe(false);
+    expect(nullableEnumDiff.semver).toBe("minor");
+    expect(nullableEnumDiff.unclassifiedRuntimeFiles).toEqual([]);
+    expect(formatAutoChangeset(nullableEnumDiff, ["trading"])).not.toBeNull();
+
+    // Nullable enum missing `!== null` guard must fail closed (rejects null despite `| null` type).
+    const nullableEnumMissingNullCheck = withNullableEnum.replace(
+      "value['status'] !== undefined && value['status'] !== null && ",
+      "value['status'] !== undefined && ",
+    );
+    const missingNullDiff = compareGeneratedFileMaps(
+      new Map([["src/trading/models/TradeEvent.ts", baseEnumStrictSse]]),
+      new Map([["src/trading/models/TradeEvent.ts", nullableEnumMissingNullCheck]]),
+    );
+    expect(missingNullDiff.unclassifiedRuntimeFiles).toEqual([
+      "src/trading/models/TradeEvent.ts",
+    ]);
+    expect(formatAutoChangeset(missingNullDiff, ["trading"])).toBeNull();
+
+    // Positive controls for generated Date, number, boolean, nested-object, and array-of-objects optional guards.
+    const withAllGeneratedOptionalGuards = `function isPlainObject(v: unknown): v is Record<string, unknown> { return typeof v === 'object' && v !== null; }
+export const TradeEventStatusEnum = { Open: 'open', Closed: 'closed' } as const;
+export type TradeEventStatusEnum = typeof TradeEventStatusEnum[keyof typeof TradeEventStatusEnum];
+export interface TradeEvent {
+  id: string;
+  settledAt?: Date;
+  count?: number;
+  active?: boolean;
+  asset?: ActivityEventV2Asset;
+  movements?: Array<CaEventReorganizationStockMovement>;
+}
+function findInvalidTradeEventField(value: unknown): string | null {
+  if (!isPlainObject(value)) return 'payload';
+  if (!('id' in value) || value['id'] === undefined) return 'id';
+  if (typeof value['id'] !== 'string') return 'id';
+  if (value['settledAt'] !== undefined && (!(value['settledAt'] instanceof Date) || Number.isNaN(value['settledAt'].getTime()))) return 'settled_at';
+  if (value['count'] !== undefined && (typeof value['count'] !== 'number' || Number.isNaN(value['count']))) return 'count';
+  if (value['active'] !== undefined && typeof value['active'] !== 'boolean') return 'active';
+  if (value['asset'] !== undefined && (!isPlainObject(value['asset']) || !instanceOfActivityEventV2Asset(value['asset']))) return 'asset';
+  if (value['movements'] !== undefined && (!Array.isArray(value['movements']) || !value['movements'].every((item) => isPlainObject(item) && instanceOfCaEventReorganizationStockMovement(item)))) return 'movements';
+  return null;
+}
+export function instanceOfTradeEvent(value: object): value is TradeEvent {
+  return findInvalidTradeEventField(value) === null;
+}
+export function TradeEventFromJSONTyped(json: any, ignoreDiscriminator: boolean): TradeEvent {
+  return {
+    id: json['id'],
+    settledAt: json['settled_at'] == null ? undefined : new Date(json['settled_at']),
+    count: json['count'] == null ? undefined : json['count'],
+    active: json['active'] == null ? undefined : json['active'],
+    asset: json['asset'] == null ? undefined : ActivityEventV2AssetFromJSON(json['asset']),
+    movements: json['movements'] == null ? undefined : (json['movements'] as Array<any>).map(CaEventReorganizationStockMovementFromJSON),
+  };
+}\n`;
+    const allGeneratedDiff = compareGeneratedFileMaps(
+      new Map([["src/trading/models/TradeEvent.ts", baseEnumStrictSse]]),
+      new Map([["src/trading/models/TradeEvent.ts", withAllGeneratedOptionalGuards]]),
+    );
+    expect(allGeneratedDiff.breaking).toBe(false);
+    expect(allGeneratedDiff.semver).toBe("minor");
+    expect(allGeneratedDiff.unclassifiedRuntimeFiles).toEqual([]);
+    expect(formatAutoChangeset(allGeneratedDiff, ["trading"])).not.toBeNull();
+  });
+
+  it("extracts real SSE sseMetadata and auth headers from generated EventsApi and CorporateActionsApi", () => {
+    const eventsSrc = fs.readFileSync(
+      path.join(REPO_ROOT, "src/trading/apis/EventsApi.ts"),
+      "utf8",
+    );
+    const caSrc = fs.readFileSync(
+      path.join(REPO_ROOT, "src/market-data/apis/CorporateActionsApi.ts"),
+      "utf8",
+    );
+
+    const idleChanged = compareGeneratedFileMaps(
+      new Map([["src/trading/apis/EventsApi.ts", eventsSrc]]),
+      new Map([
+        [
+          "src/trading/apis/EventsApi.ts",
+          eventsSrc.replace("defaultIdleTimeoutMs: 45000", "defaultIdleTimeoutMs: 30000"),
+        ],
+      ]),
+    );
+    expect(idleChanged.breaking).toBe(true);
+    expect(idleChanged.breakingChanges.some((c) => c.detail.includes("SSE contract changed"))).toBe(
+      true,
+    );
+
+    const sseAuthDropped = compareGeneratedFileMaps(
+      new Map([["src/trading/apis/EventsApi.ts", eventsSrc]]),
+      new Map([
+        [
+          "src/trading/apis/EventsApi.ts",
+          eventsSrc.replace(
+            'streamHeaders["APCA-API-KEY-ID"] = await this.configuration.apiKey("APCA-API-KEY-ID");',
+            "// dropped auth header",
+          ),
+        ],
+      ]),
+    );
+    expect(sseAuthDropped.breaking).toBe(true);
+    expect(
+      sseAuthDropped.breakingChanges.some((c) =>
+        c.detail.includes('authentication header "APCA-API-KEY-ID" removed'),
+      ),
+    ).toBe(true);
+
+    const sandboxServerChanged = compareGeneratedFileMaps(
+      new Map([["src/market-data/apis/CorporateActionsApi.ts", caSrc]]),
+      new Map([
+        [
+          "src/market-data/apis/CorporateActionsApi.ts",
+          caSrc.replace("sandboxServerIndex: 1,", "sandboxServerIndex: 0,"),
+        ],
+      ]),
+    );
+    expect(sandboxServerChanged.breaking).toBe(true);
+    expect(
+      sandboxServerChanged.breakingChanges.some((c) =>
+        c.detail.includes("SSE contract changed"),
+      ),
+    ).toBe(true);
+  });
+
+  it("rejects unknown or incomplete flags in parseCliArgs while allowing empty --changed-apis", () => {
+    expect(parseCliArgs(["--changed-apis", ""], REPO_ROOT).changedApis).toEqual([]);
+    expect(parseCliArgs(["--changed-apis="], REPO_ROOT).changedApis).toEqual([]);
+    expect(() => parseCliArgs(["--changed-api", "trading"], REPO_ROOT)).toThrow(
+      /unknown cli argument/i,
+    );
+    expect(() => parseCliArgs(["--changeset-output", ".work/cs.md"], REPO_ROOT)).toThrow(
+      /unknown cli argument/i,
+    );
+    expect(() => parseCliArgs(["--report-dir"], REPO_ROOT)).toThrow(/missing value/i);
+    expect(() => parseCliArgs(["--base-ref="], REPO_ROOT)).toThrow(/missing value/i);
+    expect(() =>
+      parseCliArgs(["--changeset-out", "--report-dir", ".work/adopt"], REPO_ROOT),
+    ).toThrow(/missing value/i);
   });
 });

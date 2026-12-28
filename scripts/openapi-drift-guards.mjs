@@ -70,6 +70,7 @@ async function main() {
             bundleDir,
             adoptFailed: process.env.ADOPT_FAILED === "true",
             sdkBuildFailed: process.env.SDK_BUILD_FAILED === "true",
+            sdkCompatFailed: process.env.SDK_COMPAT_FAILED === "true",
         });
         console.log(
             `Staged adopt bundle: changed=${manifest.changed} files=${manifest.files.length} deletions=${manifest.deletions.length} semver=${manifest.semver}`,

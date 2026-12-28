@@ -524,15 +524,57 @@ function extractWireContract(
   const queryParamSpecs: Record<string, string> = {};
   const staticHeaders: Record<string, string> = {};
   const authHeaderSet = new Set<string>();
+  const localObjectLiterals = new Map<string, ts.ObjectLiteralExpression>();
   let responseWrapper: string | undefined;
   let sseContract: string | undefined;
 
-  const visit = (node: ts.Node, inAuthBlock: boolean): void => {
+  const SSE_CONTRACT_KEYS = new Set([
+    "reconnect",
+    "bounded",
+    "hasInitialQueryCursor",
+    "defaultIdleTimeoutMs",
+    "configuredLastEventId",
+    "initialLastEventId",
+    "initialCursorQueryParams",
+    "sandboxServerIndex",
+    "servers",
+    "initialCursorParam",
+    "terminalParam",
+    "lastEventIdHeader",
+  ]);
+
+  const collectSseParts = (obj: ts.ObjectLiteralExpression): string[] => {
+    const parts: string[] = [];
+    for (const prop of obj.properties) {
+      if (
+        ts.isPropertyAssignment(prop) &&
+        (ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name)) &&
+        SSE_CONTRACT_KEYS.has(prop.name.text)
+      ) {
+        parts.push(`${prop.name.text}=${printNodeNormalized(prop.initializer, sf)}`);
+      }
+    }
+    return parts;
+  };
+
+  const visit = (node: ts.Node, inAuthBlock: boolean, inSseAuthCallback: boolean): void => {
     const nextInAuth =
       inAuthBlock ||
+      (ts.isVariableDeclaration(node) &&
+        ts.isIdentifier(node.name) &&
+        node.name.text === "resolveRequestAuth") ||
       (ts.isPropertyAssignment(node) &&
         (ts.isIdentifier(node.name) || ts.isStringLiteral(node.name)) &&
-        node.name.text === "resolveRequestAuth");
+        (node.name.text === "resolveRequestAuth" || node.name.text === "resolveAuth"));
+
+    if (
+      ts.isVariableDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      node.initializer &&
+      ts.isObjectLiteralExpression(node.initializer)
+    ) {
+      localObjectLiterals.set(node.name.text, node.initializer);
+    }
 
     if (
       urlPath === undefined &&
@@ -579,7 +621,11 @@ function extractWireContract(
           }
         } else if (target === "headerParameters" || target === "streamHeaders") {
           headerKeySet.add(wireKey);
-          if (nextInAuth) {
+          const isSseAuthHeader =
+            inSseAuthCallback &&
+            target === "streamHeaders" &&
+            wireKey.toLowerCase() !== "last-event-id";
+          if (nextInAuth || isSseAuthHeader) {
             authHeaderSet.add(wireKey);
           } else if (
             ts.isStringLiteral(node.right) ||
@@ -624,6 +670,7 @@ function extractWireContract(
       responseWrapper = "SSEApiResponse";
     }
 
+    let sseAuthCallbackArg: ts.Expression | undefined;
     if (
       ts.isCallExpression(node) &&
       ts.isPropertyAccessExpression(node.expression) &&
@@ -633,8 +680,8 @@ function extractWireContract(
     ) {
       const isSseCall = node.expression.name.text === "requestSse";
       const firstArg = node.arguments[0];
+      const sseParts: string[] = [];
       if (firstArg && ts.isObjectLiteralExpression(firstArg)) {
-        const sseParts: string[] = [];
         for (const prop of firstArg.properties) {
           if (
             ts.isPropertyAssignment(prop) &&
@@ -649,29 +696,40 @@ function extractWireContract(
             ) {
               httpMethod = prop.initializer.text.toUpperCase();
             }
-            if (
-              isSseCall &&
-              (propName === "defaultIdleTimeoutMs" ||
-                propName === "reconnect" ||
-                propName === "initialCursorParam" ||
-                propName === "terminalParam" ||
-                propName === "lastEventIdHeader" ||
-                propName === "servers")
-            ) {
-              sseParts.push(`${propName}=${printNodeNormalized(prop.initializer, sf)}`);
-            }
           }
         }
-        if (isSseCall && sseParts.length > 0) {
-          sseContract = sseParts.sort().join(";");
+        if (isSseCall) {
+          sseParts.push(...collectSseParts(firstArg));
         }
+      }
+      if (isSseCall) {
+        const thirdArg = node.arguments[2];
+        const metadataObj =
+          thirdArg && ts.isObjectLiteralExpression(thirdArg)
+            ? thirdArg
+            : thirdArg && ts.isIdentifier(thirdArg)
+              ? localObjectLiterals.get(thirdArg.text)
+              : undefined;
+        if (metadataObj) {
+          sseParts.push(...collectSseParts(metadataObj));
+        }
+        if (sseParts.length > 0) {
+          sseContract = [...new Set(sseParts)].sort().join(";");
+        }
+        sseAuthCallbackArg = node.arguments[4];
       }
     }
 
-    ts.forEachChild(node, (child) => visit(child, nextInAuth));
+    ts.forEachChild(node, (child) =>
+      visit(
+        child,
+        nextInAuth,
+        inSseAuthCallback || (sseAuthCallbackArg !== undefined && child === sseAuthCallbackArg),
+      ),
+    );
   };
 
-  visit(body, false);
+  visit(body, false, false);
   return {
     httpMethod,
     urlPath,
@@ -1586,24 +1644,71 @@ function targetPrefix(relPath: string): string {
   return parts.length >= 2 ? `${parts[0]}/${parts[1]}` : relPath;
 }
 
-function normalizeBenignNullishGuards(js: string): string {
-  // Collapse simple generated nullish guards (`x == null ? undefined : x`,
-  // `x == null ? [] : x`, `x == null ? {} : x`) so pure nullish-guard patches
-  // are distinguished from unclassified runtime behavior changes.
-  return js
-    .replace(
-      /\b([A-Za-z_$][\w$]*\[['"][^'"]+['"]\])\s*==\s*null\s*\?\s*(?:undefined|\[\]|\{\})\s*:\s*\1/g,
-      "$1",
-    )
-    .replace(/\s+/g, " ")
-    .trim();
+const BENIGN_NULLISH_GUARD_AT =
+  /([A-Za-z_$][\w$]*\[['"][^'"]+['"]\])\s*==\s*null\s*\?\s*(undefined|\[\]|\{\})\s*:\s*\1/y;
+
+function matchBenignNullishGuardAt(
+  normJs: string,
+  index: number,
+): { fullLength: number; expr: string; fallback: string } | null {
+  if (index > 0 && /[A-Za-z0-9_$]/.test(normJs[index - 1]!)) return null;
+  BENIGN_NULLISH_GUARD_AT.lastIndex = index;
+  const match = BENIGN_NULLISH_GUARD_AT.exec(normJs);
+  if (!match) return null;
+  return {
+    fullLength: match[0].length,
+    expr: match[1]!,
+    fallback: match[2]!,
+  };
 }
 
 function isBenignRuntimePatchOnly(oldJs: string, newJs: string): boolean {
-  // Only treat *adding* generated nullish guards (`x` -> `x == null ? ... : x`)
-  // as a benign runtime patch; removing an existing null-safe guard must surface
-  // in `unclassifiedRuntimeFiles` so Draft review catches regressions.
-  return oldJs.replace(/\s+/g, " ").trim() === normalizeBenignNullishGuards(newJs);
+  // Verify positional nullish-guard monotonicity:
+  // - Identical runtime JS is always benign (even when pre-existing nullish guards exist).
+  // - Every pre-existing `x == null ? (undefined|[]|{}) : x` guard in `oldJs` must remain
+  //   intact with the identical fallback in `newJs`.
+  // - An unguarded `x` in `oldJs` may gain a benign nullish guard in `newJs`.
+  // Removing or altering an existing guard fails closed into `unclassifiedRuntimeFiles`.
+  const oldNorm = oldJs.replace(/\s+/g, " ").trim();
+  const newNorm = newJs.replace(/\s+/g, " ").trim();
+  if (oldNorm === newNorm) return true;
+
+  let oi = 0;
+  let ni = 0;
+  while (oi < oldNorm.length || ni < newNorm.length) {
+    const oldGuard = oi < oldNorm.length ? matchBenignNullishGuardAt(oldNorm, oi) : null;
+    const newGuard = ni < newNorm.length ? matchBenignNullishGuardAt(newNorm, ni) : null;
+
+    if (oldGuard) {
+      if (
+        !newGuard ||
+        newGuard.expr !== oldGuard.expr ||
+        newGuard.fallback !== oldGuard.fallback
+      ) {
+        return false;
+      }
+      oi += oldGuard.fullLength;
+      ni += newGuard.fullLength;
+      continue;
+    }
+
+    if (newGuard) {
+      if (!oldNorm.startsWith(newGuard.expr, oi)) {
+        return false;
+      }
+      oi += newGuard.expr.length;
+      ni += newGuard.fullLength;
+      continue;
+    }
+
+    if (oi >= oldNorm.length || ni >= newNorm.length || oldNorm[oi] !== newNorm[ni]) {
+      return false;
+    }
+    oi += 1;
+    ni += 1;
+  }
+
+  return true;
 }
 
 function transpileExprJs(filePath: string, exprText: string): string {
@@ -2133,31 +2238,451 @@ function hasUnexplainedRuntimeChangeInFile(params: {
         /^instanceOf(.+)$/.exec(fnName) ?? /^findInvalid(.+)Field$/.exec(fnName);
       if (instMatch && oldFn.body && newFn.body) {
         const modelName = instMatch[1]!;
-        const relaxedProps = relaxedPropsByIface.get(modelName);
-        if (relaxedProps && relaxedProps.size > 0) {
-          const isRelaxedPropGuard = (ifStmt: ts.IfStatement): boolean => {
-            let matched = false;
+        const relaxedProps = relaxedPropsByIface.get(modelName) ?? new Set<string>();
+        const addedProps = addedPropsByIface.get(modelName) ?? new Set<string>();
+        const allowedNewProps = new Set<string>([...addedProps, ...relaxedProps]);
+        const newIface = newDecls.interfaces.get(modelName);
+        if (relaxedProps.size > 0 || addedProps.size > 0) {
+          const unwrapParens = (n: ts.Expression): ts.Expression => {
+            let cur = n;
+            while (ts.isParenthesizedExpression(cur)) cur = cur.expression;
+            return cur;
+          };
+
+          const unwrapTypeAssertion = (n: ts.Expression): ts.Expression => {
+            let cur = n;
+            while (ts.isParenthesizedExpression(cur) || ts.isAsExpression(cur)) {
+              cur = cur.expression;
+            }
+            return cur;
+          };
+
+          const isIdent = (n: ts.Expression, name: string): boolean => {
+            const u = unwrapParens(n);
+            return ts.isIdentifier(u) && u.text === name;
+          };
+
+          const isStringLit = (n: ts.Expression, text: string): boolean => {
+            const u = unwrapParens(n);
+            return (
+              (ts.isStringLiteral(u) || ts.isNoSubstitutionTemplateLiteral(u)) &&
+              u.text === text
+            );
+          };
+
+          const returnsFailureLiteralOnly = (stmt: ts.Statement): boolean => {
+            const inner =
+              ts.isBlock(stmt) && stmt.statements.length === 1
+                ? stmt.statements[0]!
+                : stmt;
+            if (!ts.isReturnStatement(inner) || !inner.expression) return false;
+            const expr = inner.expression;
+            return (
+              ts.isStringLiteral(expr) ||
+              ts.isNoSubstitutionTemplateLiteral(expr) ||
+              expr.kind === ts.SyntaxKind.FalseKeyword
+            );
+          };
+
+          const collectReferencedValueProps = (
+            expr: ts.Expression,
+          ): { props: Set<string>; hasDynamicValueAccess: boolean } => {
+            const props = new Set<string>();
+            let hasDynamicValueAccess = false;
             const walkCond = (n: ts.Node): void => {
               if (
                 ts.isBinaryExpression(n) &&
                 n.operatorToken.kind === ts.SyntaxKind.InKeyword &&
-                (ts.isStringLiteral(n.left) || ts.isNoSubstitutionTemplateLiteral(n.left)) &&
-                relaxedProps.has(n.left.text)
+                isIdent(n.right, "value")
               ) {
-                matched = true;
+                const left = unwrapParens(n.left);
+                if (ts.isStringLiteral(left) || ts.isNoSubstitutionTemplateLiteral(left)) {
+                  props.add(left.text);
+                } else {
+                  hasDynamicValueAccess = true;
+                }
+              } else if (
+                ts.isElementAccessExpression(n) &&
+                isIdent(n.expression, "value")
+              ) {
+                const arg = unwrapParens(n.argumentExpression);
+                if (ts.isStringLiteral(arg) || ts.isNoSubstitutionTemplateLiteral(arg)) {
+                  props.add(arg.text);
+                } else {
+                  hasDynamicValueAccess = true;
+                }
+              } else if (
+                ts.isPropertyAccessExpression(n) &&
+                isIdent(n.expression, "value")
+              ) {
+                props.add(n.name.text);
               }
               ts.forEachChild(n, walkCond);
             };
-            walkCond(ifStmt.expression);
-            return matched;
+            walkCond(expr);
+            return { props, hasDynamicValueAccess };
           };
+
+          const extractValueProp = (n: ts.Expression): string | null => {
+            const cur = unwrapParens(n);
+            if (ts.isElementAccessExpression(cur) && isIdent(cur.expression, "value")) {
+              const arg = unwrapParens(cur.argumentExpression);
+              if (ts.isStringLiteral(arg) || ts.isNoSubstitutionTemplateLiteral(arg)) {
+                return arg.text;
+              }
+            }
+            if (ts.isPropertyAccessExpression(cur) && isIdent(cur.expression, "value")) {
+              return cur.name.text;
+            }
+            return null;
+          };
+
+          const flattenBinaryChain = (
+            expr: ts.Expression,
+            op: ts.SyntaxKind,
+          ): ts.Expression[] => {
+            const u = unwrapParens(expr);
+            if (ts.isBinaryExpression(u) && u.operatorToken.kind === op) {
+              return [
+                ...flattenBinaryChain(u.left, op),
+                ...flattenBinaryChain(u.right, op),
+              ];
+            }
+            return [u];
+          };
+
+          const isStrictNotEqualTo = (
+            expr: ts.Expression,
+            expectedProp: string,
+            rhsKind: "undefined" | "null",
+          ): boolean => {
+            const u = unwrapParens(expr);
+            if (
+              !ts.isBinaryExpression(u) ||
+              u.operatorToken.kind !== ts.SyntaxKind.ExclamationEqualsEqualsToken
+            ) {
+              return false;
+            }
+            const matchesRhs = (n: ts.Expression): boolean => {
+              const inner = unwrapParens(n);
+              return rhsKind === "undefined"
+                ? ts.isIdentifier(inner) && inner.text === "undefined"
+                : inner.kind === ts.SyntaxKind.NullKeyword;
+            };
+            return (
+              (extractValueProp(u.left) === expectedProp && matchesRhs(u.right)) ||
+              (extractValueProp(u.right) === expectedProp && matchesRhs(u.left))
+            );
+          };
+
+          const isTypeofNotEqual = (
+            expr: ts.Expression,
+            expectedProp: string,
+            expectedTypeof: "string" | "boolean" | "number",
+          ): boolean => {
+            const u = unwrapParens(expr);
+            if (
+              !ts.isBinaryExpression(u) ||
+              u.operatorToken.kind !== ts.SyntaxKind.ExclamationEqualsEqualsToken
+            ) {
+              return false;
+            }
+            const isTypeofProp = (n: ts.Expression): boolean => {
+              const inner = unwrapParens(n);
+              return (
+                ts.isTypeOfExpression(inner) &&
+                extractValueProp(inner.expression) === expectedProp
+              );
+            };
+            return (
+              (isTypeofProp(u.left) && isStringLit(u.right, expectedTypeof)) ||
+              (isTypeofProp(u.right) && isStringLit(u.left, expectedTypeof))
+            );
+          };
+
+          const isNegated = (expr: ts.Expression): ts.Expression | null => {
+            const u = unwrapParens(expr);
+            if (
+              ts.isPrefixUnaryExpression(u) &&
+              u.operator === ts.SyntaxKind.ExclamationToken
+            ) {
+              return unwrapParens(u.operand);
+            }
+            return null;
+          };
+
+          const isNumberIsNaNProp = (
+            expr: ts.Expression,
+            expectedProp: string,
+          ): boolean => {
+            const u = unwrapParens(expr);
+            return (
+              ts.isCallExpression(u) &&
+              u.arguments.length === 1 &&
+              ts.isPropertyAccessExpression(u.expression) &&
+              isIdent(u.expression.expression, "Number") &&
+              u.expression.name.text === "isNaN" &&
+              extractValueProp(u.arguments[0]!) === expectedProp
+            );
+          };
+
+          const isNotDateOrNaN = (
+            expr: ts.Expression,
+            expectedProp: string,
+          ): boolean => {
+            const parts = flattenBinaryChain(expr, ts.SyntaxKind.BarBarToken);
+            if (parts.length !== 2) return false;
+            const negated = isNegated(parts[0]!);
+            const isNotInstanceOfDate =
+              negated !== null &&
+              ts.isBinaryExpression(negated) &&
+              negated.operatorToken.kind === ts.SyntaxKind.InstanceOfKeyword &&
+              extractValueProp(negated.left) === expectedProp &&
+              isIdent(negated.right, "Date");
+            const second = unwrapParens(parts[1]!);
+            const isGetTimeNaN =
+              ts.isCallExpression(second) &&
+              second.arguments.length === 1 &&
+              ts.isPropertyAccessExpression(second.expression) &&
+              isIdent(second.expression.expression, "Number") &&
+              second.expression.name.text === "isNaN" &&
+              (() => {
+                const arg = unwrapParens(second.arguments[0]!);
+                return (
+                  ts.isCallExpression(arg) &&
+                  arg.arguments.length === 0 &&
+                  ts.isPropertyAccessExpression(arg.expression) &&
+                  arg.expression.name.text === "getTime" &&
+                  extractValueProp(arg.expression.expression) === expectedProp
+                );
+              })();
+            return isNotInstanceOfDate && isGetTimeNaN;
+          };
+
+          const isNotInlineEnumIncludes = (
+            expr: ts.Expression,
+            expectedProp: string,
+            enumName: string,
+          ): boolean => {
+            const negated = isNegated(expr);
+            if (!negated || !ts.isCallExpression(negated) || negated.arguments.length !== 1) {
+              return false;
+            }
+            if (extractValueProp(negated.arguments[0]!) !== expectedProp) return false;
+            if (
+              !ts.isPropertyAccessExpression(negated.expression) ||
+              negated.expression.name.text !== "includes"
+            ) {
+              return false;
+            }
+            const recv = unwrapTypeAssertion(negated.expression.expression);
+            return (
+              ts.isCallExpression(recv) &&
+              recv.arguments.length === 1 &&
+              ts.isPropertyAccessExpression(recv.expression) &&
+              isIdent(recv.expression.expression, "Object") &&
+              recv.expression.name.text === "values" &&
+              isIdent(recv.arguments[0]!, enumName)
+            );
+          };
+
+          const isUnaryCallOnExpr = (
+            expr: ts.Expression,
+            fnName: string,
+            checkArg: (arg: ts.Expression) => boolean,
+          ): boolean => {
+            const u = unwrapParens(expr);
+            return (
+              ts.isCallExpression(u) &&
+              u.arguments.length === 1 &&
+              isIdent(u.expression, fnName) &&
+              checkArg(u.arguments[0]!)
+            );
+          };
+
+          const isNotArrayOfModels = (
+            expr: ts.Expression,
+            expectedProp: string,
+            elemType: string,
+          ): boolean => {
+            const parts = flattenBinaryChain(expr, ts.SyntaxKind.BarBarToken);
+            if (parts.length !== 2) return false;
+            const notArr = isNegated(parts[0]!);
+            const isNotArray =
+              notArr !== null &&
+              ts.isCallExpression(notArr) &&
+              notArr.arguments.length === 1 &&
+              ts.isPropertyAccessExpression(notArr.expression) &&
+              isIdent(notArr.expression.expression, "Array") &&
+              notArr.expression.name.text === "isArray" &&
+              extractValueProp(notArr.arguments[0]!) === expectedProp;
+            if (!isNotArray) return false;
+
+            const notEvery = isNegated(parts[1]!);
+            if (
+              !notEvery ||
+              !ts.isCallExpression(notEvery) ||
+              notEvery.arguments.length !== 1 ||
+              !ts.isPropertyAccessExpression(notEvery.expression) ||
+              notEvery.expression.name.text !== "every" ||
+              extractValueProp(notEvery.expression.expression) !== expectedProp
+            ) {
+              return false;
+            }
+            const cb = unwrapParens(notEvery.arguments[0]!);
+            if (
+              !ts.isArrowFunction(cb) ||
+              cb.parameters.length !== 1 ||
+              !ts.isIdentifier(cb.parameters[0]!.name) ||
+              ts.isBlock(cb.body)
+            ) {
+              return false;
+            }
+            const paramName = cb.parameters[0]!.name.text;
+            const cbConjuncts = flattenBinaryChain(
+              cb.body,
+              ts.SyntaxKind.AmpersandAmpersandToken,
+            );
+            return (
+              cbConjuncts.length === 2 &&
+              isUnaryCallOnExpr(cbConjuncts[0]!, "isPlainObject", (a) => isIdent(a, paramName)) &&
+              isUnaryCallOnExpr(cbConjuncts[1]!, `instanceOf${elemType}`, (a) =>
+                isIdent(a, paramName),
+              )
+            );
+          };
+
+          const matchesDeclaredOptionalTypeGuard = (
+            expr: ts.Expression,
+            expectedProp: string,
+            declaredType: string,
+          ): boolean => {
+            const conjuncts = flattenBinaryChain(
+              expr,
+              ts.SyntaxKind.AmpersandAmpersandToken,
+            );
+            if (conjuncts.length !== 2 && conjuncts.length !== 3) return false;
+            if (!isStrictNotEqualTo(conjuncts[0]!, expectedProp, "undefined")) {
+              return false;
+            }
+
+            const unionMembers = splitTopLevelUnion(declaredType);
+            if (!unionMembers) return false;
+            const nonUndefined = unionMembers
+              .map((m) => m.trim())
+              .filter((m) => m !== "undefined");
+            const allowsNull = nonUndefined.includes("null");
+            const coreTypes = nonUndefined.filter((m) => m !== "null");
+            if (coreTypes.length !== 1) return false;
+            const baseType = coreTypes[0]!;
+
+            let checkExpr: ts.Expression;
+            if (conjuncts.length === 3) {
+              if (!allowsNull || !isStrictNotEqualTo(conjuncts[1]!, expectedProp, "null")) {
+                return false;
+              }
+              checkExpr = conjuncts[2]!;
+            } else {
+              if (allowsNull) return false;
+              checkExpr = conjuncts[1]!;
+            }
+
+            if (baseType === "string") {
+              return isTypeofNotEqual(checkExpr, expectedProp, "string");
+            }
+            if (baseType === "boolean") {
+              return isTypeofNotEqual(checkExpr, expectedProp, "boolean");
+            }
+            if (baseType === "number") {
+              if (isTypeofNotEqual(checkExpr, expectedProp, "number")) return true;
+              const parts = flattenBinaryChain(checkExpr, ts.SyntaxKind.BarBarToken);
+              return (
+                parts.length === 2 &&
+                isTypeofNotEqual(parts[0]!, expectedProp, "number") &&
+                isNumberIsNaNProp(parts[1]!, expectedProp)
+              );
+            }
+            if (baseType === "Date") {
+              return isNotDateOrNaN(checkExpr, expectedProp);
+            }
+            const arrMatch =
+              /^Array<([A-Za-z_$][\w$]*)>$/.exec(baseType) ??
+              /^([A-Za-z_$][\w$]*)\[\]$/.exec(baseType);
+            if (arrMatch) {
+              return isNotArrayOfModels(checkExpr, expectedProp, arrMatch[1]!);
+            }
+            if (/^[A-Za-z_$][\w$]*$/.test(baseType)) {
+              if (isNotInlineEnumIncludes(checkExpr, expectedProp, baseType)) {
+                return true;
+              }
+              const notInst = isNegated(checkExpr);
+              if (
+                notInst &&
+                isUnaryCallOnExpr(notInst, `instanceOf${baseType}`, (a) =>
+                  extractValueProp(a) === expectedProp,
+                )
+              ) {
+                return true;
+              }
+              const parts = flattenBinaryChain(checkExpr, ts.SyntaxKind.BarBarToken);
+              if (parts.length === 2) {
+                const p0 = isNegated(parts[0]!);
+                const p1 = isNegated(parts[1]!);
+                if (
+                  p0 &&
+                  p1 &&
+                  isUnaryCallOnExpr(p0, "isPlainObject", (a) =>
+                    extractValueProp(a) === expectedProp,
+                  ) &&
+                  isUnaryCallOnExpr(p1, `instanceOf${baseType}`, (a) =>
+                    extractValueProp(a) === expectedProp,
+                  )
+                ) {
+                  return true;
+                }
+              }
+            }
+            return false;
+          };
+
+          const isRelaxedOldGuard = (ifStmt: ts.IfStatement): boolean => {
+            if (relaxedProps.size === 0) return false;
+            if (ifStmt.elseStatement || !returnsFailureLiteralOnly(ifStmt.thenStatement)) {
+              return false;
+            }
+            const { props, hasDynamicValueAccess } = collectReferencedValueProps(ifStmt.expression);
+            if (hasDynamicValueAccess || props.size === 0) return false;
+            for (const p of props) {
+              if (!relaxedProps.has(p)) return false;
+            }
+            return true;
+          };
+
+          const isOptionalNewGuard = (ifStmt: ts.IfStatement): boolean => {
+            if (allowedNewProps.size === 0 || !newIface) return false;
+            if (ifStmt.elseStatement || !returnsFailureLiteralOnly(ifStmt.thenStatement)) {
+              return false;
+            }
+            const { props, hasDynamicValueAccess } = collectReferencedValueProps(ifStmt.expression);
+            if (hasDynamicValueAccess || props.size !== 1) return false;
+            const [onlyProp] = props;
+            if (!onlyProp || !allowedNewProps.has(onlyProp)) return false;
+            const propDecl = newIface.props.get(onlyProp);
+            if (!propDecl || !propDecl.optional) return false;
+            return matchesDeclaredOptionalTypeGuard(
+              ifStmt.expression,
+              onlyProp,
+              propDecl.type,
+            );
+          };
+
           const strippedOldJs = transpileRuntimeJs(
             relPath,
-            `function __f(value: any) ${stripTopLevelIfs(oldSf, oldFn.body, isRelaxedPropGuard)}`,
+            `function __f(value: any) ${stripTopLevelIfs(oldSf, oldFn.body, isRelaxedOldGuard)}`,
           );
           const strippedNewJs = transpileRuntimeJs(
             relPath,
-            `function __f(value: any) ${stripTopLevelIfs(newSf, newFn.body, () => false)}`,
+            `function __f(value: any) ${stripTopLevelIfs(newSf, newFn.body, isOptionalNewGuard)}`,
           );
           if (isBenignRuntimePatchOnly(strippedOldJs, strippedNewJs)) {
             continue;
@@ -2979,7 +3504,11 @@ export function formatAutoChangeset(
   result: SdkApiDiffResult,
   changedApis: readonly string[],
 ): string | null {
-  if (result.breaking || (result.semver !== "minor" && result.semver !== "patch")) {
+  if (
+    result.breaking ||
+    result.unclassifiedRuntimeFiles.length > 0 ||
+    (result.semver !== "minor" && result.semver !== "patch")
+  ) {
     return null;
   }
   const rawApisLabel =

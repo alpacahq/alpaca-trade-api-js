@@ -52,40 +52,59 @@ export function parseCliArgs(
   let writeChangesetPath: string | undefined;
   let changedApis: string[] = [];
 
+  const requireValue = (flag: string, nextIndex: number): string => {
+    const raw = argv[nextIndex];
+    if (raw === undefined || raw === "" || raw.startsWith("--")) {
+      throw new Error(`Missing value for CLI flag ${flag}.`);
+    }
+    return raw;
+  };
+
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]!;
     if (arg === "--base-ref") {
-      baseRef = argv[++i] ?? "HEAD";
+      baseRef = requireValue("--base-ref", ++i);
     } else if (arg.startsWith("--base-ref=")) {
-      baseRef = arg.slice("--base-ref=".length) || "HEAD";
+      const raw = arg.slice("--base-ref=".length);
+      if (!raw) throw new Error("Missing value for CLI flag --base-ref.");
+      baseRef = raw;
     } else if (arg === "--report-dir") {
-      reportDir = resolveContainedPath(argv[++i] ?? ".work/adopt", repoRoot, "--report-dir");
-    } else if (arg.startsWith("--report-dir=")) {
       reportDir = resolveContainedPath(
-        arg.slice("--report-dir=".length) || ".work/adopt",
+        requireValue("--report-dir", ++i),
         repoRoot,
         "--report-dir",
       );
+    } else if (arg.startsWith("--report-dir=")) {
+      const raw = arg.slice("--report-dir=".length);
+      if (!raw) throw new Error("Missing value for CLI flag --report-dir.");
+      reportDir = resolveContainedPath(raw, repoRoot, "--report-dir");
     } else if (arg === "--changeset-out") {
-      const raw = argv[++i];
-      changesetOutPath = raw
-        ? resolveContainedPath(raw, repoRoot, "--changeset-out")
-        : undefined;
+      changesetOutPath = resolveContainedPath(
+        requireValue("--changeset-out", ++i),
+        repoRoot,
+        "--changeset-out",
+      );
     } else if (arg.startsWith("--changeset-out=")) {
       const raw = arg.slice("--changeset-out=".length);
-      changesetOutPath = raw
-        ? resolveContainedPath(raw, repoRoot, "--changeset-out")
-        : undefined;
+      if (!raw) throw new Error("Missing value for CLI flag --changeset-out.");
+      changesetOutPath = resolveContainedPath(raw, repoRoot, "--changeset-out");
     } else if (arg === "--write-changeset") {
-      writeChangesetPath = argv[++i];
+      writeChangesetPath = requireValue("--write-changeset", ++i);
     } else if (arg.startsWith("--write-changeset=")) {
-      writeChangesetPath = arg.slice("--write-changeset=".length) || undefined;
+      const raw = arg.slice("--write-changeset=".length);
+      if (!raw) throw new Error("Missing value for CLI flag --write-changeset.");
+      writeChangesetPath = raw;
     } else if (arg === "--changed-apis") {
-      const raw = argv[++i] ?? "";
+      const raw = argv[++i];
+      if (raw === undefined || raw.startsWith("--")) {
+        throw new Error("Missing value for CLI flag --changed-apis.");
+      }
       changedApis = raw.split(",").map((s) => s.trim()).filter(Boolean);
     } else if (arg.startsWith("--changed-apis=")) {
       const raw = arg.slice("--changed-apis=".length);
       changedApis = raw.split(",").map((s) => s.trim()).filter(Boolean);
+    } else {
+      throw new Error(`Unknown CLI argument: ${arg}`);
     }
   }
   return { baseRef, reportDir, changesetOutPath, writeChangesetPath, changedApis };

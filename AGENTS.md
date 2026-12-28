@@ -196,7 +196,7 @@ output, recommend a decision, and let the human own the irreversible calls.
   - Reproduce/verify from pinned specs: `npm run generate:offline` then
     `git diff -- src/trading src/market-data`.
   - Iterate on one API: add `--target trading` or `--target market-data`.
-  - Only run an adopting generation (`npm run generate`, or `... -- --yes`) after the human approves the diff. Non-interactive real adoption with any breaking spec change is blocked before spec writes unless `--allow-breaking` (or its alias `--allow-breaking-spec-removals`) is supplied. Automation also uses `--keep-failed-adopt`, `--skip-safety-gate`, and `--report-dir <dir>` to retain candidate pins and emit machine-readable drift reports for draft PR triage.
+  - Only run an adopting generation (`npm run generate`, or `... -- --yes`) after the human approves the diff. Interactive `npm run generate` is the normal maintainer flow: pre-codegen `specDiff` intentionally uses conservative OpenAPI rules (matching `alpaca-java`, flagging modified schema properties and modified operations beyond pure enum/composition widening as potentially breaking), so non-interactive `--yes` requires `--allow-breaking` (or its alias `--allow-breaking-spec-removals`) for most upstream modifications. In automated CI (`openapi-drift.yaml`), post-codegen `sdkApiDiff` is the authoritative TypeScript compatibility gate, and automation also uses `--keep-failed-adopt`, `--skip-safety-gate`, and `--report-dir <dir>` to retain candidate pins and emit machine-readable drift reports for draft PR triage.
 - **Interpret each output and surface it.**
   - *Spec diff* (`schemas +/-/~`, `operations +/-`): classify additive vs
     breaking. Removed/renamed schemas or operations, or modified shapes on models
