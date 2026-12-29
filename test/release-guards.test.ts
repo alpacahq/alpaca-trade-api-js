@@ -822,7 +822,8 @@ describe("reconcileAndVerifyRelease", () => {
         });
     });
 
-    it("fails closed when the version remains absent on npm after propagation retries", async () => {
+    it("fails closed when the version remains absent on npm after propagation retries and logs scan-wait progress", async () => {
+        const logs: string[] = [];
         const fetchImpl = async (input: string | URL | Request) => {
             const url = String(input);
             if (url.startsWith("https://registry.npmjs.org/")) {
@@ -835,17 +836,146 @@ describe("reconcileAndVerifyRelease", () => {
             reconcileAndVerifyRelease({
                 repository: "alpacahq/alpaca-trade-api-js",
                 sha: SAMPLE_SHA,
-                published: "false",
+                published: "true",
                 version: "6.3.0",
                 changelog: sampleChangelog,
                 githubToken: "ghs_test",
                 fetchImpl,
                 retryDelayMs: 0,
                 npmPropagationRetries: 2,
+                logger: (message: string) => {
+                    logs.push(message);
+                },
             }),
         ).rejects.toThrow(
-            /@alpacahq\/alpaca-trade-api@6\.3\.0 is not published on npm/,
+            /@alpacahq\/alpaca-trade-api@6\.3\.0 is not published on npm after 2 retries \(published=true; npm publish-time scan may still be pending\)/,
         );
+        expect(logs).toEqual([
+            "Waiting for @alpacahq/alpaca-trade-api@6.3.0 on npm (npm publish-time scan or propagation pending; retry 1/2 in 0s)...",
+            "Waiting for @alpacahq/alpaca-trade-api@6.3.0 on npm (npm publish-time scan or propagation pending; retry 2/2 in 0s)...",
+        ]);
+    });
+
+    it("caps attestation 404 polling at 12 retries even when npmPropagationRetries is 80 and performs no GitHub writes", async () => {
+        let attestationCalls = 0;
+        let githubWriteCalls = 0;
+        const logs: string[] = [];
+
+        const fetchImpl = async (
+            input: string | URL | Request,
+            init?: RequestInit,
+        ) => {
+            const url = String(input);
+            const method = (init?.method ?? "GET").toUpperCase();
+
+            if (url.startsWith("https://api.github.com/") && method !== "GET") {
+                githubWriteCalls += 1;
+            }
+            if (
+                url ===
+                "https://registry.npmjs.org/@alpacahq%2Falpaca-trade-api/6.3.0"
+            ) {
+                return jsonResponse(npmVersionMetadata());
+            }
+            if (
+                url ===
+                "https://registry.npmjs.org/-/npm/v1/attestations/@alpacahq%2Falpaca-trade-api@6.3.0"
+            ) {
+                attestationCalls += 1;
+                return jsonResponse({ error: "Not found" }, 404);
+            }
+            return jsonResponse({ message: `Unexpected ${url}` }, 500);
+        };
+
+        await expect(
+            reconcileAndVerifyRelease({
+                repository: "alpacahq/alpaca-trade-api-js",
+                sha: SAMPLE_SHA,
+                published: "true",
+                version: "6.3.0",
+                changelog: sampleChangelog,
+                githubToken: "ghs_test",
+                fetchImpl,
+                retryDelayMs: 0,
+                npmPropagationRetries: 80,
+                logger: (message: string) => {
+                    logs.push(message);
+                },
+            }),
+        ).rejects.toThrow(
+            /Failed to fetch npm provenance attestations for @alpacahq\/alpaca-trade-api@6\.3\.0 \(404\)/,
+        );
+        expect(attestationCalls).toBe(13);
+        expect(githubWriteCalls).toBe(0);
+        expect(logs).toHaveLength(12);
+        expect(logs[0]).toContain("retry 1/12");
+        expect(logs[11]).toContain("retry 12/12");
+    });
+
+    it("bounds combined npm polling to the shared wall-clock budget when requests are slow", async () => {
+        let elapsedMs = 0;
+        let npmVersionCalls = 0;
+        let attestationCalls = 0;
+        let githubWriteCalls = 0;
+
+        const now = () => elapsedMs;
+        const sleepImpl = async (ms: number) => {
+            elapsedMs += ms;
+        };
+
+        const fetchImpl = async (
+            input: string | URL | Request,
+            init?: RequestInit,
+        ) => {
+            const url = String(input);
+            const method = (init?.method ?? "GET").toUpperCase();
+            if (url.startsWith("https://api.github.com/") && method !== "GET") {
+                githubWriteCalls += 1;
+            }
+            // Simulate 2s network latency on every npm request.
+            elapsedMs += 2_000;
+            if (
+                url ===
+                "https://registry.npmjs.org/@alpacahq%2Falpaca-trade-api/6.3.0"
+            ) {
+                npmVersionCalls += 1;
+                if (npmVersionCalls === 70) {
+                    return jsonResponse(npmVersionMetadata());
+                }
+                return jsonResponse("version not found", 404);
+            }
+            if (
+                url ===
+                "https://registry.npmjs.org/-/npm/v1/attestations/@alpacahq%2Falpaca-trade-api@6.3.0"
+            ) {
+                attestationCalls += 1;
+                return jsonResponse({ error: "Not found" }, 404);
+            }
+            return jsonResponse({ message: `Unexpected ${url}` }, 500);
+        };
+
+        await expect(
+            reconcileAndVerifyRelease({
+                repository: "alpacahq/alpaca-trade-api-js",
+                sha: SAMPLE_SHA,
+                published: "true",
+                version: "6.3.0",
+                changelog: sampleChangelog,
+                githubToken: "ghs_test",
+                fetchImpl,
+                npmPropagationRetries: 80,
+                npmPropagationDelayMs: 5_000,
+                npmPollTimeoutMs: 20 * 60 * 1_000,
+                now,
+                sleepImpl,
+            }),
+        ).rejects.toThrow(
+            /Failed to fetch npm provenance attestations for @alpacahq\/alpaca-trade-api@6\.3\.0 \(404\)/,
+        );
+        expect(npmVersionCalls).toBe(70);
+        expect(attestationCalls).toBe(4);
+        expect(elapsedMs).toBeLessThanOrEqual(20 * 60 * 1_000);
+        expect(githubWriteCalls).toBe(0);
     });
 
     it("fails closed when npm metadata lacks SLSA v1.0 provenance", async () => {
@@ -1029,10 +1159,20 @@ describe("release workflow and documentation invariants", () => {
         );
         expect(publishSection).toContain("contents: read");
         expect(publishSection).not.toContain("contents: write");
+        expect(reconcileSection).toContain("timeout-minutes: 25");
         expect(reconcileSection).toContain("contents: write");
         expect(reconcileSection).not.toContain("id-token:");
         expect(reconcileSection).not.toContain("environment:");
         expect(reconcileSection).not.toContain("npm ci");
+
+        expect(guardsSource).toContain(
+            "DEFAULT_NPM_POLL_TIMEOUT_MS = 20 * 60 * 1_000",
+        );
+        expect(guardsSource).toContain("DEFAULT_NPM_PROPAGATION_RETRIES = 80");
+        expect(guardsSource).toContain(
+            "MAX_NPM_PROPAGATION_STEP_DELAY_MS = 15_000",
+        );
+        expect(guardsSource).toContain("DEFAULT_NPM_ATTESTATION_RETRIES = 12");
 
         expect(packageJson.scripts.release).toBeUndefined();
         expect(agents).not.toContain("npm run release");
