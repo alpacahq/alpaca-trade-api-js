@@ -1274,8 +1274,12 @@ function attachResponseDeadline(response: Response, deadline: AttemptDeadline): 
         context.onAbort = undefined;
         discardResponse(response);
     };
-    signal.addEventListener('abort', context.onAbort, { once: true });
     responseDeadlines.set(response, context);
+    if (signal.aborted) {
+        discardResponse(response);
+    } else {
+        signal.addEventListener('abort', context.onAbort, { once: true });
+    }
     const descriptors: PropertyDescriptorMap = {};
     for (const method of [
         'arrayBuffer',
@@ -1633,6 +1637,7 @@ async function consumeResponse<T>(
     detachResponseAbort(response, context);
     try {
         if (context.signal.aborted) {
+            discardResponse(response);
             throw normalizeCancellation(abortReason(context.signal), context.signal);
         }
         return await readBodyWithDeadline(

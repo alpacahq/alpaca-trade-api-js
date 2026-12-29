@@ -1078,12 +1078,14 @@ for (const { name, rt } of RUNTIMES) {
             }
         });
 
-        it('rejects with FetchError when the deadline aborts after headers arrive but before body consumption', async () => {
+        it('rejects with FetchError and cancels the body when the deadline aborts after headers arrive but before body consumption', async () => {
             vi.useFakeTimers();
             try {
+                const cancel = vi.fn();
                 const cfg = new rt.Configuration({
                     timeoutMs: 1_000,
-                    fetchApi: async () => jsonResponse(200, OK_BODY),
+                    fetchApi: async () =>
+                        new Response(new ReadableStream({ cancel }), { status: 200 }),
                 });
                 const raw = await call(cfg, 'GET');
 
@@ -1093,18 +1095,21 @@ for (const { name, rt } of RUNTIMES) {
                     name: 'FetchError',
                     cause: { name: 'TimeoutError' },
                 });
+                expect(cancel).toHaveBeenCalledTimes(1);
                 expect(vi.getTimerCount()).toBe(0);
             } finally {
                 vi.useRealTimers();
             }
         });
 
-        it('rejects with FetchError when a caller AbortSignal aborts after headers arrive but before body consumption', async () => {
+        it('rejects with FetchError and cancels the body when a caller AbortSignal aborts after headers arrive but before body consumption', async () => {
             const controller = new AbortController();
             const reason = new DOMException('cancelled before reading body', 'AbortError');
+            const cancel = vi.fn();
             const cfg = new rt.Configuration({
                 timeoutMs: 0,
-                fetchApi: async () => jsonResponse(200, OK_BODY),
+                fetchApi: async () =>
+                    new Response(new ReadableStream({ cancel }), { status: 200 }),
             });
             const raw = await call(cfg, 'GET', { signal: controller.signal });
 
@@ -1114,6 +1119,7 @@ for (const { name, rt } of RUNTIMES) {
                 name: 'FetchError',
                 cause: reason,
             });
+            expect(cancel).toHaveBeenCalledTimes(1);
         });
 
         it('preserves native Response method identity without a timeout or caller signal', async () => {
