@@ -118,8 +118,30 @@ export class RateLimitError extends ApiError {
     }
 }
 
+const DECIMAL_HEADER_RE = /^\d+(?:\.\d+)?$/;
+
 function parseHeaderNumber(headers: Headers, name: string): number | undefined {
     const raw = headers.get(name);
+    if (raw == null) {
+        return undefined;
+    }
+    const trimmed = raw.trim();
+    if (!DECIMAL_HEADER_RE.test(trimmed)) {
+        return undefined;
+    }
+    const n = Number(trimmed);
+    return Number.isFinite(n) ? n : undefined;
+}
+
+/**
+ * Parse a `Retry-After` header (delay-seconds or HTTP-date) into a non-negative
+ * delay in milliseconds, returning `undefined` when it is missing or malformed.
+ */
+export function parseRetryAfterMs(headers: Headers | undefined): number | undefined {
+    if (!headers || typeof headers.get !== "function") {
+        return undefined;
+    }
+    const raw = headers.get("Retry-After");
     if (raw == null) {
         return undefined;
     }
@@ -127,8 +149,18 @@ function parseHeaderNumber(headers: Headers, name: string): number | undefined {
     if (trimmed === "") {
         return undefined;
     }
-    const n = Number(trimmed);
-    return Number.isFinite(n) ? n : undefined;
+    if (DECIMAL_HEADER_RE.test(trimmed)) {
+        const secs = Number(trimmed);
+        return Number.isFinite(secs) ? Math.max(0, secs * 1000) : undefined;
+    }
+    if (/^[+-]?\d/.test(trimmed)) {
+        return undefined;
+    }
+    const when = Date.parse(trimmed);
+    if (Number.isNaN(when)) {
+        return undefined;
+    }
+    return Math.max(0, when - Date.now());
 }
 
 /**
@@ -167,18 +199,9 @@ export function parseRateLimit(headers: Headers | undefined): RateLimitInfo | un
 }
 
 function computeRetryAfterMs(headers: Headers | undefined, rateLimit?: RateLimitInfo): number | undefined {
-    if (headers && typeof headers.get === "function") {
-        const secs = parseHeaderNumber(headers, "Retry-After");
-        if (secs !== undefined) {
-            return Math.max(0, secs * 1000);
-        }
-        const retryAfter = headers.get("Retry-After");
-        if (retryAfter != null && retryAfter.trim() !== "") {
-            const when = Date.parse(retryAfter);
-            if (!Number.isNaN(when)) {
-                return Math.max(0, when - Date.now());
-            }
-        }
+    const retryAfterMs = parseRetryAfterMs(headers);
+    if (retryAfterMs !== undefined) {
+        return retryAfterMs;
     }
     if (rateLimit?.reset) {
         return Math.max(0, rateLimit.reset.getTime() - Date.now());

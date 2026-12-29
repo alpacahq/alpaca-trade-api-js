@@ -365,6 +365,33 @@ for (const { name, rt } of RUNTIMES) {
             }
         });
 
+        it('ignores malformed Retry-After and falls back to backoff', async () => {
+            vi.useFakeTimers();
+            try {
+                let calls = 0;
+                const cfg = new rt.Configuration({
+                    retry: { maxRetries: 1, retryDelayMs: 1000 },
+                    fetchApi: async () => {
+                        calls += 1;
+                        if (calls === 1) return jsonResponse(429, { message: 'slow down' }, { 'Retry-After': '-5' });
+                        return jsonResponse(200, OK_BODY);
+                    },
+                });
+                const p = call(cfg, 'GET');
+                const settled = expect(p).resolves.toHaveProperty('status', 200);
+
+                await vi.advanceTimersByTimeAsync(700);
+                expect(calls).toBe(1); // not retried immediately at 0ms
+
+                await vi.advanceTimersByTimeAsync(600);
+                expect(calls).toBe(2); // backoff delay within 0.8x-1.2x of 1000ms
+
+                await settled;
+            } finally {
+                vi.useRealTimers();
+            }
+        });
+
         it('caps the backoff delay at maxDelayMs', async () => {
             vi.useFakeTimers();
             try {

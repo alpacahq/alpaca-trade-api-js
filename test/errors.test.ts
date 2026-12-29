@@ -9,6 +9,8 @@ import {
     NotFoundError,
     ValidationError,
     RateLimitError,
+    parseRateLimit,
+    parseRetryAfterMs,
 } from '../src/errors';
 import * as trading from '../src/trading';
 import * as marketData from '../src/market-data';
@@ -150,6 +152,48 @@ describe('buildApiError - rate-limit metadata', () => {
         );
         expect(err.retryAfterMs).toBeGreaterThan(0);
         expect(err.retryAfterMs).toBeLessThanOrEqual(10_000);
+    });
+
+    it('ignores negative and JS numeric-literal rate-limit headers', async () => {
+        const err = await buildApiError(
+            errorResponse(429, '', {
+                'X-RateLimit-Limit': '-1',
+                'X-RateLimit-Remaining': '0x10',
+                'X-RateLimit-Reset': '0b10',
+                'Retry-After': '-1',
+            }),
+        );
+        expect(err.rateLimit).toBeUndefined();
+        expect(err.retryAfterMs).toBeUndefined();
+    });
+
+    it('falls back to X-RateLimit-Reset when Retry-After is negative', async () => {
+        const resetSecs = Math.floor(Date.now() / 1000) + 10;
+        const err = await buildApiError(
+            errorResponse(429, '', {
+                'Retry-After': '-5',
+                'X-RateLimit-Reset': String(resetSecs),
+            }),
+        );
+        expect(err.retryAfterMs).toBeGreaterThan(0);
+        expect(err.retryAfterMs).toBeLessThanOrEqual(10_000);
+    });
+
+    it('trims non-HTTP whitespace around header values', () => {
+        const headers = { get: () => '\u00a0  ' } as unknown as Headers;
+        expect(parseRateLimit(headers)).toBeUndefined();
+        expect(parseRetryAfterMs(headers)).toBeUndefined();
+    });
+
+    it('drops an X-RateLimit-Reset that overflows the Date range', async () => {
+        const err = await buildApiError(
+            errorResponse(429, '', {
+                'X-RateLimit-Limit': '5',
+                'X-RateLimit-Reset': '99999999999999',
+            }),
+        );
+        expect(err.rateLimit).toEqual({ limit: 5 });
+        expect(err.rateLimit?.reset).toBeUndefined();
     });
 });
 
