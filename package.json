@@ -1,6 +1,6 @@
 {
   "name": "@alpacahq/alpaca-trade-api",
-  "version": "6.3.0",
+  "version": "6.3.2",
   "description": "Alpaca JavaScript/TypeScript SDK for the Trading and Market Data APIs.",
   "license": "Apache-2.0",
   "repository": {
@@ -133,7 +133,6 @@
     "generate:offline": "npm --prefix tooling run generate -- --offline",
     "changeset": "changeset",
     "changeset:version": "changeset version",
-    "release": "npm run build && changeset publish",
     "prepare": "npm run build"
   },
   "dependencies": {
