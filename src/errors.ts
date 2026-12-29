@@ -118,6 +118,51 @@ export class RateLimitError extends ApiError {
     }
 }
 
+const DECIMAL_HEADER_RE = /^\d+(?:\.\d+)?$/;
+
+function parseHeaderNumber(headers: Headers, name: string): number | undefined {
+    const raw = headers.get(name);
+    if (raw == null) {
+        return undefined;
+    }
+    const trimmed = raw.trim();
+    if (!DECIMAL_HEADER_RE.test(trimmed)) {
+        return undefined;
+    }
+    const n = Number(trimmed);
+    return Number.isFinite(n) ? n : undefined;
+}
+
+/**
+ * Parse a `Retry-After` header (delay-seconds or HTTP-date) into a non-negative
+ * delay in milliseconds, returning `undefined` when it is missing or malformed.
+ */
+export function parseRetryAfterMs(headers: Headers | undefined): number | undefined {
+    if (!headers || typeof headers.get !== "function") {
+        return undefined;
+    }
+    const raw = headers.get("Retry-After");
+    if (raw == null) {
+        return undefined;
+    }
+    const trimmed = raw.trim();
+    if (trimmed === "") {
+        return undefined;
+    }
+    if (DECIMAL_HEADER_RE.test(trimmed)) {
+        const secs = Number(trimmed);
+        return Number.isFinite(secs) ? Math.max(0, secs * 1000) : undefined;
+    }
+    if (/^[+-]?\d/.test(trimmed)) {
+        return undefined;
+    }
+    const when = Date.parse(trimmed);
+    if (Number.isNaN(when)) {
+        return undefined;
+    }
+    return Math.max(0, when - Date.now());
+}
+
 /**
  * Parse the `X-RateLimit-*` response headers into a {@link RateLimitInfo},
  * returning `undefined` when none are present. Exposed so response helpers
@@ -131,27 +176,21 @@ export function parseRateLimit(headers: Headers | undefined): RateLimitInfo | un
     const info: RateLimitInfo = {};
     let present = false;
 
-    const limit = headers.get("X-RateLimit-Limit");
-    if (limit != null) {
-        const n = Number(limit);
-        if (!Number.isNaN(n)) {
-            info.limit = n;
-            present = true;
-        }
+    const limit = parseHeaderNumber(headers, "X-RateLimit-Limit");
+    if (limit !== undefined) {
+        info.limit = limit;
+        present = true;
     }
-    const remaining = headers.get("X-RateLimit-Remaining");
-    if (remaining != null) {
-        const n = Number(remaining);
-        if (!Number.isNaN(n)) {
-            info.remaining = n;
-            present = true;
-        }
+    const remaining = parseHeaderNumber(headers, "X-RateLimit-Remaining");
+    if (remaining !== undefined) {
+        info.remaining = remaining;
+        present = true;
     }
-    const reset = headers.get("X-RateLimit-Reset");
-    if (reset != null) {
-        const secs = Number(reset);
-        if (!Number.isNaN(secs)) {
-            info.reset = new Date(secs * 1000);
+    const resetSecs = parseHeaderNumber(headers, "X-RateLimit-Reset");
+    if (resetSecs !== undefined) {
+        const reset = new Date(resetSecs * 1000);
+        if (!Number.isNaN(reset.getTime())) {
+            info.reset = reset;
             present = true;
         }
     }
@@ -160,18 +199,9 @@ export function parseRateLimit(headers: Headers | undefined): RateLimitInfo | un
 }
 
 function computeRetryAfterMs(headers: Headers | undefined, rateLimit?: RateLimitInfo): number | undefined {
-    if (headers && typeof headers.get === "function") {
-        const retryAfter = headers.get("Retry-After");
-        if (retryAfter != null) {
-            const secs = Number(retryAfter);
-            if (!Number.isNaN(secs)) {
-                return Math.max(0, secs * 1000);
-            }
-            const when = Date.parse(retryAfter);
-            if (!Number.isNaN(when)) {
-                return Math.max(0, when - Date.now());
-            }
-        }
+    const retryAfterMs = parseRetryAfterMs(headers);
+    if (retryAfterMs !== undefined) {
+        return retryAfterMs;
     }
     if (rateLimit?.reset) {
         return Math.max(0, rateLimit.reset.getTime() - Date.now());
