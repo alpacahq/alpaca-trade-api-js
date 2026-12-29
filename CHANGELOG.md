@@ -1,5 +1,11 @@
 # @alpacahq/alpaca-trade-api
 
+## 6.3.3
+
+### Patch Changes
+
+- [#409](https://github.com/alpacahq/alpaca-trade-api-js/pull/409) [`32f9024`](https://github.com/alpacahq/alpaca-trade-api-js/commit/32f90242867ff5b5e688790761c94130271a2ba3) Thanks [@Tyagiquamar](https://github.com/Tyagiquamar)! - Ignore blank, whitespace-only, and non-finite `X-RateLimit-*` and `Retry-After` response headers instead of coercing them to `0`, `1970-01-01`, `Infinity`, or `Invalid Date`.
+
 ## 6.3.2
 
 ### Patch Changes
