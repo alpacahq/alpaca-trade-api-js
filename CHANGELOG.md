@@ -1,5 +1,11 @@
 # @alpacahq/alpaca-trade-api
 
+## 6.3.5
+
+### Patch Changes
+
+- [#400](https://github.com/alpacahq/alpaca-trade-api-js/pull/400) [`2505761`](https://github.com/alpacahq/alpaca-trade-api-js/commit/25057615eee3d9d57aba554bace351daace31cbd) Thanks [@Tyagiquamar](https://github.com/Tyagiquamar)! - Preserve `FetchError` timeout and abort errors when a response deadline fires before body consumption begins.
+
 ## 6.3.4
 
 ### Patch Changes
