@@ -9,6 +9,8 @@
       "examples/**/*.ts",
       "skills/**/*.ts",
       "scripts/**/*.ts",
+      "scripts/openapi-drift-guards.mjs",
+      "scripts/openapi-drift/**/*.mjs",
       "!src/trading/apis",
       "!src/trading/models",
       "!src/trading/index.ts",

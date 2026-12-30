@@ -116,8 +116,9 @@
   ],
   "scripts": {
     "build": "tsup",
-    "typecheck": "tsc --noEmit && npm run typecheck:examples",
+    "typecheck": "tsc --noEmit && npm run typecheck:examples && npm run typecheck:scripts",
     "typecheck:examples": "tsc --noEmit -p tsconfig.examples.json",
+    "typecheck:scripts": "tsc --noEmit -p tsconfig.scripts.json",
     "test": "vitest run",
     "verify:codemod": "vitest run codemods",
     "verify:package": "node scripts/verify-package.mjs",

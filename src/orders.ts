@@ -221,6 +221,14 @@ export interface OrderInput extends CommonOrderFields {
     advancedInstructions?: AdvancedInstructions;
 }
 
+// Compile-time exhaustiveness guard: fails typecheck if an upstream OpenAPI
+// update adds a field to CreateOrderRequest that OrderInput does not expose.
+type MissingOrderInputKeys = Exclude<keyof CreateOrderRequest, keyof OrderInput>;
+const _assertOrderInputCoversCreateOrderRequest: MissingOrderInputKeys extends never
+    ? true
+    : never = true;
+void _assertOrderInputCoversCreateOrderRequest;
+
 function applyCommon(req: CreateOrderRequest, input: CommonOrderFields): void {
     if (input.clientOrderId !== undefined) req.clientOrderId = input.clientOrderId;
     if (input.extendedHours !== undefined) req.extendedHours = input.extendedHours;
