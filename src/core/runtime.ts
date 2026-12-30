@@ -12,7 +12,7 @@
  *
  * Hand-maintained: edit this file directly for transport behavior changes.
  */
-import { buildApiError, FetchError, ResponseError } from "../errors";
+import { buildApiError, FetchError, parseRetryAfterMs, ResponseError } from "../errors";
 import { RateLimiter } from "../rate-limit";
 import type { RateLimitConfig } from "../rate-limit";
 import { formatUserAgent } from "./runtimeIdentity";
@@ -1272,11 +1272,14 @@ function attachResponseDeadline(response: Response, deadline: AttemptDeadline): 
     const context: ResponseDeadlineContext = { deadline, signal };
     context.onAbort = () => {
         context.onAbort = undefined;
-        responseDeadlines.delete(response);
         discardResponse(response);
     };
-    signal.addEventListener('abort', context.onAbort, { once: true });
     responseDeadlines.set(response, context);
+    if (signal.aborted) {
+        discardResponse(response);
+    } else {
+        signal.addEventListener('abort', context.onAbort, { once: true });
+    }
     const descriptors: PropertyDescriptorMap = {};
     for (const method of [
         'arrayBuffer',
@@ -1374,16 +1377,9 @@ function backoffDelay(attempt: number, retry?: RetryConfig): number {
 function computeRetryDelay(response: Response, attempt: number, retry?: RetryConfig): number {
     const cap = retry?.maxDelayMs ?? DEFAULT_MAX_DELAY_MS;
     if ((retry?.respectRetryAfter ?? true) && response.headers) {
-        const retryAfter = response.headers.get('Retry-After');
-        if (retryAfter) {
-            const secs = Number(retryAfter);
-            if (!Number.isNaN(secs)) {
-                return Math.min(secs * 1000, cap);
-            }
-            const when = Date.parse(retryAfter);
-            if (!Number.isNaN(when)) {
-                return Math.min(Math.max(0, when - Date.now()), cap);
-            }
+        const retryAfterMs = parseRetryAfterMs(response.headers);
+        if (retryAfterMs !== undefined) {
+            return Math.min(retryAfterMs, cap);
         }
     }
     return backoffDelay(attempt, retry);
@@ -1633,6 +1629,10 @@ async function consumeResponse<T>(
     }
     detachResponseAbort(response, context);
     try {
+        if (context.signal.aborted) {
+            discardResponse(response);
+            throw normalizeCancellation(abortReason(context.signal), context.signal);
+        }
         return await readBodyWithDeadline(
             response,
             method,

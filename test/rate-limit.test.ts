@@ -95,3 +95,85 @@ describe('RateLimiter - abort', () => {
         await expect(limiter.acquire(controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
     });
 });
+
+describe('RateLimiter - process lifetime', () => {
+    it('holds the process open with a ref\'d timer until every queued caller has aborted', async () => {
+        const limiter = new RateLimiter({ maxRequests: 1, intervalMs: 60_000 });
+        await limiter.acquire();
+
+        const setSpy = vi.spyOn(globalThis, 'setTimeout');
+        const clearSpy = vi.spyOn(globalThis, 'clearTimeout');
+        try {
+            const first = new AbortController();
+            const second = new AbortController();
+            const p1 = limiter.acquire(first.signal);
+            const timer = setSpy.mock.results[0]?.value as NodeJS.Timeout;
+            const p2 = limiter.acquire(second.signal);
+
+            // An unref'd timer would let Node exit before the callers are served.
+            expect(timer.hasRef()).toBe(true);
+
+            first.abort();
+            await expect(p1).rejects.toBeInstanceOf(Error);
+            expect(clearSpy).not.toHaveBeenCalledWith(timer); // the second caller still needs it
+
+            second.abort();
+            await expect(p2).rejects.toBeInstanceOf(Error);
+            expect(clearSpy).toHaveBeenCalledWith(timer);
+        } finally {
+            setSpy.mockRestore();
+            clearSpy.mockRestore();
+        }
+    });
+
+    describe('with fake timers', () => {
+        beforeEach(() => {
+            vi.useFakeTimers();
+            vi.setSystemTime(0);
+        });
+        afterEach(() => {
+            vi.useRealTimers();
+        });
+
+        it('only has a timer while a caller is queued for a refill', async () => {
+            const limiter = new RateLimiter({ maxRequests: 1, intervalMs: 1000 });
+            await limiter.acquire();
+            expect(vi.getTimerCount()).toBe(0);
+
+            const queued = limiter.acquire();
+            expect(vi.getTimerCount()).toBe(1);
+
+            await vi.advanceTimersByTimeAsync(1000);
+            await queued;
+            expect(vi.getTimerCount()).toBe(0);
+        });
+
+        it('serves new callers after an aborted queue cleared the refill timer', async () => {
+            const limiter = new RateLimiter({ maxRequests: 1, intervalMs: 1000 });
+            await limiter.acquire();
+
+            const controller = new AbortController();
+            const aborted = limiter.acquire(controller.signal);
+            controller.abort();
+            await expect(aborted).rejects.toBeInstanceOf(Error);
+            expect(vi.getTimerCount()).toBe(0);
+
+            const next = limiter.acquire();
+            await vi.advanceTimersByTimeAsync(1000);
+            await expect(next).resolves.toBeTypeOf('function');
+        });
+
+        it('drops the timer when a release serves the last caller after a clock jump', async () => {
+            const limiter = new RateLimiter({ maxRequests: 1, intervalMs: 60_000 });
+            const release = await limiter.acquire();
+            const queued = limiter.acquire();
+            expect(vi.getTimerCount()).toBe(1);
+
+            // The wall clock moves on (sleep, NTP step) but the timer does not.
+            vi.setSystemTime(60_000);
+            release();
+            await queued;
+            expect(vi.getTimerCount()).toBe(0);
+        });
+    });
+});

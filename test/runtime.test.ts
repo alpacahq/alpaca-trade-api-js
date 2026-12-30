@@ -365,6 +365,33 @@ for (const { name, rt } of RUNTIMES) {
             }
         });
 
+        it('ignores malformed Retry-After and falls back to backoff', async () => {
+            vi.useFakeTimers();
+            try {
+                let calls = 0;
+                const cfg = new rt.Configuration({
+                    retry: { maxRetries: 1, retryDelayMs: 1000 },
+                    fetchApi: async () => {
+                        calls += 1;
+                        if (calls === 1) return jsonResponse(429, { message: 'slow down' }, { 'Retry-After': '-5' });
+                        return jsonResponse(200, OK_BODY);
+                    },
+                });
+                const p = call(cfg, 'GET');
+                const settled = expect(p).resolves.toHaveProperty('status', 200);
+
+                await vi.advanceTimersByTimeAsync(700);
+                expect(calls).toBe(1); // not retried immediately at 0ms
+
+                await vi.advanceTimersByTimeAsync(600);
+                expect(calls).toBe(2); // backoff delay within 0.8x-1.2x of 1000ms
+
+                await settled;
+            } finally {
+                vi.useRealTimers();
+            }
+        });
+
         it('caps the backoff delay at maxDelayMs', async () => {
             vi.useFakeTimers();
             try {
@@ -1076,6 +1103,50 @@ for (const { name, rt } of RUNTIMES) {
             } finally {
                 vi.useRealTimers();
             }
+        });
+
+        it('rejects with FetchError and cancels the body when the deadline aborts after headers arrive but before body consumption', async () => {
+            vi.useFakeTimers();
+            try {
+                const cancel = vi.fn();
+                const cfg = new rt.Configuration({
+                    timeoutMs: 1_000,
+                    fetchApi: async () =>
+                        new Response(new ReadableStream({ cancel }), { status: 200 }),
+                });
+                const raw = await call(cfg, 'GET');
+
+                await vi.advanceTimersByTimeAsync(1_000);
+
+                await expect(new rt.JSONApiResponse(raw).value()).rejects.toMatchObject({
+                    name: 'FetchError',
+                    cause: { name: 'TimeoutError' },
+                });
+                expect(cancel).toHaveBeenCalledTimes(1);
+                expect(vi.getTimerCount()).toBe(0);
+            } finally {
+                vi.useRealTimers();
+            }
+        });
+
+        it('rejects with FetchError and cancels the body when a caller AbortSignal aborts after headers arrive but before body consumption', async () => {
+            const controller = new AbortController();
+            const reason = new DOMException('cancelled before reading body', 'AbortError');
+            const cancel = vi.fn();
+            const cfg = new rt.Configuration({
+                timeoutMs: 0,
+                fetchApi: async () =>
+                    new Response(new ReadableStream({ cancel }), { status: 200 }),
+            });
+            const raw = await call(cfg, 'GET', { signal: controller.signal });
+
+            controller.abort(reason);
+
+            await expect(raw.text()).rejects.toMatchObject({
+                name: 'FetchError',
+                cause: reason,
+            });
+            expect(cancel).toHaveBeenCalledTimes(1);
         });
 
         it('preserves native Response method identity without a timeout or caller signal', async () => {
