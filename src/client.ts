@@ -612,6 +612,8 @@ export class TradingClient {
             let cleaned = false;
             let placementStarted = false;
             let placementConfirmed = false;
+            let streamDropped = false;
+            let refreshAfterPlacement = false;
             let workflowPhase: SubmitAndWaitPhase = "subscription";
             let orderId: string | undefined;
             const workflowController = new AbortController();
@@ -621,6 +623,7 @@ export class TradingClient {
                 cleaned = true;
                 clearTimeout(timer);
                 workflowController.abort();
+                stream.off(EVENT.STATE_CHANGE, onStateChange);
                 stream.off(EVENT.SUBSCRIPTION, onSubscription);
                 stream.off(EVENT.TRADE_UPDATE, onUpdate);
                 stream.off(EVENT.CLIENT_ERROR, onError);
@@ -685,6 +688,7 @@ export class TradingClient {
                     placementConfirmed = true;
                     workflowPhase = "terminal";
                     settleIfTerminal(placed);
+                    if (refreshAfterPlacement) void refresh();
                 } catch (err) {
                     if (settled) return;
                     if (!(err instanceof FetchError)) {
@@ -703,7 +707,8 @@ export class TradingClient {
                         workflowPhase = "terminal";
                         settleIfTerminal(reconciled);
                     } catch (reconciliationError) {
-                        if (settled) return;
+                        // A lookup after a stream reconnect may have confirmed the order meanwhile.
+                        if (settled || placementConfirmed) return;
                         if (reconciliationError instanceof ApiError && reconciliationError.status === 404) {
                             return;
                         }
@@ -724,15 +729,40 @@ export class TradingClient {
                     }
                 }
             };
+            // Updates sent while the stream was down are not replayed, so the first
+            // acknowledgement after a drop re-reads the order. This never places one.
+            const refresh = async (): Promise<void> => {
+                if (settled) return;
+                try {
+                    const current = await this.orders.getOrderByClientOrderId(
+                        { clientOrderId },
+                        { signal: workflowController.signal },
+                    );
+                    if (settled) return;
+                    orderId = current.id;
+                    placementConfirmed = true;
+                    workflowPhase = "terminal";
+                    settleIfTerminal(current);
+                } catch {
+                    // Best effort: the live stream and the deadline still settle the call.
+                }
+            };
+            function onStateChange(state: string): void {
+                if (state === "disconnected") streamDropped = true;
+            }
             function onSubscription(subscriptions: unknown): void {
-                if (
-                    placementStarted ||
-                    !Array.isArray(subscriptions) ||
-                    !subscriptions.includes("trade_updates")
-                ) {
+                if (!Array.isArray(subscriptions) || !subscriptions.includes("trade_updates")) {
+                    return;
+                }
+                if (placementStarted) {
+                    if (!streamDropped) return;
+                    streamDropped = false;
+                    if (workflowPhase === "placement") refreshAfterPlacement = true;
+                    else void refresh();
                     return;
                 }
                 placementStarted = true;
+                streamDropped = false;
                 workflowPhase = "placement";
                 void place();
             }
@@ -770,6 +800,7 @@ export class TradingClient {
             }, timeoutMs);
 
             try {
+                stream.on(EVENT.STATE_CHANGE, onStateChange);
                 stream.on(EVENT.SUBSCRIPTION, onSubscription);
                 stream.on(EVENT.TRADE_UPDATE, onUpdate);
                 stream.on(EVENT.CLIENT_ERROR, onError);

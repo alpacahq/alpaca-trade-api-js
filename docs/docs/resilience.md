@@ -87,6 +87,8 @@ re-places on stream reconnect, and applies one deadline across connect,
 authentication, subscription, REST placement, and terminal-event waiting.
 After an ambiguous placement `FetchError`, it performs one
 `getOrderByClientOrderId` request and continues waiting when appropriate.
+When the stream reconnects after placement, it looks the order up again, so a
+terminal update missed during the gap still settles the call.
 Generic `market`/`limit`/`submit` calls do not reconcile automatically. A
 timeout can still leave the outcome ambiguous; `submitAndWait` does not promise
 exactly-once execution or eventual lookup visibility. Post-placement workflow
