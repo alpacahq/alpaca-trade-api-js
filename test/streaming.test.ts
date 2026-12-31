@@ -326,10 +326,17 @@ describe('StockDataStream (market data)', () => {
         vi.advanceTimersByTime(1000);
         expect(sockets).toHaveLength(2);
 
-        // The replacement answers, so its handshake deadline no longer applies.
-        authenticateMd(sockets[1]);
+        // The replacement stalls too: every attempt has its own deadline.
+        vi.advanceTimersByTime(30_000);
+        expect(sockets[1].terminated).toBe(true);
+        sockets[1].emitEvent('close');
+        vi.advanceTimersByTime(1000);
+        expect(sockets).toHaveLength(3);
+
+        // The third one answers, so its handshake deadline no longer applies.
+        authenticateMd(sockets[2]);
         vi.advanceTimersByTime(60_000);
-        expect(sockets[1].terminated).toBe(false);
+        expect(sockets[2].terminated).toBe(false);
         stream.disconnect();
         expect(vi.getTimerCount()).toBe(0);
     });
