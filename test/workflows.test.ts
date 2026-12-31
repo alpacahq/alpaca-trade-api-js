@@ -311,6 +311,152 @@ describe('TradingClient.submitAndWait', () => {
         expect(vi.getTimerCount()).toBe(0);
     });
 
+    /** An order placed on a stream that can drop; `lookup` answers the client-order-id GET. */
+    function reconnectingOrder(lookup: () => Response, post?: () => Response | Promise<Response>) {
+        vi.useFakeTimers();
+        const counts = { posts: 0, lookups: 0 };
+        const accepted = { id: 'oid-1', client_order_id: 'cid-gap', status: 'accepted' };
+        const alpaca = new Alpaca({
+            ...CREDS,
+            rateLimit: false,
+            retry: false,
+            fetchApi: routedFetch((method, url) => {
+                if (method === 'POST' && url.includes('/v2/orders')) {
+                    counts.posts++;
+                    return post ? post() : json(accepted);
+                }
+                if (method === 'GET' && url.includes('/v2/orders:by_client_order_id')) {
+                    expectReconciliationQuery(url, 'cid-gap');
+                    counts.lookups++;
+                    return lookup();
+                }
+                return undefined;
+            }),
+        });
+        const sockets: FakeSocket[] = [];
+        const stream = new streaming.TradingStream({
+            credentials: CREDS,
+            pingIntervalMs: 0,
+            initialReconnectMs: 0,
+            maxReconnectMs: 0,
+            reconnectJitter: 0,
+            wsFactory: () => {
+                const socket = new FakeSocket();
+                sockets.push(socket);
+                return socket as unknown as streaming.WebSocketLike;
+            },
+        });
+        stream.connect();
+        authorizeTrading(sockets[0]);
+        const result = alpaca.trading.submitAndWait(
+            { ...input, clientOrderId: 'cid-gap' },
+            { stream, timeoutMs: 1_000 },
+        );
+        // Settlement is asserted by each test; avoid an unhandled rejection meanwhile.
+        result.catch(() => {});
+        const reconnect = async (): Promise<void> => {
+            sockets[sockets.length - 1].close();
+            await vi.advanceTimersByTimeAsync(0);
+            authorizeTrading(sockets[sockets.length - 1]);
+            acknowledgeTradeUpdates(sockets[sockets.length - 1]);
+            await vi.advanceTimersByTimeAsync(0);
+        };
+        return { counts, sockets, stream, result, reconnect };
+    }
+
+    it('settles from an order lookup when the fill was missed during a reconnect', async () => {
+        const t = reconnectingOrder(() =>
+            json({ id: 'oid-1', client_order_id: 'cid-gap', status: 'filled' }));
+        acknowledgeTradeUpdates(t.sockets[0]);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(t.counts).toEqual({ posts: 1, lookups: 0 });
+
+        await t.reconnect();
+        await vi.advanceTimersByTimeAsync(1_000);
+
+        await expect(t.result).resolves.toMatchObject({ id: 'oid-1', status: 'filled' });
+        expect(t.counts).toEqual({ posts: 1, lookups: 1 });
+        t.stream.disconnect();
+        expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it.each([
+        ['still open', () => json({ id: 'oid-1', client_order_id: 'cid-gap', status: 'accepted' })],
+        ['unavailable', () => json({ message: 'unavailable' }, 503)],
+    ])('keeps waiting for the stream when the lookup after a reconnect is %s', async (_name, lookup) => {
+        const t = reconnectingOrder(lookup);
+        acknowledgeTradeUpdates(t.sockets[0]);
+        await vi.advanceTimersByTimeAsync(0);
+        await t.reconnect();
+        expect(t.counts).toEqual({ posts: 1, lookups: 1 });
+
+        t.sockets[1].emitEvent('message', tradeUpdateFrame('fill', {
+            id: 'oid-1',
+            client_order_id: 'cid-gap',
+            status: 'filled',
+        }));
+        await expect(t.result).resolves.toMatchObject({ id: 'oid-1', status: 'filled' });
+        expect(t.counts.posts).toBe(1);
+        t.stream.disconnect();
+    });
+
+    it('does not look the order up when another call subscribes on a healthy stream', async () => {
+        const t = reconnectingOrder(() =>
+            json({ id: 'oid-1', client_order_id: 'cid-gap', status: 'accepted' }));
+        acknowledgeTradeUpdates(t.sockets[0]);
+        await vi.advanceTimersByTimeAsync(0);
+        acknowledgeTradeUpdates(t.sockets[0]);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(t.counts).toEqual({ posts: 1, lookups: 0 });
+
+        t.sockets[0].emitEvent('message', tradeUpdateFrame('fill', {
+            id: 'oid-1',
+            client_order_id: 'cid-gap',
+            status: 'filled',
+        }));
+        await expect(t.result).resolves.toMatchObject({ id: 'oid-1', status: 'filled' });
+        t.stream.disconnect();
+    });
+
+    it('does not look the order up while its placement is still in flight', async () => {
+        let respond!: (response: Response) => void;
+        const t = reconnectingOrder(
+            () => json({ id: 'older', client_order_id: 'cid-gap', status: 'filled' }),
+            () => new Promise<Response>((resolve) => {
+                respond = resolve;
+            }),
+        );
+        acknowledgeTradeUpdates(t.sockets[0]);
+        await vi.advanceTimersByTimeAsync(0);
+        await t.reconnect();
+        expect(t.counts).toEqual({ posts: 1, lookups: 0 });
+
+        respond(json({ id: 'oid-1', client_order_id: 'cid-gap', status: 'filled' }));
+        await expect(t.result).resolves.toMatchObject({ id: 'oid-1' });
+        expect(t.counts).toEqual({ posts: 1, lookups: 0 });
+        t.stream.disconnect();
+    });
+
+    it('looks the order up after a placement during which the stream reconnected', async () => {
+        let respond!: (response: Response) => void;
+        const t = reconnectingOrder(
+            () => json({ id: 'oid-1', client_order_id: 'cid-gap', status: 'filled' }),
+            () => new Promise<Response>((resolve) => {
+                respond = resolve;
+            }),
+        );
+        acknowledgeTradeUpdates(t.sockets[0]);
+        await vi.advanceTimersByTimeAsync(0);
+        await t.reconnect();
+        expect(t.counts).toEqual({ posts: 1, lookups: 0 });
+
+        respond(json({ id: 'oid-1', client_order_id: 'cid-gap', status: 'accepted' }));
+        await vi.advanceTimersByTimeAsync(1_000);
+        await expect(t.result).resolves.toMatchObject({ id: 'oid-1', status: 'filled' });
+        expect(t.counts).toEqual({ posts: 1, lookups: 1 });
+        t.stream.disconnect();
+    });
+
     it('ignores terminal updates for other orders', async () => {
         const alpaca = alpacaWithOrderFetch({
             id: 'oid-mine',
