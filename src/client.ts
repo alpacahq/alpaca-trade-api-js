@@ -707,7 +707,8 @@ export class TradingClient {
                         workflowPhase = "terminal";
                         settleIfTerminal(reconciled);
                     } catch (reconciliationError) {
-                        if (settled) return;
+                        // A lookup after a stream reconnect may have confirmed the order meanwhile.
+                        if (settled || placementConfirmed) return;
                         if (reconciliationError instanceof ApiError && reconciliationError.status === 404) {
                             return;
                         }

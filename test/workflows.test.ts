@@ -312,7 +312,10 @@ describe('TradingClient.submitAndWait', () => {
     });
 
     /** An order placed on a stream that can drop; `lookup` answers the client-order-id GET. */
-    function reconnectingOrder(lookup: () => Response, post?: () => Response | Promise<Response>) {
+    function reconnectingOrder(
+        lookup: () => Response | Promise<Response>,
+        post?: () => Response | Promise<Response>,
+    ) {
         vi.useFakeTimers();
         const counts = { posts: 0, lookups: 0 };
         const accepted = { id: 'oid-1', client_order_id: 'cid-gap', status: 'accepted' };
@@ -454,6 +457,35 @@ describe('TradingClient.submitAndWait', () => {
         await vi.advanceTimersByTimeAsync(1_000);
         await expect(t.result).resolves.toMatchObject({ id: 'oid-1', status: 'filled' });
         expect(t.counts).toEqual({ posts: 1, lookups: 1 });
+        t.stream.disconnect();
+    });
+
+    it('keeps waiting when reconciliation fails after a reconnect lookup confirmed the order', async () => {
+        let respond!: (response: Response) => void;
+        const reconciliation = new Promise<Response>((resolve) => {
+            respond = resolve;
+        });
+        const t = reconnectingOrder(
+            () => t.counts.lookups === 1
+                ? reconciliation
+                : json({ id: 'oid-1', client_order_id: 'cid-gap', status: 'accepted' }),
+            () => Promise.reject(new TypeError('response lost')),
+        );
+        acknowledgeTradeUpdates(t.sockets[0]);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(t.counts).toEqual({ posts: 1, lookups: 1 });
+        await t.reconnect();
+        expect(t.counts).toEqual({ posts: 1, lookups: 2 });
+
+        respond(json({ message: 'unavailable' }, 503));
+        await vi.advanceTimersByTimeAsync(0);
+        t.sockets[1].emitEvent('message', tradeUpdateFrame('fill', {
+            id: 'oid-1',
+            client_order_id: 'cid-gap',
+            status: 'filled',
+        }));
+        await expect(t.result).resolves.toMatchObject({ id: 'oid-1', status: 'filled' });
+        expect(t.counts).toEqual({ posts: 1, lookups: 2 });
         t.stream.disconnect();
     });
 
