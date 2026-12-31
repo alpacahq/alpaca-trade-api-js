@@ -206,6 +206,9 @@ export interface AlpacaWebSocketOptions {
     callbackExecutor?: (task: () => void) => void;
 }
 
+/** How long a socket may stay in its opening handshake; matches the REST default. */
+const HANDSHAKE_TIMEOUT_MS = 30_000;
+
 type EventName = string | symbol;
 type EventListener = (...args: never[]) => void;
 type RawEventListener = EventListener & { listener?: EventListener };
@@ -273,6 +276,7 @@ export abstract class AlpacaWebSocket {
     private generation = 0;
     private reconnectAttempts = 0;
     private reconnectTimer?: ReturnType<typeof setTimeout>;
+    private handshakeTimer?: ReturnType<typeof setTimeout>;
     private pingTimer?: ScopedInterval;
     private pongTimer?: ScopedTimeout;
     private callbackScope?: { socket: WebSocketLike; generation: number };
@@ -318,7 +322,16 @@ export abstract class AlpacaWebSocket {
         const socket = this.wsFactory(this.url, this.codec);
         const generation = ++this.generation;
         this.conn = socket;
+        // Keepalive starts on open, so a handshake the server never answers needs
+        // its own deadline. Terminating emits `close`, which schedules a reconnect.
+        const handshakeTimer = setTimeout(() => {
+            if (!this.isCurrent(socket, generation)) return;
+            this.log("no handshake response received, terminating socket");
+            socket.terminate?.();
+        }, HANDSHAKE_TIMEOUT_MS);
+        this.handshakeTimer = handshakeTimer;
         socket.on("open", () => {
+            clearTimeout(handshakeTimer);
             if (this.isCurrent(socket, generation)) this.handleOpen(socket, generation);
         });
         socket.on("message", (data: unknown) => {
@@ -335,6 +348,7 @@ export abstract class AlpacaWebSocket {
             }
         });
         socket.on("close", () => {
+            clearTimeout(handshakeTimer);
             if (this.isCurrent(socket, generation)) this.handleClose(socket, generation);
         });
         socket.on("pong", () => {
@@ -348,6 +362,7 @@ export abstract class AlpacaWebSocket {
     disconnect(): void {
         this.manualClose = true;
         this.clearReconnectTimer();
+        clearTimeout(this.handshakeTimer);
         this.authenticated = false;
         // A close before we ever authenticated resolves the auth outcome.
         this.settleAuthResult(authResult.closed("disconnected before authentication"));

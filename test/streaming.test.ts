@@ -301,6 +301,56 @@ describe('StockDataStream (market data)', () => {
         expect(sub.trades).toEqual(['AAPL']);
     });
 
+    it('terminates a socket whose handshake is never answered and reconnects', () => {
+        vi.useFakeTimers();
+        const sockets: FakeSocket[] = [];
+        const stream = new streaming.StockDataStream({
+            credentials: CREDS,
+            pingIntervalMs: 0,
+            backoff: false,
+            reconnectJitter: 0,
+            wsFactory: () => {
+                const s = new FakeSocket();
+                sockets.push(s);
+                return s;
+            },
+        });
+        stream.connect();
+
+        vi.advanceTimersByTime(29_999);
+        expect(sockets[0].terminated).toBe(false);
+        vi.advanceTimersByTime(1);
+        expect(sockets[0].terminated).toBe(true);
+
+        sockets[0].emitEvent('close');
+        vi.advanceTimersByTime(1000);
+        expect(sockets).toHaveLength(2);
+
+        // The replacement stalls too: every attempt has its own deadline.
+        vi.advanceTimersByTime(30_000);
+        expect(sockets[1].terminated).toBe(true);
+        sockets[1].emitEvent('close');
+        vi.advanceTimersByTime(1000);
+        expect(sockets).toHaveLength(3);
+
+        // The third one answers, so its handshake deadline no longer applies.
+        authenticateMd(sockets[2]);
+        vi.advanceTimersByTime(60_000);
+        expect(sockets[2].terminated).toBe(false);
+        stream.disconnect();
+        expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('drops the handshake deadline on disconnect', () => {
+        vi.useFakeTimers();
+        const sock = new FakeSocket();
+        sock.deferClose = true;
+        const stream = new streaming.StockDataStream({ credentials: CREDS, wsFactory: () => sock });
+        stream.connect();
+        stream.disconnect();
+        expect(vi.getTimerCount()).toBe(0);
+    });
+
     it('pings on an interval and terminates when no pong arrives', () => {
         vi.useFakeTimers();
         const sock = new FakeSocket();
