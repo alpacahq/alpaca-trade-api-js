@@ -1827,3 +1827,69 @@ describe('no-argument API construction defaults to the package host', () => {
         expect(marketData.DefaultConfig.basePath).toBe(marketData.MARKET_DATA_HOST);
     });
 });
+
+describe('initOverrides Content-Type body serialization', () => {
+    class PostApi extends trading.BaseAPI {
+        async exec(
+            headers: Record<string, string>,
+            body: unknown,
+            initOverrides?: RequestInit,
+        ) {
+            return this.request(
+                { path: '/v2/test', method: 'POST', headers, body },
+                initOverrides,
+            );
+        }
+    }
+
+    it('uses overridden Content-Type instead of JSON-stringifying when overridden to non-JSON', async () => {
+        let seenBody: unknown;
+        const cfg = new trading.Configuration({
+            basePath: 'https://example.test',
+            fetchApi: async (_url, init) => {
+                seenBody = init?.body;
+                return jsonResponse(200, OK_BODY);
+            },
+        });
+        await new PostApi(cfg).exec(
+            { 'Content-Type': 'application/json' },
+            'raw-payload',
+            { headers: { 'content-type': 'text/plain' } },
+        );
+        expect(seenBody).toBe('raw-payload');
+    });
+
+    it('JSON-stringifies body when initOverrides sets Content-Type to application/json', async () => {
+        let seenBody: unknown;
+        const cfg = new trading.Configuration({
+            basePath: 'https://example.test',
+            fetchApi: async (_url, init) => {
+                seenBody = init?.body;
+                return jsonResponse(200, OK_BODY);
+            },
+        });
+        await new PostApi(cfg).exec(
+            { 'Content-Type': 'text/plain' },
+            { a: 1 },
+            { headers: new Headers({ 'Content-Type': 'application/json' }) },
+        );
+        expect(seenBody).toBe('{"a":1}');
+    });
+
+    it('falls back to merged Content-Type when initOverrides.headers omits Content-Type', async () => {
+        let seenBody: unknown;
+        const cfg = new trading.Configuration({
+            basePath: 'https://example.test',
+            fetchApi: async (_url, init) => {
+                seenBody = init?.body;
+                return jsonResponse(200, OK_BODY);
+            },
+        });
+        await new PostApi(cfg).exec(
+            { 'Content-Type': 'application/json' },
+            { a: 2 },
+            { headers: { 'X-Custom': 'yes' } },
+        );
+        expect(seenBody).toBe('{"a":2}');
+    });
+});

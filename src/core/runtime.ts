@@ -836,12 +836,17 @@ export class BaseAPI {
             }))
         };
 
+        const overriddenContentType = overriddenInit.headers
+            ? new Headers(overriddenInit.headers).get("Content-Type")
+            : null;
+        const contentType = overriddenContentType ?? mergedHeaders.get("Content-Type");
+
         let body: any;
         if (isFormData(overriddenInit.body)
             || (overriddenInit.body instanceof URLSearchParams)
             || isBlob(overriddenInit.body)) {
           body = overriddenInit.body;
-        } else if (this.isJsonMime(mergedHeaders.get("Content-Type"))) {
+        } else if (this.isJsonMime(contentType)) {
           body = JSON.stringify(overriddenInit.body);
         } else {
           body = overriddenInit.body;
