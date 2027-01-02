@@ -2,6 +2,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 
 import * as trading from '../src/trading';
 import * as marketData from '../src/market-data';
+import { querystring } from '../src/core/runtime';
 
 /**
  * Both namespaces re-export the shared core transport through their runtime
@@ -1825,5 +1826,41 @@ describe('no-argument API construction defaults to the package host', () => {
     it('keeps the public DefaultConfig in sync with that default', () => {
         expect(trading.DefaultConfig.basePath).toBe(trading.TRADING_PAPER_HOST);
         expect(marketData.DefaultConfig.basePath).toBe(marketData.MARKET_DATA_HOST);
+    });
+});
+
+describe('querystring empty collection handling', () => {
+    it('omits empty arrays and empty sets instead of emitting bare key=', () => {
+        expect(querystring({ symbols: [] })).toBe('');
+        expect(querystring({ symbols: new Set() })).toBe('');
+        expect(querystring({ symbols: [], status: 'open' })).toBe('status=open');
+        expect(querystring({ symbols: new Set(['AAPL', 'MSFT']), empty: new Set() })).toBe('symbols=AAPL&symbols=MSFT');
+    });
+
+    it('omits trailing question mark when queryParamsStringify returns an empty string', async () => {
+        const seenUrls: string[] = [];
+        class QueryApi extends trading.BaseAPI {
+            async exec(query: Record<string, unknown>) {
+                return this.request({ path: '/v2/orders', method: 'GET', headers: {}, query });
+            }
+        }
+        const cfg = new trading.Configuration({
+            basePath: 'https://example.test',
+            fetchApi: async (url) => {
+                seenUrls.push(String(url));
+                return jsonResponse(200, OK_BODY);
+            },
+        });
+        const api = new QueryApi(cfg);
+
+        await api.exec({ symbols: [] });
+        await api.exec({ symbols: new Set() });
+        await api.exec({ symbols: [], status: 'open' });
+
+        expect(seenUrls).toEqual([
+            'https://example.test/v2/orders',
+            'https://example.test/v2/orders',
+            'https://example.test/v2/orders?status=open',
+        ]);
     });
 });
