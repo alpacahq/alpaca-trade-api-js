@@ -41,7 +41,10 @@ export type Money = string;
  * is bundled here.
  */
 export function toNumber(value: string | number | null | undefined): number | undefined {
-    if (value == null || value === "") {
+    if (value == null) {
+        return undefined;
+    }
+    if (typeof value === "string" && value.trim() === "") {
         return undefined;
     }
     const n = typeof value === "number" ? value : Number(value);
