@@ -347,7 +347,7 @@ export function collectCursor<T>(options: CursorOptions<T>, collectOptions: Coll
 
 /** Split `items` into consecutive groups of at most `size` (>= 1). */
 export function chunk<T>(items: T[], size: number): T[][] {
-    const n = Math.max(1, Math.floor(size));
+    const n = Number.isNaN(size) ? 1 : Math.max(1, Math.floor(size));
     const out: T[][] = [];
     for (let i = 0; i < items.length; i += n) {
         out.push(items.slice(i, i + n));
@@ -366,7 +366,7 @@ export async function mapConcurrent<TIn, TOut>(
     worker: (item: TIn, index: number) => Promise<TOut>,
 ): Promise<TOut[]> {
     const results: TOut[] = new Array(items.length);
-    const limit = Math.max(1, Math.floor(concurrency));
+    const limit = Number.isNaN(concurrency) ? 1 : Math.max(1, Math.floor(concurrency));
     let next = 0;
     const run = async (): Promise<void> => {
         for (;;) {
