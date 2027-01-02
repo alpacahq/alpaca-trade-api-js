@@ -24,11 +24,14 @@ describe('toNumber', () => {
         expect(toNumber(3.14)).toBe(3.14);
     });
 
-    it('returns undefined for nullish/empty/unparseable', () => {
+    it('returns undefined for nullish/empty/whitespace/unparseable', () => {
         expect(toNumber(null)).toBeUndefined();
         expect(toNumber(undefined)).toBeUndefined();
         expect(toNumber('')).toBeUndefined();
+        expect(toNumber('   ')).toBeUndefined();
+        expect(toNumber('\t\n')).toBeUndefined();
         expect(toNumber('abc')).toBeUndefined();
+        expect(toNumber('  12.5  ')).toBe(12.5);
     });
 
     it('never returns NaN', () => {
