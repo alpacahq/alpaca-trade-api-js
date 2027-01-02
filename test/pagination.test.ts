@@ -349,11 +349,18 @@ describe('bounded concurrency helpers', () => {
         expect(chunk([1, 2, 3], 10)).toEqual([[1, 2, 3]]);
         expect(chunk<number>([], 2)).toEqual([]);
         expect(chunk([1, 2, 3], 0)).toEqual([[1], [2], [3]]); // size floored to 1
+        expect(chunk([1, 2, 3], Number.NaN)).toEqual([[1], [2], [3]]);
+        expect(chunk([1, 2, 3], Number.POSITIVE_INFINITY)).toEqual([[1, 2, 3]]);
     });
 
     it('mapConcurrent preserves input order in results', async () => {
         const out = await mapConcurrent([1, 2, 3, 4], 2, async (n) => n * 10);
         expect(out).toEqual([10, 20, 30, 40]);
+    });
+
+    it('mapConcurrent falls back to concurrency 1 when given NaN', async () => {
+        const out = await mapConcurrent([1, 2, 3], Number.NaN, async (n) => n * 10);
+        expect(out).toEqual([10, 20, 30]);
     });
 
     it('mapConcurrent never exceeds the concurrency limit', async () => {
