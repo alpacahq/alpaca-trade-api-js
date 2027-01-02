@@ -783,7 +783,10 @@ export class BaseAPI {
             // only add the querystring to the URL if there are query parameters.
             // this is done to avoid urls ending with a "?" character which buggy webservers
             // do not handle correctly sometimes.
-            url += '?' + this.configuration.queryParamsStringify(context.query);
+            const queryString = this.configuration.queryParamsStringify(context.query);
+            if (queryString.length > 0) {
+                url += '?' + queryString;
+            }
         }
 
         const defaultHeaders: HTTPHeaders = {};
@@ -1437,6 +1440,9 @@ export function querystring(params: HTTPQuery, prefix: string = ''): string {
 function querystringSingleKey(key: string, value: string | number | null | undefined | boolean | Array<string | number | null | boolean> | Set<string | number | null | boolean> | HTTPQuery, keyPrefix: string = ''): string {
     const fullKey = keyPrefix + (keyPrefix.length ? `[${key}]` : key);
     if (value instanceof Array) {
+        if (value.length === 0) {
+            return '';
+        }
         const multiValue = value.map(singleValue => encodeURIComponent(String(singleValue)))
             .join(`&${encodeURIComponent(fullKey)}=`);
         return `${encodeURIComponent(fullKey)}=${multiValue}`;
