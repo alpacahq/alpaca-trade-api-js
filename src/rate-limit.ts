@@ -68,8 +68,20 @@ export class RateLimiter {
     private timer: ReturnType<typeof setTimeout> | undefined;
 
     constructor(config: RateLimitConfig = {}) {
-        this.maxRequests = Math.max(1, config.maxRequests ?? 200);
-        this.intervalMs = Math.max(1, config.intervalMs ?? 60_000);
+        const rawMaxRequests = config.maxRequests ?? 200;
+        const rawIntervalMs = config.intervalMs ?? 60_000;
+        if (!Number.isFinite(rawMaxRequests)) {
+            throw new RangeError(
+                `RateLimiter maxRequests must be a finite number, got ${rawMaxRequests}`,
+            );
+        }
+        if (!Number.isFinite(rawIntervalMs)) {
+            throw new RangeError(
+                `RateLimiter intervalMs must be a finite number, got ${rawIntervalMs}`,
+            );
+        }
+        this.maxRequests = Math.max(1, rawMaxRequests);
+        this.intervalMs = Math.max(1, rawIntervalMs);
         this.maxConcurrent =
             config.maxConcurrent != null && config.maxConcurrent > 0
                 ? config.maxConcurrent
@@ -101,6 +113,10 @@ export class RateLimiter {
     private refill(): void {
         const now = Date.now();
         const elapsed = now - this.lastRefill;
+        if (elapsed < 0) {
+            this.lastRefill = now;
+            return;
+        }
         if (elapsed > 0) {
             this.tokens = Math.min(
                 this.maxRequests,

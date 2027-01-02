@@ -175,5 +175,26 @@ describe('RateLimiter - process lifetime', () => {
             await queued;
             expect(vi.getTimerCount()).toBe(0);
         });
+
+        it('resumes refilling after the wall clock steps backward', async () => {
+            vi.setSystemTime(100_000);
+            const limiter = new RateLimiter({ maxRequests: 1, intervalMs: 1000 });
+            await limiter.acquire();
+
+            // Simulate an NTP step backward of 60 seconds.
+            vi.setSystemTime(40_000);
+            const queued = limiter.acquire();
+
+            await vi.advanceTimersByTimeAsync(1000);
+            await expect(queued).resolves.toBeTypeOf('function');
+            expect(vi.getTimerCount()).toBe(0);
+        });
+    });
+
+    it('rejects non-finite maxRequests and intervalMs instead of stalling', () => {
+        expect(() => new RateLimiter({ maxRequests: Number.NaN })).toThrow(RangeError);
+        expect(() => new RateLimiter({ maxRequests: Number.POSITIVE_INFINITY })).toThrow(RangeError);
+        expect(() => new RateLimiter({ intervalMs: Number.NaN })).toThrow(RangeError);
+        expect(() => new RateLimiter({ intervalMs: Number.POSITIVE_INFINITY })).toThrow(RangeError);
     });
 });
